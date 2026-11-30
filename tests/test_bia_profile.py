@@ -240,7 +240,7 @@ class BIAProfileTests(unittest.TestCase):
         compose = (Path(__file__).resolve().parents[1] / "compose.yaml").read_text()
         for name, port in (("ROUTER", 30030), ("LAUNCHER", 30031), ("NAT", 30032)):
             self.assertIn(f"TUBISOFT_BIA_{name}_PORT: ${{TUBISOFT_BIA_{name}_PORT:-{port}}}", compose)
-        self.assertIn('"${TUBISOFT_BIA_NAT_PORT:-30032}:${TUBISOFT_BIA_NAT_PORT:-30032}/udp"', compose)
+        self.assertIn('"${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_BIA_NAT_PORT:-30032}:${TUBISOFT_BIA_NAT_PORT:-30032}/udp"', compose)
         self.assertIn("TUBISOFT_BIA_NEWS_1: ${TUBISOFT_BIA_NEWS_1:-}", compose)
 
 

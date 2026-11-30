@@ -189,10 +189,10 @@ class EIBProfileTests(unittest.TestCase):
         compose = (Path(__file__).resolve().parents[1] / "compose.yaml").read_text()
         for name, port in (("ROUTER", 30050), ("LAUNCHER", 30051), ("NAT", 30052)):
             self.assertIn(f"TUBISOFT_EIB_{name}_PORT: ${{TUBISOFT_EIB_{name}_PORT:-{port}}}", compose)
-        self.assertIn('"${TUBISOFT_EIB_ROUTER_PORT:-30050}:${TUBISOFT_EIB_ROUTER_PORT:-30050}/udp"', compose)
-        self.assertIn('"${TUBISOFT_EIB_NAT_PORT:-30052}:${TUBISOFT_EIB_NAT_PORT:-30052}/udp"', compose)
+        self.assertIn('"${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_ROUTER_PORT:-30050}:${TUBISOFT_EIB_ROUTER_PORT:-30050}/udp"', compose)
+        self.assertIn('"${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_NAT_PORT:-30052}:${TUBISOFT_EIB_NAT_PORT:-30052}/udp"', compose)
         self.assertIn("TUBISOFT_EIB_CHAT_PORT: ${TUBISOFT_EIB_CHAT_PORT:-30053}", compose)
-        self.assertIn('"${TUBISOFT_EIB_CHAT_PORT:-30053}:${TUBISOFT_EIB_CHAT_PORT:-30053}/tcp"', compose)
+        self.assertIn('"${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_CHAT_PORT:-30053}:${TUBISOFT_EIB_CHAT_PORT:-30053}/tcp"', compose)
         self.assertIn("TUBISOFT_EIB_NEWS_1: ${TUBISOFT_EIB_NEWS_1:-}", compose)
 
 
