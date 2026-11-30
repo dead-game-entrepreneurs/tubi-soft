@@ -15,6 +15,8 @@ Copy `.env.example` to the ignored `.env`, set its permissions to 0600, and repl
 | UDP 53 and TCP 443 | Existing DNS and DNAS | Reuse the platform setup; Tubisoft does not bind either. |
 | Host game UDP, commonly 7777 | Direct peer gameplay | Runs on the player PC/PS2, not the VPS. Guest ports may be dynamic. |
 
+Compose publishes the game ports on every host address by default. On a host with several IPv4 addresses, set `TUBISOFT_PUBLISH_IP` to the address Tubisoft owns so another service can use the same port numbers on a different address. Bootstrap keeps its own `TUBISOFT_HTTP_BIND` setting.
+
 The Compose image runs as UID/GID 10001 with a read-only root, no added capabilities, a temporary `/tmp`, bounded logs, and persistent `/state`. The service creates `/state/accounts.sqlite3` and `/state/router-private.pem` with private file permissions. Log addresses are replaced by per-process peer IDs; IDs intentionally change on restart. Do not publish raw infrastructure/proxy logs.
 
 `TUBISOFT_GAMES` defaults to `xiii`; enabling other profiles uses the same SQLite/key volume and separate per-game ports. No account migration or duplication is needed. GR2 is opt-in and uses separate ports 30010 TCP/UDP, 30011 TCP and 30012 UDP. Rainbow Six 3 (`r6`) is also opt-in, with ports 30020 TCP/UDP, 30021 TCP and 30022 UDP; see [its notes](rainbow-six-3-network.md). Brothers in Arms (`bia`) uses 30030 TCP/UDP, 30031 TCP and 30032 UDP; see [its notes](brothers-in-arms-network.md). Use the [multi-game guide](multi-game-architecture.md) and [worker integration](gr2-workers.md) for experiments. A fresh worker heartbeat enables its dedicated room; an unavailable worker is omitted. The default deployment exposes only XIII.

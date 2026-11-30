@@ -53,6 +53,16 @@ class ConfigurationTests(unittest.TestCase):
             ensure_key(path)
             self.assertEqual(path.read_bytes(), original)
 
+    def test_every_published_game_port_uses_the_publish_ip(self):
+        # A host shared with other services pins game ports to one address.
+        root = Path(__file__).resolve().parents[1]
+        for name in ("compose.yaml", "deploy/compose.gr2.yaml", "deploy/compose.rod-relay.yaml"):
+            lines = [line.strip() for line in (root / name).read_text().splitlines()
+                     if line.strip().startswith('- "${TUBISOFT_') and "TUBISOFT_HTTP_BIND" not in line]
+            self.assertTrue(lines, name)
+            for line in lines:
+                self.assertTrue(line.startswith('- "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:'), (name, line))
+
 
 class BootstrapTests(unittest.IsolatedAsyncioTestCase):
     async def test_router_frame_limit_rejects_length_before_reading_body(self):
