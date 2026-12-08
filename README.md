@@ -68,6 +68,8 @@ python -m unittest discover -s tests -v
 python tools/publication_audit.py
 ```
 
+A Go port is in progress; see the [Go port plan](docs/go-port.md) for its layout and commands. The Python service remains the deployed implementation until the cutover.
+
 The CI workflow runs tests, audits every tracked publication file, and builds the container. It does **not** deploy to a VPS automatically. The publication audit reports locations and categories without printing matched secrets; it is one review layer, not a universal secret detector.
 
 Robin provides optional AI review through GitHub Actions. Configure repository Actions secrets
