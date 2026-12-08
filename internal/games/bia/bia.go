@@ -53,6 +53,7 @@ var Info = game.Info{
 	// Pointer table 0x0065fe10: product (0x0065fe20), SDK version (0x0065fe28)
 	// and game version (0x0065fe30).
 	GameVersion: "1.0", SDKVersion: "BIAPS2US1.0", DefaultPorts: [3]int{30030, 30031, 30032},
+	RelayPool: [2]int{32300, 32399},
 	News: [2]string{"Welcome to Tubisoft, a community revival of the Brothers in Arms online service.",
 		"Brothers in Arms online play on Tubisoft is still in development."},
 	// Reader 0x005300b0 reads [Servers] keys through 0x004ed130.
@@ -111,6 +112,10 @@ func Services(info game.Info, codec lobby.Codec, matchCodec match.Codec, ladder 
 		// word byte 3 first (retail run 7); the lobby codec reads player data
 		// addresses the same way (BigEndianAddresses).
 		NATBigEndian: true,
+		// Adaptive: operation 34 reports a working join; a host that fails is
+		// relayed through the lease its sign-in NAT proof holds
+		// (network.md#connectivity).
+		Connectivity: title.Connectivity{Relay: RelayCodec{}, Adaptive: &Adaptive},
 	}
 }
 

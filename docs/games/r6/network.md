@@ -813,6 +813,117 @@ encrypted `0x66`, `0x5d`, `0x4d`, discovery `21`, friends `0x4e`, notices
 supports the order and helps interpret R6's static readers. The captured
 account names and addresses are not reproduced here.
 
+## Connectivity
+
+R6 is peer-hosted (the owner's client hosts the Unreal match). It declares
+`title.Connectivity{Relay: r6.RelayCodec{}, Adaptive: &r6.Adaptive}`, so the
+[relay](../../services/relay.md) is **adaptive by default**
+(`TUBISOFT_R6_RELAY_MODE` unset or `adaptive`): direct first, and a host
+whose direct attempt fails is relayed from then on. `relay` forces the relay
+for everyone (set it if adaptive mode does not recover in testing); `direct`
+is only the operator's LAN override. Status: loopback-verified; retail play
+in either mode is **Pending**.
+
+### Fields the codec rewrites
+
+| Record | Source | Layout | Relay view |
+| --- | --- | --- | --- |
+| Player record, operation 42 (parent and in-room) | `0x004013a0` -> `0x00419980` | 24 bytes: IPv4 at +0, little-endian u16 port at +4, 18 bytes not decoded (kept) | forced: must name the relay address and the player's own NAT-proved lease (`Confirm`), else the lobby connection closes; stored and announced as relay address and lease port. Adaptive: stored as published; naming the observed endpoint confirms the reserve lease |
+| Game data, operations 12 and 31 | `0x00417dd0`, `0x004189d0` | 84 bytes; +0x48 is 1 for a player-hosted game; IPv4 at +0x4c, little-endian port at +0x50, two bytes kept | the owner's relay endpoint; applied again after every room update |
+| Child group record (operation 53) | lobby | fields 18 and 19: public and local address | the relay address (shared `GroupRecord`); operation 33's game port and local address are replaced by the lease port and relay address |
+| Member event 50 | `0x004237f0` -> `0x004034a0` | fields 3 and 4: address and local address; field 5: player record | other members: the relay address in both fields and the member's relay endpoint in the record (the target of the owner's `PERMIT PING`); the member itself: its real address with its relay port, as for 187 |
+
+R6 has no host channel and sends no operation 66, so event 50 is the only
+member record.
+
+### Byte order and offsets
+
+- R6's NAT reply is the little-endian word (first octet in the low byte,
+  [NAT](../../services/nat.md#address-byte-order)), XIII's `s_addr` form.
+  Stored natively by the client, a record holds the octets in order. The
+  lobby's `EndpointShape` log reads records the same way.
+- Game data: in the fourth and fifth runs the host embedded the address NAT
+  discovery reported (the Docker gateway) in the last eight bytes of its
+  84-byte game data, as IPv4 and a little-endian port (see Listing a hosted
+  game). 84 is 0x54, so the endpoint is +0x4c to +0x51. Group-new handler
+  `0x00404780` lists only 84-byte game data, so the codec rejects any other
+  size (the owner's connection closes before its room is activated).
+- Player record: it starts with IPv4 and port, and callback `0x004034a0`
+  sends `PERMIT PING` there. A little-endian port is inferred (native order,
+  as in the game data). The record is taken to carry the NAT-reported
+  endpoint, like the game data; that is **Pending** a retail check. If it
+  carried the local address instead, `Confirm` would reject it and close the
+  player's lobby connection.
+
+### The sign-in NAT proof
+
+NAT is a stage of the sign-in state machine `0x00541c70` (Sign-in
+sequence), before the parent lobby; no evidence shows a probe at a room
+join or a match start. The relay accepts that proof from any signed-in
+connection of the title (the lookup's username and the observed IP must
+match a signed-in account; that the username field is the account is
+**Pending** a retail log), holds its lease until the player's operation 42
+binds it, the player signs out or 30 minutes pass, and keeps it across
+parent-lobby moves while the player stays signed in.
+
+### NAT reply form
+
+R6 keeps the default `NATRelay` reply (relay address and lease port) in
+forced mode, not Brothers in Arms' own-address form. No own-address
+comparison has been traced in R6 (`0x00403070` keys members by name; see
+Rooms of more than two players), and every copy of the NAT result that has
+been seen (the 24-byte record and the 84-byte game data) is rewritten by the
+relay; a copy that escaped rewriting would still name a working relay
+endpoint, where the own-address form would name the player's real address
+with a port its NAT never mapped. Adaptive mode always reports the observed
+endpoint.
+
+### Adaptive route
+
+| Part | What |
+| --- | --- |
+| Success signal | operation 34 (`GameConnectedReport`), accepted as a room notice and published as `lobby.GameConnected` (tested). Only the owner has been seen sending it, about three seconds after creating its room while the match loads; a guest's report, and that it follows a working connection, are **Pending**. A guest that never sends it makes its host relayed after 90 s: the safe direction |
+| Failure | no operation 34 within 90 s, or the guest leaving the room first |
+| Relay after a failure | the sign-in proof's lease is kept in reserve while NAT reports the observed endpoint, and the operation-42 record naming that endpoint confirms it. The failure re-advertises the open room (game data +0x4c, both addresses), lists it again to parent members outside it and re-sends the host's member event; the next guest's join reads the relayed game data and host and guest see each other's records (`PERMIT PING` targets) at their leases. No game probes again |
+| Kept direct | guests that joined the room while it was direct, both ways |
+
+### Rooms of more than two players
+
+The relay forwards between every pair of leased members of a room, so N
+players are relayed. All members appear at the relay address in event 50
+fields 3 and 4 and in their records, and differ only by port. The member
+list is keyed by name (`0x00403070`), so those records do not collide there.
+A comparison of member addresses would see one shared address, though. An
+example is a same-LAN branch like Brothers in Arms' `0x0052b2c0`, which
+checks a member's address against the player's own NAT result (here also the
+relay address). No such branch has been traced in R6.
+
+### Test status
+
+| Case | Status |
+| --- | --- |
+| Adaptive (default): sign-in proofs, first join direct, the guest leaves without operation 34, the open room relayed at the host's reserved lease, the next guest through the relay with UDP both ways, no second NAT probe | verified: `TestAdaptiveRelaysTheHostAfterADirectFailure` in `tests/games/r6/relay_socket_test.go` |
+| Forced (`relay`): NAT proofs at sign-in (before the parent join) and after it, a room created and joined, relay endpoints in records, listings and events, datagrams both ways (two players, and a host with two guests) | verified: same file |
+| Unproved player data and non-84-byte game data close the connection (forced) | verified: same file |
+| Codec layouts and per-viewer views; operation 34 reaching `lobby.GameConnected` | verified: `tests/games/r6/relaycodec_test.go` |
+| Working-direct and blocked-direct play at retail | **Pending** |
+
+### Retail risks
+
+1. The relay forwards only from the endpoint that passed the NAT proof. The
+   host's game data carries that socket's NAT port, so the host plays on it.
+   A guest's Unreal client socket could be a different, ephemeral one, and
+   then its datagrams would be dropped.
+2. The 24-byte record may not carry the NAT endpoint. In forced mode
+   `Confirm` would then reject it and close the connection; in adaptive mode
+   that player would stay direct-only.
+3. A same-address comparison, as above, would send players to a local address.
+4. A guest's operation 34 is unverified (above).
+5. The relay address must differ from every player's public address
+   (`TUBISOFT_RELAY_ADVERTISE_IP`).
+6. Forwarding allows 600 packets per second per player and 2,048-byte
+   datagrams.
+
 ## Implemented profile
 
 `internal/games/r6` registers slug `r6`, product `RAINBOWSIX3PS2US`, SDK
@@ -823,8 +934,8 @@ are created through lobby operation 12, and parent members are announced with
 operations 50 and 51. Guests join with operation 24. Two retail clients have
 hosted and joined games in both directions, played rounds, and had results
 recorded on the Tubisoft ladder. The friends, messages, ignore list and
-country settings work too. Remaining limitations: tests used two players on
-PCSX2; the DEDICATE stages are untraced; the lobby player count is not pushed
+country settings work too. Gameplay is relayed for everyone by default (see
+Connectivity). Remaining limitations: tests used two players on PCSX2; the DEDICATE stages are untraced; the lobby player count is not pushed
 live; and ratings use Tubisoft's own Elo formula, not Ubisoft's.
 
 R6 needs no Compose overlay. `compose.yaml` passes the R6 settings through;
@@ -856,6 +967,11 @@ unsent backlog would exceed 256 KiB has stopped reading and is disconnected
 2. Play with more than two players and confirm room counts, results and
    ratings.
 3. Trace the DEDICATE and DEDICATE LOBBY branches of `0x00541c70`.
-4. For any new `unsupported lobby request` log, trace its sender and reader
+4. Play through the forced relay from two networks, with three players if
+   possible: check that each player's 24-byte record carries its NAT-reported
+   endpoint, and that the guest's game socket is the one it probed. Trace
+   whether a guest sends operation 34 and whether any path repeats NAT
+   discovery after sign-in (both are needed for adaptive relay).
+5. For any new `unsupported lobby request` log, trace its sender and reader
    in `MP.SOZ` before implementing it. A PCSX2 save state of the online state
    is useful when a reader depends on runtime objects.

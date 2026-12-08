@@ -53,7 +53,7 @@ The address is the IPv4 octets read as a 32-bit word:
 | --- | --- | --- |
 | `Allowed []netip.Prefix` | `TUBISOFT_ALLOWED_CIDRS` (default `0.0.0.0/0`) | peers served |
 | `BigEndian bool` | `title.Services.NATBigEndian` | address word order above |
-| `Mapper Mapper` | the title's relay, when `<Prefix>_MODE=relay` | replaces the observed endpoint, or declines |
+| `Mapper Mapper` | the title's relay, when its mode is `relay` or `adaptive` | replaces the observed endpoint (a forced relay's lease; an adaptive relay always returns it unchanged and keeps a lease in reserve), or declines: no address reply |
 
 The socket is the title's NAT port (`TUBISOFT_NAT_PORT` for XIII,
 `TUBISOFT_<SLUG>_NAT_PORT` otherwise) on `TUBISOFT_BIND_IP`; GSConnect
@@ -88,7 +88,7 @@ Every title gets a NAT service.
 | --- | --- | --- |
 | `xiii` | little-endian word | [XIII NAT observations](../games/xiii/network-protocol.md#nat-observations) |
 | `gr2` | little-endian word | [GR2 NAT and gameplay](../games/gr2/network.md#nat-and-gameplay) |
-| `r6` | little-endian word | |
+| `r6` | little-endian word; relay mapper when the relay is on | [R6 connectivity](../games/r6/network.md#connectivity) |
 | `rod` | `NATBigEndian`; relay mapper when the relay is on | [187 session data and NAT](../games/rod/network.md#session-data-nat-and-gameplay-endpoints) |
 | `bia`, `eib` | `NATBigEndian` (lobby codec `BigEndianAddresses` to match) | [BiA NAT byte order](../games/bia/network.md#nat-address-byte-order-retail-run-7) |
 

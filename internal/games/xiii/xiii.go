@@ -1,5 +1,5 @@
 // Package xiii is the XIII USA (SLUS-20677) adapter: launcher registration,
-// the host's reliable UDP channel and direct peer gameplay.
+// the host's reliable UDP channel and relayed peer gameplay.
 package xiii
 
 import (
@@ -20,6 +20,7 @@ import (
 var Info = game.Info{
 	Slug: "xiii", Product: "XIIIPS2US", DisplayName: "XIII", GameVersion: "1.0",
 	SDKVersion: "XIIIPS21.0", DefaultPorts: [3]int{30000, 30001, 30002},
+	RelayPool: [2]int{32000, 32099},
 }
 
 // Definition composes XIII: launcher-registered rooms on the lobby (no
@@ -33,6 +34,9 @@ func Definition() title.Definition {
 			Friends:     &friends.Options{},
 			Lobby:       &lobby.Options{Codec: NewLobbyCodec(env.Info), Rooms: true},
 			HostChannel: HostCodec{},
+			// Adaptive: a guest still in the room after the timeout counts
+			// as connected (docs/games/xiii/network-protocol.md#connectivity).
+			Connectivity: title.Connectivity{Relay: RelayCodec{}, Adaptive: &Adaptive},
 		}, nil
 	}}
 }
@@ -134,11 +138,9 @@ func (c *LobbyCodec) GroupFlags(flags string) (string, error) {
 func (c *LobbyCodec) GameStartedFields(room *lobby.Room) ([]gs.Value, error) {
 	// The callback ignores the binary field. Both addresses stay usable: it
 	// can choose the second when public addresses match.
-	local := room.LocalIP
-	if local == "" {
-		local = room.PeerIP
-	}
-	return []gs.Value{gs.S("56"), gs.L(gs.S(room.IDString()), gs.B(nil), gs.S(room.GamePort), gs.S(room.PeerIP), gs.S(local))}, nil
+	// A relayed room advertises the relay's address and port.
+	return []gs.Value{gs.S("56"), gs.L(gs.S(room.IDString()), gs.B(nil), gs.S(room.GamePort), gs.S(room.HostAddress()),
+		gs.S(room.HostLocalAddress()))}, nil
 }
 
 // HostCodec is XIII's host-channel codec.

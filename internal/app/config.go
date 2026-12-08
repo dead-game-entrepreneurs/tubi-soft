@@ -24,6 +24,22 @@ type Binding struct {
 	RouterPort, LauncherPort, NATPort int
 	// ChatPort is 0 for titles without a chat server.
 	ChatPort int
+	// RelayMode is TUBISOFT_<SLUG>_RELAY_MODE: adaptive, relay, direct or
+	// "" when unset (the title's default; see title.Connectivity.Mode).
+	RelayMode string
+	// RelayFirst and RelayLast are the title's relay pool,
+	// TUBISOFT_<SLUG>_RELAY_FIRST_PORT and _LAST_PORT (defaults from
+	// game.Info.RelayPool); zero for a title without one.
+	RelayFirst, RelayLast int
+}
+
+// RelayPorts lists the binding's relay pool ports (none without a pool).
+func (b Binding) RelayPorts() []int {
+	var ports []int
+	for port := b.RelayFirst; b.RelayFirst != 0 && port <= b.RelayLast; port++ {
+		ports = append(ports, port)
+	}
+	return ports
 }
 
 // Ports returns the binding's listener ports, including the chat port when
@@ -41,6 +57,10 @@ type Config struct {
 	AdvertiseIP netip.Addr
 	// BindIP is the game listeners' address (TUBISOFT_BIND_IP).
 	BindIP netip.Addr
+	// RelayAdvertiseIP is the address relayed players are told to use
+	// (TUBISOFT_RELAY_ADVERTISE_IP, default AdvertiseIP); RelayBindIP the
+	// relay sockets' address (TUBISOFT_RELAY_BIND_IP, default BindIP).
+	RelayAdvertiseIP, RelayBindIP netip.Addr
 	// AllowedCIDRs limit GS connections and NAT probes.
 	AllowedCIDRs []netip.Prefix
 	// Games are the enabled titles in TUBISOFT_GAMES order.
@@ -57,8 +77,8 @@ type Config struct {
 	GR2WorkerState string
 	DatabaseURL    string
 	LogLevel       slog.Level
-	// Getenv is the lookup the configuration was read from, for settings other
-	// packages validate (the 187 relay's TUBISOFT_ROD_RELAY_*).
+	// Getenv is the lookup the configuration was read from, for settings
+	// titles read themselves (for example TUBISOFT_GR2_WORKER_STATE).
 	Getenv func(string) (string, bool)
 }
 
@@ -66,13 +86,14 @@ type Config struct {
 func (c *Config) ResultsEnabled() bool { return c.ResultsKeyring != "" }
 
 // ReservedPorts lists every configured service port, sorted: each game's
-// router, launcher, NAT and chat ports, the HTTP port and the results port
-// (which is reserved even while the results API is disabled, as in the
-// Python service).
+// router, launcher, NAT and chat ports and relay pool, the HTTP port and the
+// results port (which is reserved even while the results API is disabled,
+// as in the Python service).
 func (c *Config) ReservedPorts() []int {
 	ports := []int{c.HTTPPort, c.ResultsPort}
 	for _, b := range c.Games {
 		ports = append(ports, b.Ports()...)
+		ports = append(ports, b.RelayPorts()...)
 	}
 	slices.Sort(ports)
 	return slices.Compact(ports)
@@ -116,6 +137,13 @@ func LoadConfig(getenv func(string) (string, bool), titles []game.Info) (Config,
 	if c.BindIP, err = parseIPv4("TUBISOFT_BIND_IP", lookup("TUBISOFT_BIND_IP", "0.0.0.0")); err != nil {
 		return c, err
 	}
+	if c.RelayBindIP, err = parseIPv4("TUBISOFT_RELAY_BIND_IP", lookup("TUBISOFT_RELAY_BIND_IP", c.BindIP.String())); err != nil {
+		return c, err
+	}
+	if c.RelayAdvertiseIP, err = parseIPv4("TUBISOFT_RELAY_ADVERTISE_IP",
+		lookup("TUBISOFT_RELAY_ADVERTISE_IP", c.AdvertiseIP.String())); err != nil {
+		return c, err
+	}
 	if c.HTTPBind, err = parseIPv4("TUBISOFT_HTTP_BIND", lookup("TUBISOFT_HTTP_BIND", "127.0.0.1")); err != nil {
 		return c, err
 	}
@@ -144,6 +172,9 @@ func LoadConfig(getenv func(string) (string, bool), titles []game.Info) (Config,
 			}
 		}
 	}
+	if err := c.checkRelayPools(); err != nil {
+		return c, err
+	}
 	if c.DatabaseURL = truthy("TUBISOFT_DATABASE_URL"); c.DatabaseURL == "" {
 		return c, errors.New("TUBISOFT_DATABASE_URL is required")
 	}
@@ -163,7 +194,8 @@ func LoadConfig(getenv func(string) (string, bool), titles []game.Info) (Config,
 }
 
 // bindings ports games/registry.py: legacy un-prefixed port variables for
-// XIII, TUBISOFT_<SLUG>_* for every other title.
+// XIII, TUBISOFT_<SLUG>_* for every other title. Relay settings are
+// TUBISOFT_<SLUG>_RELAY_* for every title, XIII included.
 func bindings(lookup func(name, def string) string, truthy func(string) string, titles []game.Info, httpPort int) ([]Binding, error) {
 	known := make(map[string]game.Info, len(titles))
 	for _, info := range titles {
@@ -220,6 +252,25 @@ func bindings(lookup func(name, def string) string, truthy func(string) string, 
 				return nil, err
 			}
 		}
+		relayPrefix := "TUBISOFT_" + strings.ToUpper(slug) + "_RELAY_"
+		if mode := truthy(relayPrefix + "MODE"); mode != "" {
+			if mode != "adaptive" && mode != "relay" && mode != "direct" {
+				return nil, fmt.Errorf("%sMODE must be adaptive, relay or direct, not %q", relayPrefix, mode)
+			}
+			b.RelayMode = mode
+		}
+		if info.RelayPool != [2]int{} {
+			if b.RelayFirst, err = parsePort(lookup, relayPrefix+"FIRST_PORT", info.RelayPool[0]); err != nil {
+				return nil, err
+			}
+			if b.RelayLast, err = parsePort(lookup, relayPrefix+"LAST_PORT", info.RelayPool[1]); err != nil {
+				return nil, err
+			}
+			if b.RelayFirst < 1024 || b.RelayFirst >= b.RelayLast || b.RelayLast-b.RelayFirst+1 > maxRelayPorts {
+				return nil, fmt.Errorf("%sFIRST_PORT and %sLAST_PORT must name 2 to %d unprivileged ports, not %d-%d",
+					relayPrefix, relayPrefix, maxRelayPorts, b.RelayFirst, b.RelayLast)
+			}
+		}
 		// An unset or empty item keeps the title's text; a single space blanks it.
 		for i := range b.Info.News {
 			name := prefix + "NEWS_" + strconv.Itoa(i+1)
@@ -237,6 +288,32 @@ func bindings(lookup func(name, def string) string, truthy func(string) string, 
 		result = append(result, b)
 	}
 	return result, nil
+}
+
+// maxRelayPorts is relay.MaxPorts.
+const maxRelayPorts = 128
+
+// checkRelayPools rejects a relay pool that overlaps another pool, a game
+// port, the HTTP port or the results port.
+func (c *Config) checkRelayPools() error {
+	owner := map[int]string{c.HTTPPort: "TUBISOFT_HTTP_PORT", c.ResultsPort: "TUBISOFT_RESULTS_PORT"}
+	for _, b := range c.Games {
+		for _, port := range b.Ports() {
+			owner[port] = b.Info.Slug + " game port"
+		}
+	}
+	for _, b := range c.Games {
+		name := "TUBISOFT_" + strings.ToUpper(b.Info.Slug) + "_RELAY_FIRST_PORT"
+		for _, port := range b.RelayPorts() {
+			if other, ok := owner[port]; ok {
+				return fmt.Errorf("%s: relay pool %d-%d overlaps %s (%d)", name, b.RelayFirst, b.RelayLast, other, port)
+			}
+		}
+		for _, port := range b.RelayPorts() {
+			owner[port] = b.Info.Slug + " relay pool"
+		}
+	}
+	return nil
 }
 
 func parseIPv4(name, value string) (netip.Addr, error) {

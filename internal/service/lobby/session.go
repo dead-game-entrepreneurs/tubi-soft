@@ -255,6 +255,8 @@ func (l *Service) roomRemoved(s *service.Session, room *Room) {
 	}
 	st.joinedRoom.RemoveMember(Member{IP: s.Peer, User: storage.Fold(s.User)})
 	st.joinedRoom = nil
+	l.guestEvent(GuestLeft, s, room, "room-removed")
+	l.relayMoved(s)
 	s.Log.Info("room left", "room", room.ID, "owner", room.OwnerLabel(), "reason", "room-removed")
 	st.closedRoomID, st.hasClosedRoom = room.ID, true
 	st.joinEndpointSent = false
@@ -316,6 +318,7 @@ func (l *Service) close(s *service.Session) {
 	if st.joinedRoom != nil && s.User != "" {
 		st.joinedRoom.RemoveMember(Member{IP: s.Peer, User: storage.Fold(s.User)})
 		l.notifyMemberLeft(s, st.joinedRoom)
+		l.guestEvent(GuestLeft, s, st.joinedRoom, "disconnected")
 		s.Log.Info("room left", "room", st.joinedRoom.ID, "owner", st.joinedRoom.OwnerLabel(), "reason", "disconnected")
 	}
 	if st.hostRoom != nil {
@@ -323,4 +326,190 @@ func (l *Service) close(s *service.Session) {
 		s.Log.Debug("owner room connection closed", "room", st.hostRoom.ID, "removed", removed)
 	}
 	l.parentLeft(s, "disconnected")
+}
+
+// RelayPeers lists the signed-in players a relay may lease ports to. A
+// members title lists its parent-lobby members, then owners of active rooms
+// that are not members (keyed by the room). Other titles identify a player
+// by address and account (its Member is the Key), the presence its
+// lobby-server sessions, launcher sessions (a host about to register) and
+// registered rooms, pending or active, share. A player's Room is the active
+// room of this title it is recorded in, else the active room it hosts.
+func (l *Service) RelayPeers() []Peer {
+	var out []Peer
+	index := map[Member]int{}
+	add := func(key any, name, address string, room *Room) {
+		m := Member{IP: address, User: storage.Fold(name)}
+		if i, ok := index[m]; ok {
+			if !l.opts.Members && out[i].Room == nil {
+				out[i].Room = room
+			}
+			return
+		}
+		if !l.opts.Members {
+			key = m
+		}
+		index[m] = len(out)
+		out = append(out, Peer{Key: key, Name: name, Address: address, Room: room})
+	}
+	if l.opts.Members {
+		for _, m := range l.lobbyMembers(nil) {
+			var room *Room
+			if m.InRoom() {
+				if id, err := strconv.Atoi(m.Group); err == nil {
+					room = l.memberRoom(l.activeRoom(id, l.rt.Info.Product), m.Address, m.Name)
+				}
+			}
+			add(m, m.Name, m.Address, room)
+		}
+	} else {
+		for _, s := range l.sessions {
+			st := state(s)
+			if !st.lobbyLoggedIn || s.User == "" {
+				continue
+			}
+			var room *Room
+			if st.joinedRoom != nil && l.activeRoom(st.joinedRoom.ID, l.rt.Info.Product) == st.joinedRoom {
+				room = l.memberRoom(st.joinedRoom, s.Peer, s.User)
+			}
+			if room == nil && st.hostRoom != nil && l.activeRoom(st.hostRoom.ID, l.rt.Info.Product) == st.hostRoom &&
+				st.hostRoom.IsOwner(Member{IP: s.Peer, User: storage.Fold(s.User)}) {
+				room = st.hostRoom
+			}
+			add(s, s.User, s.Peer, room)
+		}
+		if l.opts.Rooms {
+			for _, s := range l.sessions {
+				if s.OnLauncher() && s.Account != "" {
+					add(s, s.Account, s.Peer, nil)
+				}
+			}
+		}
+	}
+	now := l.rt.Now()
+	for _, room := range l.each() {
+		if room.Dedicated || room.Product != l.rt.Info.Product {
+			continue
+		}
+		switch {
+		case room.Active:
+			add(room, room.OwnerLabel(), room.PeerIP, room)
+		case !l.opts.Members && room.PendingUntil.After(now):
+			add(room, room.OwnerLabel(), room.PeerIP, nil)
+		}
+	}
+	return out
+}
+
+// SignedIn reports whether a connection of this title from address is
+// signed in as account name: a verified router or launcher login, or a
+// redeemed wait-module or lobby handoff. A relay holds a sign-in NAT proof
+// pending while it is true.
+func (l *Service) SignedIn(address, name string) bool {
+	account := storage.Fold(name)
+	if account == "" {
+		return false
+	}
+	for _, s := range l.sessions {
+		if s.Peer == address && (s.Account == account || (s.User != "" && storage.Fold(s.User) == account)) {
+			return true
+		}
+	}
+	return false
+}
+
+// RelayedRoom announces a hosted room that the relay advertised again after
+// its owner's direct attempt failed: parent members outside the room get its
+// listing, and the owner's member event is sent again (each viewer gets the
+// relay's view of it). Members already in the room are sent no listing.
+// Titles without parent-lobby members announce nothing.
+func (l *Service) RelayedRoom(room *Room) {
+	if !l.opts.Members {
+		return
+	}
+	var owner *service.Session
+	for _, e := range l.lobby {
+		if state(e.session).hostRoom == room {
+			owner = e.session
+			break
+		}
+	}
+	if owner == nil {
+		return
+	}
+	lobby := l.ownLobby(owner)
+	parent, err := l.parentRecord(owner, lobby, false)
+	if err == nil {
+		var group []gs.Value
+		if group, err = l.GroupFields(room); err == nil {
+			listing := []gs.Value{gs.S("53"), gs.L(gs.S(lobby), gs.S("256"), parent, gs.L(gs.L(group...)))}
+			roomLobby, all := l.roomLobby(room)
+			for _, other := range l.lobbyPeers(roomLobby, all, owner) {
+				if other.Group != room.IDString() {
+					other.Send(listing)
+				}
+			}
+		}
+	}
+	if err == nil {
+		err = l.lobbyPublish(owner, false)
+	}
+	if err != nil {
+		owner.Log.Warn("relayed room announcement failed", "room", room.ID, "err", err)
+	}
+}
+
+// memberRoom is room when the player is recorded as its member, else nil.
+func (l *Service) memberRoom(room *Room, address, name string) *Room {
+	if room == nil {
+		return nil
+	}
+	if _, ok := room.Members[Member{IP: address, User: storage.Fold(name)}]; !ok {
+		return nil
+	}
+	return room
+}
+
+// relayPeer is s's player as RelayPeers lists it; ok=false when it is not
+// listed (a members title's session outside the parent lobby).
+func (l *Service) relayPeer(s *service.Session) (Peer, bool) {
+	var key any = Member{IP: s.Peer, User: storage.Fold(s.User)}
+	if l.opts.Members {
+		m := l.Member(s)
+		if m == nil {
+			return Peer{}, false
+		}
+		key = m
+	}
+	for _, p := range l.RelayPeers() {
+		if p.Key == key {
+			return p, true
+		}
+	}
+	return Peer{}, false
+}
+
+// relayMoved reports a room change of s's player to the relay. Members
+// titles report through lobbySetGroup instead.
+func (l *Service) relayMoved(s *service.Session) {
+	if l.relay != nil && !l.opts.Members {
+		l.relay.MembershipChanged(Member{IP: s.Peer, User: storage.Fold(s.User)})
+	}
+}
+
+// guestEvent publishes a guest's step in room; the owner's own steps are
+// not guest events.
+func (l *Service) guestEvent(topic *service.Topic[RoomGuest], s *service.Session, room *Room, reason string) {
+	who := Member{IP: s.Peer, User: storage.Fold(s.User)}
+	if room == nil || room.IsOwner(who) {
+		return
+	}
+	service.Publish(l.rt, topic, RoomGuest{Room: room, Member: who, Name: s.User, Reason: reason})
+}
+
+// gameConnected publishes s's accepted game-connected report (operation 34,
+// a room notice for some titles) in room.
+func (l *Service) gameConnected(s *service.Session, room *Room) {
+	service.Publish(l.rt, GameConnected, RoomGuest{Room: room, Member: Member{IP: s.Peer, User: storage.Fold(s.User)},
+		Name: s.User})
 }

@@ -140,8 +140,9 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if l.opts.Members {
 			member = l.Member(s)
 		}
-		if l.relay != nil && member != nil {
-			if playerInfo, err = l.relay.Confirm(member, playerInfo); err != nil {
+		if l.relay != nil && (member != nil || !l.opts.Members) {
+			peer, _ := l.relayPeer(s)
+			if playerInfo, err = l.relay.Confirm(peer, playerInfo); err != nil {
 				return service.Close, err
 			}
 		}
@@ -214,6 +215,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if err := l.opts.Codec.GameConnected(connected, values); err != nil {
 			return service.Close, err
 		}
+		l.gameConnected(s, connected)
 		s.Log.Debug("game connection reported", "room", connected.ID)
 		return service.Keep, nil
 	}
@@ -460,6 +462,9 @@ func (l *Service) roomNotice(ctx context.Context, s *service.Session, h gs.Heade
 		if err := l.opts.Codec.RoomNotice(room, subtype, values); err != nil {
 			return false, err
 		}
+		if subtype == 34 {
+			l.gameConnected(s, room)
+		}
 		if reply := l.opts.Codec.RoomNoticeReply(room, subtype); reply != nil {
 			if err := s.Reply(h, 0xd1, reply...); err != nil {
 				return false, err
@@ -527,14 +532,22 @@ func (l *Service) joinRoom(s *service.Session, h gs.Header, values []gs.Value) (
 	}
 	if st.joinedRoom != nil {
 		st.joinedRoom.RemoveMember(member)
+		if st.joinedRoom != room {
+			l.guestEvent(GuestLeft, s, st.joinedRoom, "moved")
+		}
 	}
 	room.Members[member] = struct{}{}
+	previous := st.joinedRoom
 	st.joinedRoom = room
 	if l.BindHost(room, storage.Fold(s.User), s.Peer, s) {
 		st.hostRoom = room
 	}
 	st.joinEndpointSent = false
 	st.hostMemberNotified = false
+	if previous != room {
+		l.relayMoved(s)
+		l.guestEvent(GuestJoined, s, room, "")
+	}
 	result, err := l.opts.Codec.RoomJoinResult(room)
 	if err != nil {
 		return false, err
@@ -612,12 +625,15 @@ func (l *Service) roomPlayerInfo(s *service.Session, h gs.Header, values []gs.Va
 	if l.opts.Members {
 		member = l.Member(s)
 	}
-	if member != nil {
-		if l.relay != nil {
-			if playerInfo, err = l.relay.Confirm(member, playerInfo); err != nil {
-				return false, err
-			}
+	hostInfo := values[0].Bytes
+	if l.relay != nil && (member != nil || !l.opts.Members) {
+		peer, _ := l.relayPeer(s)
+		if playerInfo, err = l.relay.Confirm(peer, playerInfo); err != nil {
+			return false, err
 		}
+		hostInfo = playerInfo
+	}
+	if member != nil {
 		if string(member.Info) != string(playerInfo) {
 			member.Info = playerInfo
 			if err := l.lobbyPublish(s, true); err != nil {
@@ -625,7 +641,7 @@ func (l *Service) roomPlayerInfo(s *service.Session, h gs.Header, values []gs.Va
 			}
 		}
 	} else if l.host != nil && !isOwner && !room.Dedicated {
-		notified, err := l.host.MemberInfo(room, s.User, s.Peer, values[0].Bytes, !st.hostMemberNotified)
+		notified, err := l.host.MemberInfo(room, s.User, s.Peer, hostInfo, !st.hostMemberNotified)
 		if err != nil {
 			return false, err
 		}
@@ -646,7 +662,7 @@ func (l *Service) roomPlayerInfo(s *service.Session, h gs.Header, values []gs.Va
 			return false, err
 		}
 		st.joinEndpointSent = true
-		s.Log.Debug("host endpoint sent", "room", room.ID, "host_ip", room.PeerIP, "game_port", room.GamePort)
+		s.Log.Debug("host endpoint sent", "room", room.ID, "host_ip", room.HostAddress(), "game_port", room.GamePort)
 	}
 	s.Log.Debug("player info updated", "room", room.ID)
 	return true, nil
@@ -679,6 +695,7 @@ func (l *Service) leave(s *service.Session, h gs.Header, group string) (bool, er
 	if st.joinedRoom != nil {
 		st.joinedRoom.RemoveMember(Member{IP: s.Peer, User: storage.Fold(s.User)})
 		l.notifyMemberLeft(s, st.joinedRoom)
+		l.guestEvent(GuestLeft, s, st.joinedRoom, "left")
 	}
 	st.hostMemberNotified = false
 	if err := s.Reply(h, 0xd1, Success("8", gs.L(gs.S(group)))...); err != nil {
@@ -699,8 +716,9 @@ func (l *Service) leave(s *service.Session, h gs.Header, group string) (bool, er
 	if st.joinedRoom != nil {
 		s.Log.Info("room left", "room", st.joinedRoom.ID, "owner", st.joinedRoom.OwnerLabel(), "reason", "left")
 		st.closedRoomID, st.hasClosedRoom = st.joinedRoom.ID, true
+		st.joinedRoom = nil
+		l.relayMoved(s)
 	}
-	st.joinedRoom = nil
 	if st.hostRoom != nil {
 		removed := l.UnbindHost(st.hostRoom, s)
 		s.Log.Debug("owner left room", "room", st.hostRoom.ID, "removed", removed)

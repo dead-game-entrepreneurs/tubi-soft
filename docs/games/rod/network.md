@@ -6,7 +6,7 @@ player data, settings updates, and match start/finish acknowledgments. It uses
 the existing GS router and NAT service. Retail testing has verified account
 creation/sign-in, parent-lobby entry, discovery, News session continuity, NAT
 setup, room creation, a direct two-PC room join, and a two-player room join
-through the opt-in forced relay after the NAT self-view fix.
+through the forced relay after the NAT self-view fix.
 **Race gameplay and reliable retry/rejoin remain unverified.** The adapter stays
 experimental and does not change the default enabled games.
 
@@ -25,7 +25,7 @@ The local host also had another service occupying UDP 3658, so PCSX2 used a
 mapped port discovered through NAT. A successful join still used a mapped port;
 the port conflict alone does not explain the earlier failures. Packet-header
 observations established bidirectional direct UDP, not a relay fallback. That retail run used no
-relay. The later opt-in forced relay described below also reached a two-player
+relay. The later forced relay described below also reached a two-player
 room in a retail test. Its full race gameplay remains unverified. Keep payload
 captures and native diagnostics private.
 
@@ -234,16 +234,31 @@ Actual race traffic goes directly between clients. Guest connector
 at `+0x60` for the same-address path. It uses the session NAT port at entry
 `+0x94` (session `+0x20`), falling back to **3658** when zero or on the local
 path. Peer opening `0x0041ea10` uses the member's mapped endpoint when available
-and otherwise the GS address with port 3658. Direct mode uses no gameplay relay or dedicated worker. The optional forced
+and otherwise the GS address with port 3658. Direct mode uses no gameplay relay or dedicated worker. The forced
 relay below replaces the advertised game endpoints; remote reachability and
 retail relay gameplay still require testing.
 
-## Optional forced UDP relay
+## Forced UDP relay
 
-`TUBISOFT_ROD_RELAY_MODE=relay` opts 187 into a native opaque UDP relay.
-The default is `direct`. The first relay implementation deliberately forces
-relay use for validation; it does not promise automatic direct-first fallback.
-No emulator modification or additional client protocol is required.
+187 routes gameplay through a native opaque UDP relay, **adaptive by
+default** (`TUBISOFT_ROD_RELAY_MODE` unset or `adaptive`): direct first, and a
+host whose direct attempt fails is relayed from then on. 187 sends no
+game-connected report, so the signal is the guest staying in the room
+(`StayedInRoom`, 30 s): failed retail joins left the room after about 15
+seconds (above), so a guest still there after 30 s counts as connected and
+one that leaves first relays its host. 187 probes NAT on each parent join;
+that proof keeps a lease in reserve while NAT reports the observed endpoint,
+and the player's published NAT record confirms it, so the failure can
+re-advertise the open room (session port `+0x20`, room addresses), list it
+again and re-send the host's member event without a new probe. Set
+`relay` to force the relay for everyone if adaptive mode does not recover in
+testing; `direct` turns it off for LAN testing only. Retail adaptive play is
+**Pending** (the ~15 s exit is one observation, and a guest's peer opening
+may still use the host's pre-failure member data until the re-sent event
+arrives). No emulator modification or additional client protocol is
+required. The shared behavior is described in
+[the relay service](../../services/relay.md); the rest of this section
+describes the forced relay (`relay`).
 
 The normal GS NAT token exchange proves each real game socket's address/port.
 The relay returns a pending virtual endpoint only for an existing signed-in
@@ -299,7 +314,8 @@ between multiple other guests can still compare equal relay IPs and force port
 3658. Larger relay rooms are unsupported pending distinct relay addresses or
 another solution to that native topology update.
 
-The default pool is UDP 30400–30431, with at most 128 configured ports. Each
+The default pool is UDP 32400–32499 ([ports](../../ports.md)), with at most
+128 configured ports. Each
 pending/confirmed mapping occupies one socket. Pending claims expire after
 30 seconds, disconnects release mappings, and freed ports have a five-second
 reuse delay. Confirmed waiting-room mappings survive NAT-control FIN and remain
@@ -307,18 +323,16 @@ bounded by live signed-in members. Packets are limited to 2048 bytes and 600 per
 second per sender. Logs contain port/counter summaries, not payloads or names.
 
 ```sh
-TUBISOFT_GAMES=rod TUBISOFT_ROD_RELAY_MODE=relay docker compose \
-  -f compose.yaml -f deploy/compose.rod-relay.yaml \
-  up -d --build
+TUBISOFT_GAMES=rod docker compose up -d --build
 ```
 
 Open the whole configured UDP pool on the same public IPv4 address named
-by `TUBISOFT_ROD_RELAY_ADVERTISE_IP`. Keep that address different from the
+by `TUBISOFT_RELAY_ADVERTISE_IP` (default `TUBISOFT_ADVERTISE_IP`). Keep that address different from the
 clients' observed public addresses; this includes a game client on the relay
 machine. For a local same-machine test, use a separate reachable LAN address
 alias; the service's host networking keeps Docker source translation from
-changing the relay's source address. `TUBISOFT_ROD_RELAY_BIND_IP` can bind
-that alias. The overlay publishes no ports: the relay binds the pool directly.
+changing the relay's source address. `TUBISOFT_RELAY_BIND_IP` can bind
+that alias. Compose publishes no ports: the relay binds the pool directly.
 If the relay address equals the client's observed address, admission declines
 rather than sending it down the native fixed-port path.
 

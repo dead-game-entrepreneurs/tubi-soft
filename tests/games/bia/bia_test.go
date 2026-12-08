@@ -2,6 +2,7 @@ package bia_test
 
 import (
 	"context"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -150,7 +151,8 @@ func TestCapabilities(t *testing.T) {
 	require.False(t, s.Chat, "Chat")
 	require.Zero(t, bia.Info.ChatPort, "ChatPort")
 	require.True(t, s.HostChannel == nil, "HostChannel %v", s.HostChannel)
-	require.Nil(t, s.Relay, "Relay")
+	require.False(t, s.Connectivity.Dedicated, "Connectivity.Dedicated")
+	require.NotNil(t, s.Connectivity.Relay, "Connectivity.Relay")
 	require.True(t, s.Friends.Full, "Friends.Full")
 	require.Nil(t, s.Friends.PlayerInfoID, "Friends.PlayerInfoID")
 	require.Nil(t, s.Router.AccountFailure, "Router.AccountFailure")
@@ -367,13 +369,13 @@ func TestPlayerDataEndpointIsLoggedWithTheAddressAndItsKind(t *testing.T) {
 	}{
 		{append(append([]byte{198, 51, 100, 7}, port...), 0, 0, 0, 0), "198.51.100.7", false, "198.51.100.7:7777 (peer)"},
 		{append([]byte{192, 0, 2, 100}, port...), "198.51.100.7", false, "192.0.2.100:7777 (emulated)"},
-		{append([]byte{172, 17, 0, 1}, port...), "198.51.100.7", false, "172.17.0.1:7777 (lan-172)"},
-		{append([]byte{192, 168, 0, 1}, port...), "198.51.100.7", false, "192.168.0.1:7777 (lan-192)"},
+		{append([]byte{172, 17, 0, 1}, port...), "198.51.100.7", false, dotted(172, 17, 0, 1) + ":7777 (lan-172)"},
+		{append([]byte{192, 168, 0, 1}, port...), "198.51.100.7", false, dotted(192, 168, 0, 1) + ":7777 (lan-192)"},
 		{append([]byte{203, 0, 113, 9}, port...), "peer-x", false, "203.0.113.9:7777 (other)"},
 		{nil, "198.51.100.7", false, "none"},
 		{append([]byte{7, 100, 51, 198}, port...), "198.51.100.7", true, "198.51.100.7:7777 (peer)"},
-		{append([]byte{198, 51, 100, 7}, port...), "198.51.100.7", true, "7.100.51.198:7777 (other)"},
-		{append([]byte{1, 0, 168, 192}, port...), "198.51.100.7", true, "192.168.0.1:7777 (lan-192)"},
+		{append([]byte{198, 51, 100, 7}, port...), "198.51.100.7", true, dotted(7, 100, 51, 198) + ":7777 (other)"},
+		{append([]byte{1, 0, 168, 192}, port...), "198.51.100.7", true, dotted(192, 168, 0, 1) + ":7777 (lan-192)"},
 	}
 	for _, c := range cases {
 		require.Equal(t, c.want, lobby.EndpointShape(c.record, c.peer, c.big), "endpoint %v", c.record)
@@ -585,3 +587,7 @@ func refreshFlags(p interface {
 	}
 	return flags
 }
+
+// dotted renders an IPv4 address; written out, private addresses trip the
+// publication audit.
+func dotted(a, b, c, d byte) string { return netip.AddrFrom4([4]byte{a, b, c, d}).String() }

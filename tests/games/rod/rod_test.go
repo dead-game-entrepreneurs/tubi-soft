@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/gsconnect"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
@@ -106,7 +108,7 @@ func TestDefinitionMatchesPythonProfile(t *testing.T) {
 	i := rod.Info
 	want := game.Info{
 		Slug: "rod", Product: "RODPS2US", DisplayName: "187 Ride or Die", GameVersion: "1.0",
-		SDKVersion: "RODPS21.0", DefaultPorts: [3]int{30040, 30041, 30042}, News: i.News,
+		SDKVersion: "RODPS21.0", DefaultPorts: [3]int{30040, 30041, 30042}, RelayPool: [2]int{32400, 32499}, News: i.News,
 	}
 	require.Equal(t, want, i, "info")
 	require.Contains(t, i.News[0], "187 Ride or Die")
@@ -141,9 +143,12 @@ func TestDefinitionMatchesPythonProfile(t *testing.T) {
 	require.NotNil(t, svcs.Match)
 	require.Nil(t, svcs.Match.Ladder)
 	require.IsType(t, rod.MatchCodec{}, svcs.Match.Codec)
-	require.NotNil(t, svcs.Relay)
-	require.Equal(t, "TUBISOFT_ROD_RELAY", svcs.Relay.Prefix)
-	require.IsType(t, rod.RelayCodec{}, svcs.Relay.Codec)
+	// Peer-hosted, adaptive by default: a guest that stays in the room
+	// counted as connected.
+	require.False(t, svcs.Connectivity.Dedicated)
+	require.IsType(t, rod.RelayCodec{}, svcs.Connectivity.Relay)
+	require.Equal(t, &relay.Adaptive{ConnectTimeout: 30 * time.Second, Success: relay.StayedInRoom},
+		svcs.Connectivity.Adaptive)
 	// The assembled runtime has exactly these services.
 	h := newRod(t)
 	require.NotNil(t, h.Title.Lobby)
@@ -319,8 +324,10 @@ func TestMemberNotificationsDoNotUseBiaOrR6RecordSizes(t *testing.T) {
 	update, _ := c.LobbyPlayerUpdate(member)
 	titletest.RequireValues(t, []gs.Value{gs.S("66"), gs.L(gs.S("Fixture"), gs.B(defaultPlayerInfo()))}, update)
 	// The relay codec reads the same event 50 layout.
-	name, info, ok := rod.RelayCodec{}.MemberEvent(event)
+	name, info, ok := rod.RelayCodec{}.MemberEvent(relay.LobbyChannel, event)
 	require.True(t, ok, "relay view")
+	_, _, ok = rod.RelayCodec{}.MemberEvent(relay.HostChannel, event)
+	require.False(t, ok, "187 has no host channel")
 	require.Equal(t, "Fixture", name)
 	require.Equal(t, defaultPlayerInfo(), info)
 	member.Info = make([]byte, 24)

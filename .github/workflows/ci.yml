@@ -53,17 +53,15 @@ jobs:
         run: python -W error::ResourceWarning -m unittest discover -s tools -p 'test_*.py' -v
       - run: docker compose --env-file .env.example config --quiet
       - run: docker compose -f compose.yaml -f deploy/compose.gr2.yaml --env-file .env.example config --quiet
-      - run: TUBISOFT_GAMES=xiii,rod docker compose -f compose.yaml -f deploy/compose.rod-relay.yaml --env-file .env.example config --quiet
       - run: docker compose -f compose.yaml -f deploy/compose.import.yaml --env-file .env.example config --quiet
       - run: docker compose --env-file .env.example build
       - name: Start the actual Compose stack
         env:
           TUBISOFT_GAMES: xiii,gr2,rod
-          TUBISOFT_ROD_RELAY_MODE: relay
         shell: bash
         run: |
           set -euo pipefail
-          compose=(docker compose -f compose.yaml -f deploy/compose.gr2.yaml -f deploy/compose.rod-relay.yaml --project-name tubisoft-ci --env-file .env.example)
+          compose=(docker compose -f compose.yaml -f deploy/compose.gr2.yaml --project-name tubisoft-ci --env-file .env.example)
           trap '"${compose[@]}" logs --no-color game-service | tail -50; "${compose[@]}" down --volumes' EXIT
           "${compose[@]}" up -d --wait
           base=http://127.0.0.1:18080
@@ -75,4 +73,4 @@ jobs:
           body=$(curl -fsS "$base/gsinit.php?dp=RODPS2US")
           grep -q '^routerip0=192.0.2.10' <<<"$body"
           grep -q 'natserverport0=30042' <<<"$body"
-          echo 'Compose startup and bootstrap passed for XIII, GR2 and 187 with forced relay.'
+          echo 'Compose startup and bootstrap passed for XIII, GR2 and 187 with its default forced relay.'

@@ -1,6 +1,7 @@
 // Package r6 is the Rainbow Six 3 (PS2, SLUS-20883) title: sign-in,
 // discovery, ranking, the parent lobby, lobby-created rooms and matches whose
-// results feed Tubisoft's own Elo ladder (ladder.go).
+// results feed Tubisoft's own Elo ladder (ladder.go), and the adaptive peer
+// relay (relaycodec.go).
 //
 // Addresses refer to the expanded multiplayer image (MP.SOZ inflated to
 // 0x00100000; GP 0x0065cf70). See docs/games/r6/network.md for the
@@ -35,6 +36,7 @@ var Info = game.Info{
 	Slug: "r6", Product: "RAINBOWSIX3PS2US", DisplayName: "Rainbow Six 3",
 	// Setup 0x003ff3d0: product, SDK version "RSPS21.0", game version "1.0".
 	GameVersion: "1.0", SDKVersion: "RSPS21.0", DefaultPorts: [3]int{30020, 30021, 30022},
+	RelayPool: [2]int{32200, 32299},
 	News: [2]string{
 		"Welcome to Tubisoft, a community revival of the Rainbow Six 3 online service.",
 		"Ladder ratings use Tubisoft's own Elo system, not Ubisoft's original formula.",
@@ -95,6 +97,10 @@ func Definition() title.Definition {
 				NoGameStarted: true, NoOwnerGameStarted: true,
 				RoomNoticeSubtypes: RoomNoticeSubtypes},
 			Match: &match.Options{Codec: MatchCodec{}, Ladder: ladder},
+			// Adaptive: operation 34 reports a working join; a host that
+			// fails is relayed through the lease its sign-in NAT proof holds
+			// (network.md#connectivity).
+			Connectivity: title.Connectivity{Relay: RelayCodec{}, Adaptive: &Adaptive},
 		}, nil
 	}}
 }

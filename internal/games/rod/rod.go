@@ -1,6 +1,6 @@
 // Package rod is the 187 Ride or Die USA (RODPS2US) title: opt-in
-// experimental GS matchmaking, lobby-created rooms and, optionally, the forced
-// two-player UDP relay (internal/service/relay with RelayCodec).
+// experimental GS matchmaking, lobby-created rooms and the UDP peer relay
+// (internal/service/relay with RelayCodec).
 //
 // Native addresses refer to SLUS-21116, SHA-256 in the protocol notes. Keep
 // the 36-byte game settings and 12-byte player data distinct from other
@@ -36,6 +36,7 @@ const (
 var Info = game.Info{
 	Slug: "rod", Product: "RODPS2US", DisplayName: "187 Ride or Die",
 	GameVersion: "1.0", SDKVersion: "RODPS21.0", DefaultPorts: [3]int{30040, 30041, 30042},
+	RelayPool: [2]int{32400, 32499},
 	News: [2]string{"Welcome to Tubisoft's 187 Ride or Die online service.",
 		"This service is being tested. Thanks for helping bring the game back online."},
 }
@@ -46,7 +47,7 @@ var RoomNoticeSubtypes = []int{34, 35, 44, 45, 70}
 // Definition composes 187's services: the router with its account failures
 // and news, full friends, the lobby with lobby-created rooms and member
 // announcements, match-start events, host-order NAT addresses and the
-// optional forced relay.
+// adaptive peer relay.
 func Definition() title.Definition {
 	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
 		return title.Services{
@@ -57,7 +58,9 @@ func Definition() title.Definition {
 			// 0x0041ea10 uses the NAT word directly, or ntohl(parsed GS
 			// address).
 			NATBigEndian: true,
-			Relay:        &title.RelaySpec{Prefix: RelayEnvPrefix, Codec: RelayCodec{}},
+			// Adaptive: a guest still in the room after the timeout counts
+			// as connected (network.md#forced-udp-relay).
+			Connectivity: title.Connectivity{Relay: RelayCodec{}, Adaptive: &Adaptive},
 		}, nil
 	}}
 }

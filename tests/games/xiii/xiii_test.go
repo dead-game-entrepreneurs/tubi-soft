@@ -67,7 +67,9 @@ func TestDefinitionComposesLauncherRoomsHostChannelAndFriendsLogin(t *testing.T)
 	require.Nil(t, svcs.Match, "match")
 	require.False(t, svcs.NATBigEndian, "NATBigEndian")
 	require.False(t, svcs.Chat, "chat")
-	require.Nil(t, svcs.Relay, "relay")
+	// Peer-hosted: XIII declares a relay codec.
+	require.False(t, svcs.Connectivity.Dedicated, "dedicated")
+	require.NotNil(t, svcs.Connectivity.Relay, "relay codec")
 }
 
 func TestXIIIHasNoGR2LobbyHooks(t *testing.T) {

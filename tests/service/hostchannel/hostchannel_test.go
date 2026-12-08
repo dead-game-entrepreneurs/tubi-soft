@@ -127,3 +127,32 @@ func TestInProcessHooksDriveTheChannelWithoutASocket(t *testing.T) {
 	require.False(t, h.probe.HasSession(hostPeer), "FIN kept the session")
 	require.Nil(t, h.rooms.ActiveRoom(room.ID), "FIN kept the room")
 }
+
+// rewriteRelay replaces every event's address field, as a relay shows a
+// guest at its relay endpoint.
+type rewriteRelay struct{ rooms []*lobby.Room }
+
+func (r *rewriteRelay) HostEvents(room *lobby.Room, events [][]gs.Value) [][]gs.Value {
+	r.rooms = append(r.rooms, room)
+	out := make([][]gs.Value, len(events))
+	for i, event := range events {
+		out[i] = []gs.Value{event[0], gs.L(event[1].Items[0], gs.S("203.0.113.9"))}
+	}
+	return out
+}
+
+func TestHostNotificationsPassThroughTheRelay(t *testing.T) {
+	h := newHarness(t)
+	room := h.register("user", "description:7777")
+	h.rooms.Activate(room.ID, "user", room.PeerIP)
+	h.probe.AddHostSession(hostPeer, 0x1234, 0, 3, room)
+	r := &rewriteRelay{}
+	h.probe.AttachRelay(r)
+	event := []gs.Value{gs.S("50"), gs.L(gs.S("guest"), gs.S("192.0.2.3"))}
+	require.True(t, h.probe.NotifyHost(room, [][]gs.Value{event}), "notification not sent")
+	require.Equal(t, []*lobby.Room{room}, r.rooms)
+	_, fields := hostchanneltest.Response(t, h.last())
+	require.True(t, gs.EqualValues([]gs.Value{gs.S("50"), gs.L(gs.S("guest"), gs.S("203.0.113.9"))}, fields),
+		"sent %v", fields)
+	require.True(t, event[1].Items[1].Is("192.0.2.3"), "event modified")
+}

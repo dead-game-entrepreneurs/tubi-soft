@@ -76,6 +76,7 @@ activates nothing, so every host login is refused.
 | needs (`Handoffs`) | router handoffs: `AnyFor`, `Valid`, `Take` |
 | needs (`Rooms`) | lobby: `Activate`, `Remove`, `ActiveRoom`, `ExpirePending` |
 | provides | implements `lobby.HostChannel` (attached only when the title supplies a codec); `NotifyHost`; in-process harness hooks `Attach`, `Receive`, `AddHostSession`, `HasSession` |
+| attaches (optional) | `Relay` (`HostEvents(room, events)`): every notification passes through it before it is sent, so a relayed guest appears to the host at its relay endpoint ([relay](relay.md)) |
 | subscribes | `lobby.RoomRemoved` while serving: drops the sessions of a room closed through its TCP owner |
 | state | UDP sessions by peer address and port (signature, seed, sequences, cached reply, pending notifications, room), guarded by `Runtime.Mu` |
 | close hook | none on TCP sessions; when `Serve` returns, every host session ends and its room is removed |

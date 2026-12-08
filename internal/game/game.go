@@ -21,8 +21,11 @@ func Unsupported(slug, what string) error {
 // know before any service is built.
 type Info struct {
 	Slug, Product, DisplayName, GameVersion, SDKVersion string
-	// Router TCP/host UDP, launcher TCP and NAT UDP.
+	// Router TCP/host UDP, launcher TCP and NAT UDP (docs/ports.md).
 	DefaultPorts [3]int
+	// RelayPool is the default first and last UDP port of a peer-hosted
+	// title's relay pool (docs/ports.md); zero for dedicated-server titles.
+	RelayPool [2]int
 	// INI section header for the bootstrap response; "" for none.
 	BootstrapSection string
 	// Bootstrap keys in order: router IP, router port, launcher port, NAT IP,

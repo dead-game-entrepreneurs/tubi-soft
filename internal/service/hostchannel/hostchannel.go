@@ -70,6 +70,13 @@ type Rooms interface {
 	ExpirePending()
 }
 
+// Relay rewrites the endpoints host-channel events name, as the owning host
+// must see them (internal/service/relay). Called with Runtime.Mu held; the
+// events are never modified in place.
+type Relay interface {
+	HostEvents(room *lobby.Room, events [][]gs.Value) [][]gs.Value
+}
+
 type notification struct {
 	packet   []byte
 	attempts int
@@ -100,6 +107,7 @@ type Service struct {
 	codec    Codec
 	log      *slog.Logger
 	// Guarded by rt.Mu.
+	relay    Relay
 	send     func(packet []byte, peer netip.AddrPort)
 	sessions map[netip.AddrPort]*session
 }
@@ -118,6 +126,10 @@ func New(rt *service.Runtime, handoffs Handoffs, rooms Rooms, codec Codec) *Serv
 }
 
 func (p *Service) now() time.Time { return p.rt.Now() }
+
+// AttachRelay routes every host notification through a relay. Call it with
+// Runtime.Mu held, before serving.
+func (p *Service) AttachRelay(r Relay) { p.relay = r }
 
 // Serve runs the receive loop and the retry and cleanup timers on conn until
 // ctx ends or reading fails. It does not close conn. On return every host
@@ -295,6 +307,9 @@ func gsFrame(fields []gs.Value, priority, messageType, sender, receiver int) ([]
 func (p *Service) NotifyHost(room *lobby.Room, events [][]gs.Value) bool {
 	if room.Product != p.rt.Info.Product {
 		return false
+	}
+	if p.relay != nil {
+		events = p.relay.HostEvents(room, events)
 	}
 	for peer, s := range p.sessions {
 		if s.room != room || p.rooms.ActiveRoom(room.ID) != room {

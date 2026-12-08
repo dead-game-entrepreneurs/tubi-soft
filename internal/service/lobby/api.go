@@ -176,10 +176,41 @@ type HostChannel interface {
 // Relay rewrites peer endpoints for relayed rooms (internal/service/relay).
 // Called with Runtime.Mu held; an error closes the connection.
 type Relay interface {
+	// MemberEvent rewrites a lobby push for one viewer (its account name).
 	MemberEvent(event []gs.Value, viewer string) []gs.Value
-	MembershipChanged(member *LobbyMember)
-	Confirm(member *LobbyMember, info []byte) ([]byte, error)
+	// MembershipChanged reports that the player with this Peer.Key moved
+	// between groups or rooms.
+	MembershipChanged(key any)
+	// Confirm checks and rewrites player data a player published (parent or
+	// room operation 42).
+	Confirm(peer Peer, info []byte) ([]byte, error)
+	// Room rewrites a created, activated or updated hosted room's
+	// advertisement.
 	Room(room *Room) error
+}
+
+// Peer is a signed-in player as a relay sees it (RelayPeers).
+type Peer struct {
+	// Key identifies the player's signed-in presence and is comparable: its
+	// *LobbyMember (or the *Room it hosts without being one) in a members
+	// title, else its Member, which all its connections and rooms share.
+	Key           any
+	Name, Address string
+	// Room is the active room the player plays in (recorded as its member,
+	// or hosting it without a lobby connection); nil outside a room.
+	Room *Room
+}
+
+// RoomGuest is a guest's step in a hosted room, published for an adaptive
+// relay policy (GuestJoined, GameConnected, GuestLeft).
+type RoomGuest struct {
+	Room   *Room
+	Member Member
+	// Name is the account as the client spelled it.
+	Name string
+	// Reason is why the guest left (GuestLeft only): left, moved,
+	// disconnected or room-removed.
+	Reason string
 }
 
 // Friends answers whether owner lists target (operation 106).
@@ -211,6 +242,14 @@ var (
 	RoomRemoved = service.NewTopic[*Room]("lobby.room-removed")
 	// MemberChanged is published on parent-lobby membership changes.
 	MemberChanged = service.NewTopic[MemberChange]("lobby.member-changed")
+	// GuestJoined is published when a player other than the owner joins a
+	// hosted room.
+	GuestJoined = service.NewTopic[RoomGuest]("lobby.guest-joined")
+	// GameConnected is published when a room member's game-connected report
+	// (operation 34) is accepted.
+	GameConnected = service.NewTopic[RoomGuest]("lobby.game-connected")
+	// GuestLeft is published when a guest leaves a hosted room.
+	GuestLeft = service.NewTopic[RoomGuest]("lobby.guest-left")
 )
 
 // Base implements every codec method with the Python base class's default.

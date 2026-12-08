@@ -71,7 +71,7 @@ func TestDefinitionIsDiscoveryOnlyByDefault(t *testing.T) {
 	require.Nil(t, svcs.Match, "match")
 	require.False(t, svcs.NATBigEndian, "NAT big-endian")
 	require.False(t, svcs.Chat, "chat")
-	require.Nil(t, svcs.Relay, "relay")
+	require.Equal(t, title.Connectivity{Dedicated: true}, svcs.Connectivity, "connectivity")
 	// An empty setting is not a worker directory.
 	svcs = build(t, title.Env{Getenv: func(name string) (string, bool) { return "", name == gr2.WorkerStateSetting }})
 	require.False(t, svcs.Lobby.Rooms, "empty worker path enabled rooms")

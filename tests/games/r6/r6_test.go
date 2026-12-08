@@ -115,8 +115,10 @@ func TestDefinitionNeedsLadderStorage(t *testing.T) {
 	require.True(t, s.HostChannel == nil, "host channel %v", s.HostChannel)
 	require.False(t, s.NATBigEndian)
 	require.False(t, s.Chat)
-	require.Nil(t, s.Relay)
+	require.False(t, s.Connectivity.Dedicated)
+	require.NotNil(t, s.Connectivity.Relay)
 	require.Equal(t, [3]int{30020, 30021, 30022}, d.Info.DefaultPorts)
+	require.Equal(t, [2]int{32200, 32299}, d.Info.RelayPool)
 	require.Zero(t, d.Info.ChatPort)
 }
 

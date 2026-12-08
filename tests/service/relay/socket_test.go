@@ -190,12 +190,9 @@ func relayEndpoint(port int) netip.AddrPort {
 
 func TestNATProofsConfirmationAndTwoWayUDPOverSockets(t *testing.T) {
 	first := relayPorts(t)
-	cfg, err := relay.LoadConfig(relaytest.Env(map[string]string{
-		"TUBISOFT_ROD_RELAY_MODE": "relay", "TUBISOFT_ROD_RELAY_BIND_IP": "127.0.0.1",
-		"TUBISOFT_ROD_RELAY_ADVERTISE_IP": relayAddress,
-		"TUBISOFT_ROD_RELAY_FIRST_PORT":   strconv.Itoa(first), "TUBISOFT_ROD_RELAY_LAST_PORT": strconv.Itoa(first + 1),
-	}), rod.RelayEnvPrefix, "127.0.0.1", true, nil)
-	require.NoError(t, err)
+	cfg := &relay.Config{Bind: netip.MustParseAddr("127.0.0.1"), Address: netip.MustParseAddr(relayAddress),
+		First: first, Last: first + 1}
+	require.NoError(t, cfg.Validate())
 	rt := relaytest.NewRuntime()
 	lob := &relaytest.Lobby{Rooms: map[int]*lobby.Room{}}
 	r := relay.New(rt, cfg, lob, rod.RelayCodec{})
@@ -218,7 +215,7 @@ func TestNATProofsConfirmationAndTwoWayUDPOverSockets(t *testing.T) {
 		require.Contains(t, []int{first, first + 1}, mapped, "mapped port")
 		require.NotEqual(t, port(gameSocket), mapped, "mapped port")
 		rt.Mu.Lock()
-		info, err := r.Confirm(m, relaytest.PlayerInfo(relayAddress, mapped))
+		info, err := r.Confirm(relaytest.Peer(m), relaytest.PlayerInfo(relayAddress, mapped))
 		m.Info = info
 		rt.Mu.Unlock()
 		require.NoError(t, err)
@@ -231,7 +228,7 @@ func TestNATProofsConfirmationAndTwoWayUDPOverSockets(t *testing.T) {
 	room := &lobby.Room{RoomSpec: lobby.RoomSpec{Product: rod.Info.Product, Info: relaytest.SessionInfo(7777), GamePort: "7777"},
 		ID: -1, Owner: storage.Fold(host.member.Name), PeerIP: "127.0.0.1", Active: true,
 		Members: map[lobby.Member]struct{}{}}
-	err = r.Room(room)
+	err := r.Room(room)
 	rt.Mu.Unlock()
 	require.NoError(t, err)
 	require.Equal(t, relayAddress, room.PublicAddress, "advertised address")

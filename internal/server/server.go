@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 	"time"
 
@@ -200,27 +201,13 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 		return nil, err
 	}
 
-	var mapper nat.Mapper
 	names := serviceNames(tr)
-	if spec := svcs.Relay; spec != nil {
-		rcfg, err := relay.LoadConfig(cfg.Getenv, spec.Prefix, advertise, true, cfg.ReservedPorts())
-		if err != nil {
-			return nil, err
-		}
-		if rcfg != nil {
-			if tr.Lobby == nil {
-				return nil, errors.New("a relay requires the lobby service")
-			}
-			r := relay.New(rt, rcfg, tr.Lobby, spec.Codec)
-			// Start binds the pool and forwards in the background until ctx ends.
-			if err := r.Start(ctx); err != nil {
-				return nil, err
-			}
-			p.closers = append(p.closers, r.Close)
-			tr.Lobby.AttachRelay(r)
-			mapper = r.Observe
-			names = append(names, "relay")
-		}
+	mapper, err := p.relay(ctx, log, binding, svcs.Connectivity, tr)
+	if err != nil {
+		return nil, err
+	}
+	if mapper != nil {
+		names = append(names, "relay")
 	}
 	if svcs.Chat && binding.ChatPort != 0 {
 		if tr.Friends == nil {
@@ -270,6 +257,56 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 	}
 	log.Info("title enabled", args...)
 	return gsconnect.Body(&info, advertise, binding.RouterPort, binding.LauncherPort, advertise, binding.NATPort, binding.ChatPort), nil
+}
+
+// relay resolves the title's connectivity mode, logs it, and for relay and
+// adaptive modes starts the relay on the title's pool and attaches it to the
+// lobby and the host channel. It returns the NAT mapper (nil without a
+// relay).
+func (p *process) relay(ctx context.Context, log *slog.Logger, binding app.Binding, conn title.Connectivity,
+	tr *title.Runtime) (nat.Mapper, error) {
+	cfg := p.o.Config
+	mode, fallback, err := conn.Mode(binding.Info.Slug, binding.RelayMode)
+	if err != nil {
+		return nil, err
+	}
+	pool := strconv.Itoa(binding.RelayFirst) + "-" + strconv.Itoa(binding.RelayLast)
+	switch {
+	case mode == "":
+		log.Info("connectivity", "mode", "dedicated")
+		return nil, nil
+	case fallback:
+		log.Warn("relay disabled; players behind NAT may be unable to host", "mode", string(mode),
+			"relay_ports", pool, "reason", relay.Implemented(conn.Relay).Error())
+		return nil, nil
+	case mode == relay.ModeDirect:
+		log.Warn("relay disabled; players behind NAT may be unable to host", "mode", string(mode),
+			"relay_ports", pool)
+		return nil, nil
+	}
+	if binding.RelayFirst == 0 {
+		return nil, errors.New("a relay needs a relay pool (game.Info.RelayPool)")
+	}
+	rcfg := &relay.Config{Bind: cfg.RelayBindIP, Address: cfg.RelayAdvertiseIP,
+		First: binding.RelayFirst, Last: binding.RelayLast}
+	if mode == relay.ModeAdaptive {
+		rcfg.Adaptive = conn.Adaptive
+	}
+	if err := rcfg.Validate(); err != nil {
+		return nil, fmt.Errorf("TUBISOFT_RELAY_ADVERTISE_IP or the relay pool: %w", err)
+	}
+	r := relay.New(tr.RT, rcfg, tr.Lobby, conn.Relay)
+	// Start binds the pool and forwards in the background until ctx ends.
+	if err := r.Start(ctx); err != nil {
+		return nil, err
+	}
+	p.closers = append(p.closers, r.Close)
+	tr.RT.Mu.Lock()
+	tr.AttachRelay(r)
+	tr.RT.Mu.Unlock()
+	log.Info("connectivity", "mode", string(mode), "relay_address", rcfg.Address.String(),
+		"relay_bind", rcfg.Bind.String(), "relay_ports", pool)
+	return r.Observe, nil
 }
 
 func serviceNames(tr *title.Runtime) []string {

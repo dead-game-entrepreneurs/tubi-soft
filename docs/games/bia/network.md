@@ -493,6 +493,105 @@ reports that the friend is unavailable. Retail run 10: a player chose to
 join a friend's game, received two locations and joined the room
 (operation 24) at once.
 
+## Connectivity
+
+Road to Hill 30 is peer-hosted: the host's console runs the match and each
+guest connects to it (host-client gameplay); lobby members also exchange
+PERMIT PINGs with each other (see Lobby pings). Rooms hold two to four
+players. Tubisoft declares a relay codec (`bia.RelayCodec`, shared by
+[Earned in Blood](../eib/network.md#connectivity)) and an adaptive signal,
+**so the default is adaptive relay**: direct first, and a host whose direct
+attempt fails is relayed from then on (`TUBISOFT_BIA_RELAY_MODE` unset or
+`adaptive`). `relay` forces the relay for everyone: set it if adaptive mode
+does not recover in testing. `direct` is the LAN override. Status:
+loopback-verified, retail **Pending** for both modes. See
+[the relay service](../../services/relay.md).
+
+### The sign-in NAT proof
+
+`UGameServiceSubsystem::Tick` runs NAT discovery once per sign-in, before the
+lobby-server login and the parent join (retail runs 1-2, and Earned in
+Blood's run 2), and CreateRoom reuses that stored result; nothing indicates
+a probe at a room join. The relay therefore accepts a NAT proof from any
+signed-in connection of the title (the lookup's username and the observed IP
+must match a signed-in account), holds its lease for the account and address
+until the player's operation 42 binds it (or the player signs out, or 30
+minutes pass), and keeps it across parent-lobby moves while the player stays
+signed in. That the lookup's username field carries the account name is
+**Pending** a retail log (`nat probe requested user=...`); a mismatch shows
+as `relay proof declined reason=not-signed-in` in forced mode.
+
+### Adaptive route
+
+| Part | What |
+| --- | --- |
+| Success signal | operation 34 (`GameConnectedReport`). The GAME_STARTED callback (`0x0052d6f0`) sends it (`0x0050b5b0`) for the current room; this title gets no GAME_STARTED, yet Earned in Blood's players sent it in a working match (its retail run 4), so another caller sends it; its exact moment is **Pending** |
+| Failure | no operation 34 within 90 s, or the guest leaving first: a guest that cannot connect gives up after 60 s and sends operation 8 (retail run 6) |
+| Relay after a failure | every player's sign-in proof leased a pool port in reserve while NAT reported its observed endpoint, and its operation-42 record (naming that endpoint) confirmed it. The failure re-advertises the open room: session info bytes 4-11 and the room record name the host's relay endpoint, the room is listed again to parent members outside it and the host's member event is re-sent. The next guest's join reads the relayed session info, and host and guest see each other's records (PERMIT PING targets) at their leases. The relay forwards to the endpoints the sign-in proofs observed. No game probes again |
+| Kept direct | guests that joined the room while it was direct, both ways |
+
+### NAT reply form (forced mode)
+
+`0x0052b2c0` replaces a member address equal to the player's own (`+0x68c`,
+its NAT result) with the member's LAN address on port 7777, and every
+relayed member appears at the relay address. The forced relay's NAT reply
+therefore names the client's **own address** with its lease port
+(`NATOwnAddress`), not the relay address; `Confirm` accepts that form and
+stores and announces the relay endpoint. In adaptive mode the reply is the
+observed endpoint, which also differs from every relayed member's address.
+
+### Fields the relay rewrites
+
+| Record | Bytes | Relay view |
+| --- | --- | --- |
+| Player record, operation 42 (0x00528cb0, record `+0x68c`) | `+0` host-order IPv4 word stored little-endian, `+4` port (u16; `+6` two bytes kept), `+8` four opaque bytes (kept) | forced: confirmed against the player's NAT-proved lease, stored and announced as relay address and lease port; adaptive: stored as published (its observed endpoint confirms the reserve lease) and shown at the relay to viewers of a routed member |
+| Session info (0x50 bytes) | `+4` host-order IPv4 word, `+8` port (u16; `+10` kept): entry `+0x28`/`+0x2c`, which guests dial | the owner's relay endpoint, re-applied after operations 31 and 33 |
+| Room record | public and local address, game port | relay address and the owner's lease port (shared relay) |
+| Member event 50 (reader `0x00502aa0`) | address, local address, player record | other members: relay address in both address fields and the record rewritten to the member's relay endpoint (the target of PERMIT PING); the member itself: its real address with its relay port (187's self view, forced mode only) |
+
+The self view never applies with this title's lobby options: the only event
+a player gets about itself is the parent-join seed, which carries no player
+record.
+
+### Evidence that the client publishes its NAT result
+
+The relay confirms a lease only when the published record names the relay
+endpoint that the NAT reply gave. The address is the NAT result: retail run
+7 found the NAT address word's byte order carried unchanged into the player
+record, the session info and PERMIT PING. Session info bytes 4-11 are copied
+from `CNatService` (`0x00821940` `+0x98`/`+0x9c`, address and port), so the
+session port is the NAT port (**Static**). For the player record's port only
+7777 has been seen, on networks that did not translate it; that it is the
+NAT port rather than a fixed 7777 is **Pending** a run through a translating
+NAT or the relay.
+
+### Open problems for retail play through the relay
+
+- **Record port.** A player is relayable in adaptive mode only if its
+  record names the endpoint its NAT proof observed. Only 7777 has been seen,
+  on networks that did not translate it (above); if the record carried a
+  fixed 7777 behind a translating NAT, that player would stay direct-only.
+- **The opening permit.** The relay holds a guest's first datagrams until
+  the host has sent to the guest's relay port. That needs PERMIT PING
+  (sent when the host receives the guest's event) to leave from the game
+  socket that NAT probed; **Pending**.
+- **Lobby pings** between relayed parent members do not show: the relay
+  forwards only between members of the same room.
+- **Earlier direct guests** of a room that flipped keep their direct
+  connection, but later room updates (operations 31, 33) show them the
+  relayed session info.
+
+### Test status
+
+| Case | Status |
+| --- | --- |
+| Adaptive (default): sign-in proofs report the observed endpoint, the first join is direct, the guest leaves without operation 34, the open room is relayed at the host's reserved lease, the next guest joins through the relay with UDP both ways and no second NAT probe | loopback-verified (`TestAdaptiveRelaysTheHostAfterADirectFailure`) |
+| Forced relay (`relay`), two players, protected room: records, events and session info at the relay, held first packets, UDP both ways, operations 31, 33, 34 and a rejected republication | loopback-verified (`tests/games/bia/relay_socket_test.go`) |
+| Forced relay, four players sharing one public address: distinct leases, every pair forwarded, full pool declined | loopback-verified |
+| Sign-in NAT proof held until operation 42; lease released at sign-out; own-address NAT reply | loopback-verified (`TestRelayAcceptsTheSignInNATProof`, `TestSignInLeaseIsReleasedWhenThePlayerSignsOut`, `TestRelayedPlayersOwnAddressDiffersFromTheMembersItSees`) |
+| Codec offsets and views | unit tests (`tests/games/bia/relay_test.go`) |
+| Working-direct and blocked-direct play, either mode, at retail | **Pending** |
+
 ## Retail runs
 
 1. **Sign-in, lobby join (one PCSX2 client).** Account creation, login, the

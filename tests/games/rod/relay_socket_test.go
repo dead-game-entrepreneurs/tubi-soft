@@ -23,6 +23,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/srp"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/nat"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
@@ -165,21 +166,29 @@ func TestNativeNATRequestTokenAndHostOrderAddress(t *testing.T) {
 }
 
 // relayPorts finds two consecutive free loopback UDP ports.
-func relayPorts(t *testing.T) int {
+func relayPorts(t *testing.T, n int) int {
 	t.Helper()
 	for range 50 {
 		first := loopbackUDP(t)
 		p := port(first)
 		first.Close()
-		if p >= 65535 {
+		if p+n-1 > 65535 {
 			continue
 		}
-		second, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p + 1})
-		if err != nil {
-			continue
+		var held []*net.UDPConn
+		for next := p + 1; next < p+n; next++ {
+			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: next})
+			if err != nil {
+				break
+			}
+			held = append(held, conn)
 		}
-		second.Close()
-		return p
+		for _, conn := range held {
+			conn.Close()
+		}
+		if len(held) == n-1 {
+			return p
+		}
 	}
 	require.FailNow(t, "no consecutive free UDP ports")
 	return 0
@@ -195,30 +204,41 @@ type relayHarness struct {
 	t     *testing.T
 	h     *titletest.Harness
 	nat   netip.AddrPort
-	ports [2]int
+	ports []int
 	relay *relay.Relay
 }
 
-// newRelayHarness enables 187's forced relay the way internal/server does:
-// load <Prefix>_* through relay.LoadConfig, create the relay on the title's
-// runtime and lobby with the title's codec, attach it to the lobby, start
-// its sockets, and serve NAT discovery with the relay as its Mapper.
+// newRelayHarness enables 187's relay in the operator's forced mode
+// (TUBISOFT_ROD_RELAY_MODE=relay).
 func newRelayHarness(t *testing.T) *relayHarness {
-	first := relayPorts(t)
-	values := map[string]string{
-		"TUBISOFT_ROD_RELAY_MODE": "relay", "TUBISOFT_ROD_RELAY_BIND_IP": "127.0.0.1",
-		"TUBISOFT_ROD_RELAY_ADVERTISE_IP": relayAddress,
-		"TUBISOFT_ROD_RELAY_FIRST_PORT":   strconv.Itoa(first), "TUBISOFT_ROD_RELAY_LAST_PORT": strconv.Itoa(first + 1),
+	t.Helper()
+	return newModeHarness(t, "relay", relay.ModeRelay, 2)
+}
+
+// newModeHarness enables 187's relay in the requested mode the way
+// internal/server does: validate the relay configuration, create the relay
+// on the title's runtime and lobby with the title's codec, attach it, start
+// its sockets, and serve NAT discovery with the relay as its Mapper.
+func newModeHarness(t *testing.T, requested string, want relay.Mode, ports int) *relayHarness {
+	first := relayPorts(t, ports)
+	h := newRod(t)
+	conn := h.Title.Services.Connectivity
+	require.NotNil(t, conn.Relay, "187 has no relay codec")
+	mode, _, err := conn.Mode(rod.Info.Slug, requested)
+	require.NoError(t, err)
+	require.Equal(t, want, mode, "187 mode for %q", requested)
+	cfg := &relay.Config{Bind: netip.MustParseAddr("127.0.0.1"), Address: netip.MustParseAddr(relayAddress),
+		First: first, Last: first + ports - 1}
+	if mode == relay.ModeAdaptive {
+		cfg.Adaptive = conn.Adaptive
 	}
-	h := newRod(t, titletest.WithEnv(values))
-	spec := h.Title.Services.Relay
-	require.NotNil(t, spec, "187 has no relay")
-	cfg, err := relay.LoadConfig(lookup(values), spec.Prefix, "127.0.0.1", true, nil)
-	require.NoError(t, err, "relay config")
-	require.NotNil(t, cfg, "relay config")
-	r := &relayHarness{t: t, h: h, ports: [2]int{first, first + 1}}
-	r.relay = relay.New(h.RT, cfg, h.Title.Lobby, spec.Codec)
-	h.Locked(func() { h.Title.Lobby.AttachRelay(r.relay) })
+	require.NoError(t, cfg.Validate(), "relay config")
+	r := &relayHarness{t: t, h: h}
+	for p := first; p <= cfg.Last; p++ {
+		r.ports = append(r.ports, p)
+	}
+	r.relay = relay.New(h.RT, cfg, h.Title.Lobby, conn.Relay)
+	h.Locked(func() { h.Title.AttachRelay(r.relay) })
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := r.relay.Start(ctx); err != nil {
 		cancel()
@@ -230,13 +250,6 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	})
 	r.nat = serveNAT(t, h, r.relay.Observe)
 	return r
-}
-
-func lookup(env map[string]string) func(string) (string, bool) {
-	return func(name string) (string, bool) {
-		v, ok := env[name]
-		return v, ok
-	}
 }
 
 func (r *relayHarness) player(name string) *relayPlayer {
@@ -331,6 +344,109 @@ func TestAuthenticatedNATProofsRoomAdvertisementAndTwoWayUDP(t *testing.T) {
 	event(t, guest.Client)
 	sendUDP(t, guest.game, []byte("after leave"), relayEndpoint(host.relayPort))
 	expectNoUDP(t, host.game)
+}
+
+// directPlayer joins the parent lobby, proves its game socket through NAT
+// (187 probes on the parent join) and publishes the observed endpoint NAT
+// reported in adaptive mode.
+func (r *relayHarness) directPlayer(name string) *relayPlayer {
+	t := r.t
+	t.Helper()
+	p := enterLobby(t, r.h, name)
+	control, gameSocket := loopbackUDP(t), loopbackUDP(t)
+	address, mapped := natLookup(t, r.nat, control, gameSocket, name)
+	require.Equal(t, binary.BigEndian.Uint32(netip.MustParseAddr(clientIP).AsSlice()), address, "observed address")
+	require.Equal(t, port(gameSocket), mapped, "observed port")
+	p.info = playerInfo(clientIP, mapped, true)
+	p.Send(0xd1, gs.S("42"), gs.L(gs.B(p.info)))
+	receive(t, p.Client, ok("42")...)
+	sendUDP(t, control, finished(t, srp.Header{Signature: 0x1234, Flags: srp.IDENT | srp.FIN, Segment: 1, Ack: 2}.Append(nil)), r.nat)
+	return &relayPlayer{player: p, game: gameSocket, relayPort: mapped}
+}
+
+// until reads c's lobby events until one satisfies match, which it returns.
+func until(t *testing.T, c *servicetest.Client, what string, match func([]gs.Value) bool) []gs.Value {
+	t.Helper()
+	for range 20 {
+		if e := event(t, c); match(e) {
+			return e
+		}
+	}
+	require.FailNow(t, "no "+what)
+	return nil
+}
+
+// memberEventOf matches event 50 for name.
+func memberEventOf(name string) func([]gs.Value) bool {
+	return func(e []gs.Value) bool { return e[0].Is("50") && len(e[1].Items) > 5 && e[1].Items[0].Is(name) }
+}
+
+// 187's default adaptive mode: a guest still in the room after the timeout
+// counts as connected; one that leaves first is a failure, which relays the
+// open room at the host's lease (held since its NAT proof) at once. The next
+// guest goes through the relay with no new NAT probe.
+func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
+	r := newModeHarness(t, "", relay.ModeAdaptive, 3)
+	host := r.directPlayer("DirectHost")
+	first := r.directPlayer("DirectGuest")
+	late := r.directPlayer("LateGuest")
+	seen := until(t, host.Client, "guest event", memberEventOf(first.name))
+	titletest.RequireValues(t, []gs.Value{gs.S(clientIP), gs.S(clientIP), gs.B(first.info)}, seen[1].Items[3:6], "direct guest")
+	host.Send(0xd1, gs.S("12"), gs.L(createFields("", sessionInfo(host.relayPort, 4, 1))...))
+	rid := until(t, host.Client, "create reply", func(e []gs.Value) bool { return e[0].Is("38") })[1].Items[1].Items[0].Text
+	host.Send(0xd1, join(rid, "")...)
+	until(t, host.Client, "host join", func(e []gs.Value) bool { return e[0].Is("38") && e[1].Items[0].Is("24") })
+
+	// 1. The first guest joins direct and leaves before the timeout.
+	first.Send(0xd1, join(rid, "")...)
+	until(t, first.Client, "guest join", func(e []gs.Value) bool { return e[0].Is("38") && e[1].Items[0].Is("24") })
+	first.Send(0xd1, gs.S("8"), gs.L(gs.S(rid)))
+	until(t, first.Client, "leave reply", func(e []gs.Value) bool { return e[0].Is("38") && e[1].Items[0].Is("8") })
+	var room lobby.Room
+	id, okID := lobby.RoomNumber(gs.S(rid))
+	require.True(t, okID)
+	r.h.Locked(func() { room = *r.h.Title.Lobby.ActiveRoom(id) })
+	require.True(t, room.Relayed(), "room not relayed after the failure")
+	hostRelay, err := strconv.Atoi(room.GamePort)
+	require.NoError(t, err)
+	require.Contains(t, r.ports, hostRelay, "host lease")
+	require.Equal(t, hostRelay, int(binary.LittleEndian.Uint16(room.Info[32:])), "session port")
+
+	// The lobby announces the relayed room and its owner again.
+	listing := until(t, late.Client, "relayed listing", func(e []gs.Value) bool {
+		return e[0].Is("53") && len(e[1].Items) > 3 && len(e[1].Items[3].Items) == 1 &&
+			len(e[1].Items[3].Items[0].Items) == 20 && e[1].Items[3].Items[0].Items[18].Is(relayAddress)
+	})
+	require.Equal(t, hostRelay, int(binary.LittleEndian.Uint16(listing[1].Items[3].Items[0].Items[10].Bytes[32:])),
+		"listed session port")
+	seen = until(t, late.Client, "host seen by the late guest", memberEventOf(host.name))
+	titletest.RequireValues(t, []gs.Value{gs.S(relayAddress), gs.S(relayAddress), gs.B(playerInfo(relayAddress, hostRelay, true))},
+		seen[1].Items[3:6], "relayed host")
+
+	// 2. The next guest joins through the relay.
+	late.Send(0xd1, join(rid, "")...)
+	until(t, late.Client, "late join", func(e []gs.Value) bool { return e[0].Is("38") && e[1].Items[0].Is("24") })
+	seen = until(t, host.Client, "late guest seen by the host", memberEventOf(late.name))
+	titletest.RequireValues(t, game.Strs(relayAddress, relayAddress), seen[1].Items[3:5], "relayed guest")
+	parsed, err := rod.DecodePlayerInfo(seen[1].Items[5].Bytes)
+	require.NoError(t, err)
+	require.Equal(t, relayAddress, parsed.Address.String())
+	lateRelay := parsed.Port
+	require.Contains(t, r.ports, lateRelay)
+	require.NotEqual(t, hostRelay, lateRelay)
+
+	sendUDP(t, late.game, []byte("early join"), relayEndpoint(hostRelay))
+	expectNoUDP(t, host.game)
+	sendUDP(t, host.game, []byte("permit"), relayEndpoint(lateRelay))
+	packet, from := mustRecvUDP(t, late.game)
+	require.Equal(t, "permit", string(packet))
+	require.Equal(t, relayEndpoint(hostRelay), from, "permit source")
+	packet, from = mustRecvUDP(t, host.game)
+	require.Equal(t, "early join", string(packet))
+	require.Equal(t, relayEndpoint(lateRelay), from, "early join source")
+	sendUDP(t, host.game, []byte("race"), relayEndpoint(lateRelay))
+	packet, _ = mustRecvUDP(t, late.game)
+	require.Equal(t, "race", string(packet))
 }
 
 // rod_relay.py confirm raises ValueError for player data without a matching

@@ -65,6 +65,8 @@ func TestOneStoreAuthenticatesBothGamesButHandoffsDoNotCrossTitles(t *testing.T)
 	env := map[string]string{
 		"TUBISOFT_ADVERTISE_IP": "127.0.0.1", "TUBISOFT_BIND_IP": "127.0.0.1",
 		"TUBISOFT_GAMES": "xiii,gr2", "TUBISOFT_HTTP_PORT": strconv.Itoa(ports[6]),
+		// XIII's relay is covered by connectivity_test.go.
+		"TUBISOFT_XIII_RELAY_MODE": "direct",
 		// server.Run does not open the database.
 		"TUBISOFT_DATABASE_URL": "postgres://unused.invalid/tubisoft",
 	}

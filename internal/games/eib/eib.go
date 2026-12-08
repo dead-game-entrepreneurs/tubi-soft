@@ -71,6 +71,7 @@ var Info = game.Info{
 	// Pointer table 0x0061df50: product (0x006642e8), SDK version
 	// (0x006642f8) and game version (0x00664308).
 	GameVersion: "1.0", SDKVersion: "BIAEIBPS2US1.0", DefaultPorts: [3]int{30050, 30051, 30052},
+	RelayPool: [2]int{32500, 32599},
 	News: [2]string{"Welcome to Tubisoft, a community revival of the Brothers in Arms: Earned in Blood online service.",
 		"Earned in Blood online play on Tubisoft is still in development."},
 	// Reader 0x004bca20 also reads IRCIP%d and IRCPort%d; without them the

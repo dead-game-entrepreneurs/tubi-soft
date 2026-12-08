@@ -123,11 +123,8 @@ func (c *XIII) GroupFlags(flags string) (string, error) {
 }
 
 func (c *XIII) GameStartedFields(room *lobby.Room) ([]gs.Value, error) {
-	local := room.LocalIP
-	if local == "" {
-		local = room.PeerIP
-	}
-	return []gs.Value{gs.S("56"), gs.L(gs.S(room.IDString()), gs.B(nil), gs.S(room.GamePort), gs.S(room.PeerIP), gs.S(local))}, nil
+	return []gs.Value{gs.S("56"), gs.L(gs.S(room.IDString()), gs.B(nil), gs.S(room.GamePort), gs.S(room.HostAddress()),
+		gs.S(room.HostLocalAddress()))}, nil
 }
 
 // XIIIRegistration is a launcher 0xd5 registration body.

@@ -65,7 +65,7 @@ NAT reaches the relay through the mapper function the relay hands it.
 | `service/match` | match lifecycle on the lobby | `d1` results (30, handed over by the lobby for member-lobby titles), round start after an accepted 17, recording after a completed 45 report; match bookkeeping | match events and an optional ladder |
 | `service/hostchannel` | reliable UDP host channel | router UDP port: host login, host operations, member notifications | host-operation and member-event codec |
 | `service/nat` | NAT traversal | NAT UDP port | address byte order |
-| `service/relay` | optional peer relay | UDP port pool | endpoint rewriting codec |
+| `service/relay` | peer relay for NAT and CGNAT (Tubisoft addition) | UDP port pool per title, leases, forwarding | endpoint rewriting codec, optional adaptive failure signal |
 | `service/ladder`, `service/results` | shared match results | raw-stat ladder; loopback worker ingestion | — |
 
 Build order (`title.Assemble`), which sets precedence for message types two
@@ -95,8 +95,10 @@ func Definition() title.Definition {
 			Friends: &friends.Options{Full: true, Presence: presence},
 			Lobby:   &lobby.Options{Codec: lobbyCodec, Discovery: true, Rooms: true, LobbyCreate: true, Members: true},
 			Match:   &match.Options{Codec: matchCodec{}, Ladder: ladder},
-			// Chat: true, Relay: &title.RelaySpec{...}, HostChannel: hostCodec{}
+			// Chat: true, HostChannel: hostCodec{}
 			NATBigEndian: true,
+			// Mandatory: Dedicated, or a relay codec (and optional Adaptive).
+			Connectivity: title.Connectivity{Relay: relayCodec{}},
 		}, nil
 	}}
 }
@@ -114,7 +116,8 @@ host-channel and relay codecs are small interfaces implemented directly. Codecs
 can reuse service helpers such as `lobby.GroupRecord`.
 
 `internal/server` builds one runtime per enabled title from its definition, in the
-order above, enables the relay and chat when the operator's settings allow, polls
+order above, starts the relay in the title's connectivity mode (see
+[relay](services/relay.md)), enables chat when the title has it, polls
 dedicated servers for titles that have them, and binds every listener before
 serving.
 
@@ -129,9 +132,12 @@ Rooms, sessions, handoffs and presence are transient and reset on restart.
 ## Adding a title
 
 1. Record its build, product and protocol evidence under `docs/games/<slug>/`.
-2. Create `internal/games/<slug>` with `Info`, `Definition()` and the codecs for
-   the services it uses; the [service pages](services/README.md) list each
-   service's hooks and defaults.
+2. Create `internal/games/<slug>` with `Info` (taking the next slot in
+   [ports](ports.md) for `DefaultPorts` and `RelayPool`), `Definition()` and the
+   codecs for the services it uses; the [service pages](services/README.md)
+   list each service's hooks and defaults. Declare its `Connectivity`:
+   dedicated, or peer-hosted with a relay codec (adaptive only with a verified
+   failure signal).
 3. Persistent data: add a storage interface, a migration and (if it existed in the
    Python service) an importer under `cmd/tubisoft-import-sqlite`.
 4. Register it in `cmd/tubisoft/main.go`.

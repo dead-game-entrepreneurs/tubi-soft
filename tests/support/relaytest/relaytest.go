@@ -7,10 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"strconv"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
 // Env is an environment lookup over values.
@@ -35,10 +37,58 @@ type Lobby struct {
 	Members []*lobby.LobbyMember
 	Rooms   map[int]*lobby.Room
 	NextID  int
+	// Sessions are the signed-in connections' address and case-folded
+	// account, members or not (SignedIn).
+	Sessions []lobby.Member
+	// Relayed records the rooms announced through RelayedRoom.
+	Relayed []*lobby.Room
 }
 
-func (f *Lobby) LobbyMembers() []*lobby.LobbyMember {
-	return append([]*lobby.LobbyMember(nil), f.Members...)
+// RelayedRoom records room.
+func (f *Lobby) RelayedRoom(room *lobby.Room) { f.Relayed = append(f.Relayed, room) }
+
+// SignedIn reports a session with address and account name.
+func (f *Lobby) SignedIn(address, name string) bool {
+	for _, s := range f.Sessions {
+		if s.IP == address && s.User == storage.Fold(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// SignOut drops every session with address and account name.
+func (f *Lobby) SignOut(address, name string) {
+	kept := f.Sessions[:0:0]
+	for _, s := range f.Sessions {
+		if s.IP != address || s.User != storage.Fold(name) {
+			kept = append(kept, s)
+		}
+	}
+	f.Sessions = kept
+}
+
+// RelayPeers lists the members as the lobby does for a members title: a
+// member's Room is its group's active room when it is recorded there.
+func (f *Lobby) RelayPeers() []lobby.Peer {
+	var out []lobby.Peer
+	for _, m := range f.Members {
+		p := Peer(m)
+		if id, err := strconv.Atoi(m.Group); err == nil && m.InRoom() {
+			if room := f.ActiveRoom(id); room != nil {
+				if _, ok := room.Members[lobby.Member{IP: m.Address, User: storage.Fold(m.Name)}]; ok {
+					p.Room = room
+				}
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// Peer is m as the relay identifies it (without its room).
+func Peer(m *lobby.LobbyMember) lobby.Peer {
+	return lobby.Peer{Key: m, Name: m.Name, Address: m.Address}
 }
 
 func (f *Lobby) ActiveRoom(id int) *lobby.Room {
@@ -62,8 +112,10 @@ func (f *Lobby) Leave(m *lobby.LobbyMember) {
 func PlayerInfo(address string, port int) []byte {
 	info := make([]byte, rod.PlayerInfoBytes)
 	info[1] = 1
-	info = rod.RelayCodec{}.WithPlayerAddress(info, netip.MustParseAddr(address))
-	binary.LittleEndian.PutUint16(info[8:], uint16(port))
+	info, err := rod.RelayCodec{}.WithPlayerEndpoint(info, netip.AddrPortFrom(netip.MustParseAddr(address), uint16(port)))
+	if err != nil {
+		panic(err)
+	}
 	return info
 }
 

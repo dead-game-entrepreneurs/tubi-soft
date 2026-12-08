@@ -12,20 +12,24 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 )
 
-// definitions mirrors the titles' default ports and registration order.
+// definitions mirrors the titles' default ports (docs/ports.md) and
+// registration order. GR2 uses dedicated servers and has no relay pool.
 func definitions() []game.Info {
-	def := func(slug, product string, first int, news [2]string) game.Info {
-		return game.Info{Slug: slug, Product: product,
-			DefaultPorts: [3]int{first, first + 1, first + 2}, News: news}
+	def := func(slot int, slug, product string, news [2]string) game.Info {
+		first := 30000 + 10*slot
+		return game.Info{Slug: slug, Product: product, DefaultPorts: [3]int{first, first + 1, first + 2},
+			RelayPool: [2]int{32000 + 100*slot, 32099 + 100*slot}, News: news}
 	}
-	eib := def("eib", "BIAEIBPS2US", 30050, [2]string{"EiB news 1", "EiB news 2"})
+	gr2 := def(1, "gr2", "GHOSTRECON2PS2", [2]string{})
+	gr2.RelayPool = [2]int{}
+	eib := def(5, "eib", "BIAEIBPS2US", [2]string{"EiB news 1", "EiB news 2"})
 	eib.ChatPort = 30053
 	return []game.Info{
-		def("xiii", "XIIIPS2US", 30000, [2]string{}),
-		def("gr2", "GHOSTRECON2PS2", 30010, [2]string{}),
-		def("r6", "RAINBOWSIX3PS2US", 30020, [2]string{"R6 news 1", "R6 news 2"}),
-		def("bia", "BROTHERSINARMSPS2US", 30030, [2]string{"BiA news 1", "BiA news 2"}),
-		def("rod", "RODPS2US", 30040, [2]string{"RoD news 1", "RoD news 2"}),
+		def(0, "xiii", "XIIIPS2US", [2]string{}),
+		gr2,
+		def(2, "r6", "RAINBOWSIX3PS2US", [2]string{"R6 news 1", "R6 news 2"}),
+		def(3, "bia", "BROTHERSINARMSPS2US", [2]string{"BiA news 1", "BiA news 2"}),
+		def(4, "rod", "RODPS2US", [2]string{"RoD news 1", "RoD news 2"}),
 		eib,
 	}
 }
@@ -79,14 +83,17 @@ func TestPublicBetaDefaults(t *testing.T) {
 		assert.True(t, policy.Acquire(netip.MustParseAddr(ip)), "%s was refused", ip)
 	}
 	want := app.Config{
-		AdvertiseIP:  netip.MustParseAddr("192.0.2.10"),
-		BindIP:       netip.MustParseAddr("0.0.0.0"),
-		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
-		Games:        []app.Binding{{Info: definitions()[0], RouterPort: 30000, LauncherPort: 30001, NATPort: 30002}},
-		HTTPBind:     netip.MustParseAddr("127.0.0.1"),
-		HTTPPort:     8080,
-		ResultsPort:  8081,
-		DatabaseURL:  databaseURL,
+		AdvertiseIP:      netip.MustParseAddr("192.0.2.10"),
+		BindIP:           netip.MustParseAddr("0.0.0.0"),
+		RelayAdvertiseIP: netip.MustParseAddr("192.0.2.10"),
+		RelayBindIP:      netip.MustParseAddr("0.0.0.0"),
+		AllowedCIDRs:     []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+		Games: []app.Binding{{Info: definitions()[0], RouterPort: 30000, LauncherPort: 30001, NATPort: 30002,
+			RelayFirst: 32000, RelayLast: 32099}},
+		HTTPBind:    netip.MustParseAddr("127.0.0.1"),
+		HTTPPort:    8080,
+		ResultsPort: 8081,
+		DatabaseURL: databaseURL,
 	}
 	require.NotNil(t, c.Getenv, "Getenv is not exposed")
 	c.Getenv = nil
@@ -277,12 +284,76 @@ func TestGR2WorkerState(t *testing.T) {
 
 func TestReservedPortsAndRawEnvironment(t *testing.T) {
 	c := mustLoad(t, with(base(), "TUBISOFT_GAMES", "eib,xiii", "TUBISOFT_HTTP_PORT", "18080",
-		"TUBISOFT_ROD_RELAY_MODE", "relay"))
-	want := []int{8081, 18080, 30000, 30001, 30002, 30050, 30051, 30052, 30053}
+		"TUBISOFT_XIII_RELAY_FIRST_PORT", "32000", "TUBISOFT_XIII_RELAY_LAST_PORT", "32001",
+		"TUBISOFT_EIB_RELAY_FIRST_PORT", "32500", "TUBISOFT_EIB_RELAY_LAST_PORT", "32502",
+		"TUBISOFT_GR2_WORKER_STATE", "/run/state.json"))
+	want := []int{8081, 18080, 30000, 30001, 30002, 30050, 30051, 30052, 30053, 32000, 32001, 32500, 32501, 32502}
 	require.Equal(t, want, c.ReservedPorts())
-	v, ok := c.Getenv("TUBISOFT_ROD_RELAY_MODE")
+	v, ok := c.Getenv("TUBISOFT_GR2_WORKER_STATE")
 	require.True(t, ok, "Getenv")
-	require.Equal(t, "relay", v, "Getenv")
+	require.Equal(t, "/run/state.json", v, "Getenv")
+}
+
+func TestRelayPoolsDefaultToPortsLayout(t *testing.T) {
+	c := mustLoad(t, with(base(), "TUBISOFT_GAMES", "xiii,gr2,r6,bia,rod,eib"))
+	for i, b := range c.Games {
+		pool := [2]int{32000 + 100*i, 32099 + 100*i}
+		if b.Info.Slug == "gr2" {
+			pool = [2]int{}
+			assert.Empty(t, b.RelayPorts(), "gr2 relay ports")
+		} else {
+			assert.Len(t, b.RelayPorts(), 100, "%s relay ports", b.Info.Slug)
+		}
+		assert.Equal(t, pool, [2]int{b.RelayFirst, b.RelayLast}, "%s relay pool", b.Info.Slug)
+		assert.Empty(t, b.RelayMode, "%s relay mode", b.Info.Slug)
+	}
+	// Every title, XIII included, uses TUBISOFT_<SLUG>_RELAY_*.
+	c = mustLoad(t, with(base(), "TUBISOFT_XIII_RELAY_MODE", "direct", "TUBISOFT_XIII_RELAY_FIRST_PORT", "40000",
+		"TUBISOFT_XIII_RELAY_LAST_PORT", "40001", "TUBISOFT_RELAY_FIRST_PORT", "x"))
+	require.Equal(t, "direct", c.Games[0].RelayMode)
+	require.Equal(t, [2]int{40000, 40001}, [2]int{c.Games[0].RelayFirst, c.Games[0].RelayLast})
+	// Compose passes an unset mode as an empty string.
+	require.Empty(t, mustLoad(t, with(base(), "TUBISOFT_XIII_RELAY_MODE", "")).Games[0].RelayMode)
+	for _, mode := range []string{"adaptive", "relay"} {
+		require.Equal(t, mode, mustLoad(t, with(base(), "TUBISOFT_XIII_RELAY_MODE", mode)).Games[0].RelayMode)
+	}
+	// Relay addresses default to the advertised and bind addresses.
+	c = mustLoad(t, with(base(), "TUBISOFT_BIND_IP", "192.0.2.5"))
+	require.Equal(t, netip.MustParseAddr("192.0.2.5"), c.RelayBindIP)
+	require.Equal(t, netip.MustParseAddr("192.0.2.10"), c.RelayAdvertiseIP)
+	c = mustLoad(t, with(base(), "TUBISOFT_RELAY_BIND_IP", "192.0.2.6", "TUBISOFT_RELAY_ADVERTISE_IP", "198.51.100.7"))
+	require.Equal(t, netip.MustParseAddr("192.0.2.6"), c.RelayBindIP)
+	require.Equal(t, netip.MustParseAddr("198.51.100.7"), c.RelayAdvertiseIP)
+	// A pool setting of a title without a pool is not read.
+	mustLoad(t, with(base(), "TUBISOFT_GAMES", "gr2", "TUBISOFT_GR2_RELAY_FIRST_PORT", "x"))
+}
+
+func TestRelaySettingsAreValidatedAndPoolsDoNotOverlap(t *testing.T) {
+	all := with(base(), "TUBISOFT_GAMES", "xiii,gr2,r6,bia,rod,eib")
+	for _, tc := range []struct {
+		extra   []string
+		setting string
+	}{
+		{[]string{"TUBISOFT_XIII_RELAY_MODE", "forced"}, "TUBISOFT_XIII_RELAY_MODE"},
+		{[]string{"TUBISOFT_ROD_RELAY_MODE", "Relay"}, "TUBISOFT_ROD_RELAY_MODE"},
+		{[]string{"TUBISOFT_RELAY_ADVERTISE_IP", "::1"}, "TUBISOFT_RELAY_ADVERTISE_IP"},
+		{[]string{"TUBISOFT_RELAY_BIND_IP", ""}, "TUBISOFT_RELAY_BIND_IP"},
+		{[]string{"TUBISOFT_ROD_RELAY_FIRST_PORT", "x"}, "TUBISOFT_ROD_RELAY_FIRST_PORT"},
+		{[]string{"TUBISOFT_ROD_RELAY_LAST_PORT", "65536"}, "TUBISOFT_ROD_RELAY_LAST_PORT"},
+		{[]string{"TUBISOFT_ROD_RELAY_FIRST_PORT", "1000", "TUBISOFT_ROD_RELAY_LAST_PORT", "1001"}, "TUBISOFT_ROD_RELAY_FIRST_PORT"},
+		{[]string{"TUBISOFT_ROD_RELAY_FIRST_PORT", "32499"}, "TUBISOFT_ROD_RELAY_FIRST_PORT"},
+		{[]string{"TUBISOFT_ROD_RELAY_LAST_PORT", "32528"}, "TUBISOFT_ROD_RELAY_FIRST_PORT"},
+		// Overlaps: another pool, a game port, the HTTP and results ports.
+		{[]string{"TUBISOFT_ROD_RELAY_FIRST_PORT", "32350", "TUBISOFT_ROD_RELAY_LAST_PORT", "32449"}, "TUBISOFT_ROD_RELAY_FIRST_PORT"},
+		{[]string{"TUBISOFT_R6_RELAY_FIRST_PORT", "30000", "TUBISOFT_R6_RELAY_LAST_PORT", "30099"}, "TUBISOFT_R6_RELAY_FIRST_PORT"},
+		{[]string{"TUBISOFT_HTTP_PORT", "32050"}, "TUBISOFT_XIII_RELAY_FIRST_PORT"},
+		{[]string{"TUBISOFT_RESULTS_PORT", "32550", "TUBISOFT_RESULTS_KEYRING", "k.json"}, "TUBISOFT_EIB_RELAY_FIRST_PORT"},
+	} {
+		_, err := load(with(all, tc.extra...))
+		assert.ErrorContains(t, err, tc.setting, "%v", tc.extra)
+	}
+	// Pools of titles not enabled are not checked.
+	mustLoad(t, with(base(), "TUBISOFT_ROD_RELAY_FIRST_PORT", "32000"))
 }
 
 func TestLogLevel(t *testing.T) {

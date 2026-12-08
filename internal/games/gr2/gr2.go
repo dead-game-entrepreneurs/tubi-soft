@@ -63,6 +63,8 @@ func Definition() title.Definition {
 			// list for every title.
 			Friends: &friends.Options{},
 			Lobby:   opts,
+			// Players connect out to the dedicated worker (docs/games/gr2).
+			Connectivity: title.Connectivity{Dedicated: true},
 		}, nil
 	}}
 }

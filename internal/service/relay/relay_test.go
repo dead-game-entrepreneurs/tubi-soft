@@ -87,7 +87,7 @@ func (a *admission) admitted(m *lobby.LobbyMember, port int) int {
 	mapped, ok := a.proof(m, port)
 	require.True(a.t, ok, "no mapping for %s", m.Name)
 	m.Info = relayPlayerInfo(mapped.Addr().String(), int(mapped.Port()))
-	_, err := a.relay.Confirm(m, m.Info)
+	_, err := a.relay.Confirm(relaytest.Peer(m), m.Info)
 	require.NoError(a.t, err)
 	return int(mapped.Port())
 }
@@ -149,7 +149,7 @@ func TestTCPConfirmationAndSameRoomRequiredThenOpaqueBidirectional(t *testing.T)
 	a.forward(hp, "unconfirmed", a.guest, 42000)
 	require.Empty(t, a.sinks[gp].sent, "unconfirmed source forwarded")
 	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
-	_, err := a.relay.Confirm(a.guest, a.guest.Info)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
 	require.NoError(t, err)
 	a.forward(hp, "parent only", a.guest, 42000)
 	require.Empty(t, a.sinks[gp].sent, "parent-lobby members forwarded")
@@ -190,7 +190,7 @@ func TestSpoofedClaimSameNATCannotReplaceConfirmedMapping(t *testing.T) {
 	// authenticated TCP publication can confirm that candidate.
 	mapped, _ := a.proof(a.host, 49999)
 	pending := int(mapped.Port())
-	_, err := a.relay.Confirm(a.guest, relayPlayerInfo("203.0.113.9", pending))
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), relayPlayerInfo("203.0.113.9", pending))
 	require.Error(t, err, "another member confirmed the claim")
 	_, confirmed := a.relay.Lease(hp)
 	require.True(t, confirmed, "confirmed lease lost")
@@ -248,14 +248,14 @@ func TestSelfNATViewPreventsFalseSameNATAndRoundTripsCanonically(t *testing.T) {
 	require.Equal(t, a.guest.Info, otherInfo, "other member's view changed")
 	published := append([]byte(nil), ownInfo...)
 	published[0] = 2
-	canonical, err := a.relay.Confirm(a.host, published)
+	canonical, err := a.relay.Confirm(relaytest.Peer(a.host), published)
 	require.NoError(t, err)
 	require.Equal(t, append([]byte{2}, a.host.Info[1:]...), canonical, "canonical")
 	require.Equal(t, ownInfo[1:], published[1:], "published data modified in place")
-	_, err = a.relay.Confirm(a.host, relayPlayerInfo(a.guest.Address, hp))
+	_, err = a.relay.Confirm(relaytest.Peer(a.host), relayPlayerInfo(a.guest.Address, hp))
 	require.Error(t, err, "foreign address confirmed")
 	mapped, _ := a.proof(a.host, 49999)
-	_, err = a.relay.Confirm(a.host, relayPlayerInfo(a.host.Address, int(mapped.Port())))
+	_, err = a.relay.Confirm(relaytest.Peer(a.host), relayPlayerInfo(a.host.Address, int(mapped.Port())))
 	require.Error(t, err, "self view of an unconfirmed lease confirmed")
 }
 
@@ -364,14 +364,14 @@ func TestPoolBoundWrongProductUnknownMemberAndSameAddress(t *testing.T) {
 func TestConfirmAndRoomFailClosedThroughTheLobbyInterface(t *testing.T) {
 	a := newAdmission(t)
 	// No NAT proof: the lobby interface rejects the player data and the room.
-	got, err := a.relay.Confirm(a.guest, relayPlayerInfo("203.0.113.9", 30400))
+	got, err := a.relay.Confirm(relaytest.Peer(a.guest), relayPlayerInfo("203.0.113.9", 30400))
 	require.ErrorIs(t, err, relay.ErrNoProof)
 	require.Nil(t, got)
 	room := a.roomFor(a.host, a.host)
 	require.ErrorIs(t, a.relay.Room(room), relay.ErrNoOwnerEndpoint)
 	require.Equal(t, a.host.Address, room.PeerIP, "ownership changed")
 	// Invalid player data and session settings are codec errors.
-	_, err = a.relay.Confirm(a.guest, []byte("short"))
+	_, err = a.relay.Confirm(relaytest.Peer(a.guest), []byte("short"))
 	require.Error(t, err, "invalid player data confirmed")
 	a.admitted(a.host, 41000)
 	room.Info = make([]byte, 33)

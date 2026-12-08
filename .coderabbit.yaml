@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+language: en-US
+
+reviews:
+  profile: assertive
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+  auto_approvals:
+    enabled: false
+  path_instructions:
+    - path: "**/*.go"
+      instructions: |
+        Follow docs/architecture.md. Flag concrete correctness, compatibility,
+        security, and test gaps. Prefer idiomatic Go, clear ownership, small
+        consumer-side interfaces, wrapped errors where context matters, bounded
+        I/O, and cancellation and cleanup on every exit path. Check races and
+        lock order: service state is guarded by service.Runtime.Mu, held while a
+        message is handled and released only around storage calls. Keep shared
+        behavior in internal/service/<name> and title wire formats and policy in
+        internal/games/<slug>; shared services must not check a title's slug.
+        Flag new or edited handwritten code comments longer than two lines; put
+        longer protocol rationale in docs/games/<slug>/ and link to it.
+    - path: "{cmd/**,internal/**}"
+      instructions: |
+        Check input and frame bounds, session and title authorization, and safe
+        defaults. Logging follows docs/logging.md: client IPs and account names
+        are expected in logs, one info line per meaningful event, packet flows
+        at debug; flag passwords, message text, keys, cipher material or tickets
+        in logs, code or fixtures. For persistence changes, check parameterized
+        queries, migrations, transaction boundaries, and retried writes.
+    - path: "{tests/**,internal/**/*_test.go,cmd/**/*_test.go}"
+      instructions: |
+        Tests use testify (require by default, assert only where a test keeps
+        going on purpose). Suites that use only a package's public API belong
+        in tests/ mirroring the source path; only tests of unexported internals
+        stay next to the code. Flag identifiers exported only for tests.
+    - path: "{internal/title/**,internal/service/{relay,nat,lobby,hostchannel}/**,internal/games/**,compose.yaml,.env.example,README.md,docs/games/**,docs/services/relay.md,docs/ports.md}"
+      instructions: |
+        Every peer-hosted title must support Internet play through NAT,
+        including carrier-grade NAT. A title declares its connectivity in its
+        title.Definition: dedicated (players connect out to a public server) or
+        peer-hosted with a relay codec. Attempt adaptive first: peer-hosted
+        titles default to adaptive relay, which keeps a working direct path and
+        routes a host through the relay after one of its direct attempts times
+        out or fails. A title defaults to forced relay only when testing or
+        evidence shows adaptive cannot recover for it, and that reason must be
+        recorded in docs/games/<slug>/; direct-only is acceptable only as an
+        explicit operator override for LAN testing. If even forced relay is
+        infeasible, require the client limitation in docs/games/<slug>/ and a
+        limited Internet-play status.
+        Distinguish direct play, relay selected before handoff, client-driven
+        fallback within an attempt, and a later attempt routed through the
+        relay after a detected failure. A relay listener, a successful probe,
+        or a mode named adaptive establishes no fallback by itself: check the
+        endpoint fields the client consumes, the failure signal used, and
+        evidence from traces, client code or focused tests, including a
+        working-direct and a blocked-direct case when fallback is claimed.
+        For forwarding changes, check admitted peers, source and destination
+        ports, shared public IPs and CGNAT, expiry, and failure cleanup.
+        Relay pools and listener ports follow docs/ports.md.
+    - path: "{.env.example,compose.yaml,Dockerfile,deploy/**,.github/workflows/**,scripts/**}"
+      instructions: |
+        Check that changed settings agree across code, Compose, .env.example,
+        docs/ports.md and the README. Client-facing examples use documentation
+        addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24). Check
+        loopback-only database exposure, least privilege, credential handling,
+        and isolation of test stacks from live services.
+  pre_merge_checks:
+    custom_checks:
+      - name: Relay support and evidence
+        mode: warning
+        instructions: |
+          Apply this check when the PR adds a title or changes the peer
+          handoff, NAT traversal, or relay behavior; pass other changes as not
+          applicable. For an applicable PR, look for a relay assessment in its
+          description or the title's docs/games/<slug>/ notes. Pass when the
+          title is dedicated-server only, or defaults to adaptive relay with its
+          failure and success signals documented, or documents why adaptive
+          cannot recover for it and defaults to forced relay. If forced relay
+          is infeasible too, require the client limitation and a limited
+          Internet-play status. Require direct and blocked-direct outcomes, or
+          an explicit pending test status, for adaptive claims. Fail if the
+          assessment is missing, a peer-hosted title has no relay codec, a
+          peer-hosted title defaults to direct, a forced-relay default has no
+          recorded reason, or the claims exceed the evidence. Name the title
+          and what is missing.
+  tools:
+    golangci-lint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    semgrep:
+      enabled: true
+    trivy:
+      enabled: true
+    actionlint:
+      enabled: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - files: "docs/architecture.md"
+        applyTo: "internal/**"
+      - files: "docs/logging.md"
+        applyTo: "{cmd/**,internal/**}"
+      - files: "docs/ports.md"
+        applyTo: "{internal/title/**,internal/service/relay/**,compose.yaml,.env.example}"

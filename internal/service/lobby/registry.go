@@ -49,6 +49,30 @@ func (r *Room) OwnerLabel() string {
 
 func (r *Room) owner() Member { return Member{r.PeerIP, r.Owner} }
 
+// IsOwner reports whether m is the room's owner.
+func (r *Room) IsOwner(m Member) bool { return !r.Dedicated && m == r.owner() }
+
+// HostAddress is the address guests dial for the room's host: the relay's
+// advertisement when the room is relayed, else the owner's address.
+func (r *Room) HostAddress() string {
+	if r.PublicAddress != "" {
+		return r.PublicAddress
+	}
+	return r.PeerIP
+}
+
+// HostLocalAddress is the host's advertised local address, falling back to
+// the owner's address.
+func (r *Room) HostLocalAddress() string {
+	if r.LocalIP != "" {
+		return r.LocalIP
+	}
+	return r.PeerIP
+}
+
+// Relayed reports whether the room advertises a relay endpoint.
+func (r *Room) Relayed() bool { return r.PublicAddress != "" }
+
 // PlayerCount is a dedicated room's reported players, or a hosted room's
 // members plus its owner.
 func (r *Room) PlayerCount() int {
@@ -96,14 +120,7 @@ func GroupRecord(r *Room, codec Rooms) ([]gs.Value, error) {
 		return nil, err
 	}
 	owner := r.OwnerLabel()
-	public := r.PublicAddress
-	if public == "" {
-		public = r.PeerIP
-	}
-	local := r.LocalIP
-	if local == "" {
-		local = r.PeerIP
-	}
+	public, local := r.HostAddress(), r.HostLocalAddress()
 	return []gs.Value{
 		gs.S(r.GroupType), gs.S(r.Name), gs.S(r.IDString()), gs.S("1"), gs.S(r.ParentID),
 		gs.S(flags), gs.S("2"), gs.S(owner), gs.S(""), gs.S(r.Product), gs.B(r.Info), gs.S("0"),
@@ -246,6 +263,13 @@ func (l *Service) Activate(id int, owner, peerIP string) *Room {
 		return nil
 	}
 	room.Active = true
+	if l.relay != nil && !l.opts.LobbyCreate {
+		// Launcher-registered rooms are advertised from activation on; a
+		// lobby-created room was rewritten before activation (createRoom).
+		if err := l.relay.Room(room); err != nil {
+			l.rt.Log.Info("room not relayed", "room", room.ID, "owner", room.OwnerLabel(), "reason", err.Error())
+		}
+	}
 	return room
 }
 

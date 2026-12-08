@@ -22,7 +22,7 @@ the country, keys and tickets are never logged at any level.
 
 Events logged at `info`:
 
-- Startup: each title with its services and ports; each listener.
+- Startup: each title with its services and ports; each title's `connectivity` (mode, relay address and pool; `direct` is logged at `warn`); each listener.
 - Connections: opened (`conn`, `ip`, `port`, `listener`, `local_port`) and closed (`reason`, `duration_ms`).
 - Accounts: created, refused (`reason`); logins accepted or rejected (`reason`). Throttling is logged at `warn`.
 - Sign-in: router handoffs granted and redeemed; wait-module, lobby-server and launcher logins; heartbeats only at `debug`.
@@ -30,7 +30,7 @@ Events logged at `info`:
 - Lobby: parent lobby joined or left; rooms registered, created, joined, left, removed (`room`); joins refused (`reason`).
 - Matches: round started, results accepted or rejected, match recorded.
 - Chat: chat sign-in and sign-out; channels joined.
-- NAT and relay: lookups completed; relay leases opened, confirmed and released; relay proofs rejected (usually a harmless client race).
+- NAT and relay: lookups completed; relay leases opened, confirmed, held pending and released; relay proofs rejected (usually a harmless client race) and, in forced mode, NAT proofs declined (no address reply); adaptive rooms relayed after a direct failure.
 - Dedicated servers: appeared, changed, disappeared.
 - Results API: rounds recorded or rejected (conflicting reports are `warn`).
 

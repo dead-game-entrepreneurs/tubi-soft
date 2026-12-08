@@ -18,7 +18,7 @@ its example values:
 - `TUBISOFT_ALLOWED_CIDRS` defaults to `0.0.0.0/0` for open access. A private
   installation can set a comma-separated list of IPv4 CIDRs; router TCP
   connections and NAT discovery both use it.
-- `TUBISOFT_GAMES` defaults to `xiii`. See [enabling games](architecture.md#enabling-games).
+- `TUBISOFT_GAMES` defaults to `xiii`. See [ports](ports.md).
 - `TUBISOFT_LOG_LEVEL` is `debug`, `info` (default), `warn` or `error`. `info`
   logs one line per meaningful event (connections, logins, lobby and match
   events); `debug` adds packet flows. See [logging](logging.md).
@@ -42,8 +42,8 @@ the service binds them itself.
 | TCP/UDP 30000 | XIII router, lobby, host reliable UDP | `TUBISOFT_BIND_IP` |
 | TCP 30001 | XIII launcher/registration | `TUBISOFT_BIND_IP` |
 | UDP 30002 | XIII NAT discovery | `TUBISOFT_BIND_IP` |
-| 30010-30053 | Other titles' router/launcher/NAT (and EiB chat TCP 30053), only when enabled | `TUBISOFT_BIND_IP`; see [the ports table](architecture.md#enabling-games) |
-| UDP 30400-30431 | Optional forced 187 relay pool | `TUBISOFT_ROD_RELAY_BIND_IP` |
+| 30010-30053 | Other titles' router/launcher/NAT (and EiB chat TCP 30053), only when enabled | `TUBISOFT_BIND_IP`; see [the ports table](ports.md) |
+| UDP 32000-32599 | Gameplay relay pools of the enabled peer-hosted titles (100 ports each; xiii 32000, r6 32200, bia 32300, rod 32400, eib 32500), on by default | `TUBISOFT_RELAY_BIND_IP` (default `TUBISOFT_BIND_IP`); see [ports](ports.md) and [the relay](services/relay.md) |
 | TCP 8081 | Optional results API | Always `127.0.0.1`; see [shared ladder](shared-ladder.md) |
 | TCP 55440 | PostgreSQL | Published on `127.0.0.1` only, for the game service and admin commands |
 | UDP 53 and TCP 443 | Existing DNS and DNAS | Reuse the platform setup; Tubisoft binds neither. |
@@ -81,7 +81,11 @@ original SDK reliability or error branch.
 
 With host networking the game ports are ordinary host sockets, so the host
 firewall (UFW, firewalld, nftables) and the provider firewall apply to them as
-to any other service. Open each enabled title's TCP and UDP ports explicitly.
+to any other service. Open each enabled title's TCP and UDP ports explicitly,
+including the UDP relay pool of each enabled peer-hosted title (for example
+32400-32499 for 187): the relay is on by default so players behind NAT and
+carrier-grade NAT can host. `TUBISOFT_<SLUG>_RELAY_MODE=direct` disables a
+title's relay for LAN testing only and logs a warning at startup.
 This differs from the Python deployment, where Docker's published bridge ports
 could bypass ordinary UFW input rules.
 

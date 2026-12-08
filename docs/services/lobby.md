@@ -76,10 +76,11 @@ record; unless `NoRoomJoinMemberResend`, the announced members already in the
 room are sent.
 
 **Room player data (42 in a room).** `Codec.RoomPlayerInfo` normalizes it; the
-room must still be active (else close). With `Members`: relay `Confirm`, and a
-`LobbyPlayerUpdate` to the lobby when the data changed. Without `Members`, a
-guest's raw data goes to the host channel's `MemberInfo` (not for the owner
-or a dedicated room). Reply `["38", ["42"]]`, then once per join
+room must still be active (else close). With a relay attached, relay `Confirm`
+(for every player of a title without `Members`, for members otherwise). With
+`Members`: a `LobbyPlayerUpdate` to the lobby when the data changed. Without
+`Members`, a guest's data (as the relay confirmed it, else raw) goes to the
+host channel's `MemberInfo` (not for the owner or a dedicated room). Reply `["38", ["42"]]`, then once per join
 `Codec.GameStartedFields(room)` (GAME_STARTED, 56) unless `NoGameStarted`, or
 the sender is the owner and `NoOwnerGameStarted`.
 
@@ -93,6 +94,19 @@ and removed with its last host connection.
 joined it (it stays signed in) and, with `Members`, to parent members of the
 same product who do not own it. Member events, departures and listings are
 `d1` pushes rewritten per viewer by the relay when one is attached.
+
+**Relay hooks.** With a relay attached: parent and room player data pass
+through `Confirm(peer, info)`; a lobby-created room through `Room` before
+activation and after each update; a launcher-registered room through `Room`
+on activation (a failure leaves it direct and is logged `room not relayed`);
+room moves call `MembershipChanged(peer.Key)` (from the member's group change
+with `Members`, else on join, leave and room removal). `RelayPeers` lists the
+players a relay may lease to (`lobby.Peer{Key, Name, Address, Room}`): parent
+members with `Members`, else one peer per address and account (`Key` is the
+`Member`) for its lobby-server and launcher sessions and its pending or
+active rooms.
+`Room.HostAddress()`/`HostLocalAddress()` give the address guests dial (the
+relay's when `Room.Relayed()`); codecs use them instead of `PeerIP`.
 
 ### Rooms
 
@@ -184,9 +198,9 @@ the connection, as `UnsupportedOperation` did in Python.
 | Direction | What |
 | --- | --- |
 | needs | router `*Handoffs` (required at construction) |
-| attaches (optional) | `Match` (`Results`, `RoundStarted`, `NoticeCompleted`), `HostChannel` (`MemberInfo`, `MemberLeft`), `Relay` (`MemberEvent`, `MembershipChanged`, `Confirm`, `Room`), `Friends` (`IsFriend`) |
-| provides | `HostRoom`, `JoinedRoom`, `Member`, `LobbyMembers`, `InRoom`, `ActiveRoom`, `Activate`, `Remove`, `ExpirePending`, `BindHost`/`UnbindHost`, `Children`, `GroupFields`, `SyncDedicated`, `PollDedicated` |
-| publishes | `lobby.RoomRemoved` (`*Room`, after it leaves the registry), `lobby.MemberChanged` (`MemberChange{Member, Left, Session}` on announce, move, update, departure) |
+| attaches (optional) | `Match` (`Results`, `RoundStarted`, `NoticeCompleted`), `HostChannel` (`MemberInfo`, `MemberLeft`), `Relay` (`MemberEvent`, `MembershipChanged(key)`, `Confirm(peer, info)`, `Room`), `Friends` (`IsFriend`) |
+| provides | `HostRoom`, `JoinedRoom`, `Member`, `LobbyMembers`, `RelayPeers`, `SignedIn(address, account)` (any signed-in connection of the title, for a relay's sign-in NAT proof), `RelayedRoom(room)` (with `Members`: lists a room the relay advertised again after a direct failure to the parent members outside it and re-sends its owner's member event), `InRoom`, `ActiveRoom`, `Activate`, `Remove`, `ExpirePending`, `BindHost`/`UnbindHost`, `Children`, `GroupFields`, `SyncDedicated`, `PollDedicated` |
+| publishes | `lobby.RoomRemoved` (`*Room`, after it leaves the registry), `lobby.MemberChanged` (`MemberChange{Member, Left, Session}` on announce, move, update, departure), and for an adaptive relay `lobby.GuestJoined`, `lobby.GameConnected`, `lobby.GuestLeft` (`RoomGuest{Room, Member, Name, Reason}`: a non-owner joins a hosted room; an operation 34 is accepted, as a game report or a room notice; a guest leaves, moves, disconnects or loses its room) |
 | subscribes | none |
 | per-session state | lobby login, parent join and data, hosted and joined room, GAME_STARTED and host-notified flags, last closed room (`service.State` key `lobby`); service-wide rooms, members in join order and open sessions |
 | open hook | records the session (each open session is told about removed rooms) |
