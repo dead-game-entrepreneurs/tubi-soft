@@ -52,11 +52,16 @@ func main() {
 		os.Exit(2)
 	}
 	log := app.NewLogger(os.Stdout, cfg.LogLevel)
+	slugs := make([]string, 0, len(cfg.Games))
+	for _, binding := range cfg.Games {
+		slugs = append(slugs, binding.Info.Slug)
+	}
+	log.Info("starting", "titles", slugs, "log_level", cfg.LogLevel.String())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	store, err := storage.OpenPostgres(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Error("database", "err", err)
+		log.Error("database unavailable", "err", err)
 		os.Exit(1)
 	}
 	defer store.Close()
@@ -68,17 +73,17 @@ func main() {
 		return key.MarshalPKCS8PEM()
 	})
 	if err != nil {
-		log.Error("router key", "err", err)
+		log.Error("router key unavailable", "err", err)
 		os.Exit(1)
 	}
 	key, err := gs.ParsePrivateKeyPEM(pemKey)
 	if err != nil || key.Bits != gs.RouterKeyBits {
-		log.Error("router key is not a 512-bit RSA key", "err", err)
+		log.Error("router key invalid", "reason", "not a 512-bit RSA key", "err", err)
 		os.Exit(1)
 	}
 	err = server.Run(ctx, server.Options{Config: cfg, Titles: titles, Store: store, Key: key, Log: log})
 	if err != nil && !errors.Is(err, context.Canceled) {
-		log.Error("exiting", "err", err)
+		log.Error("server failed", "err", err)
 		os.Exit(1)
 	}
 	log.Info("stopped")

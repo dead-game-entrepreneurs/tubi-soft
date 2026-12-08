@@ -19,7 +19,9 @@ its example values:
   installation can set a comma-separated list of IPv4 CIDRs; router TCP
   connections and NAT discovery both use it.
 - `TUBISOFT_GAMES` defaults to `xiii`. See [enabling games](architecture.md#enabling-games).
-- `TUBISOFT_LOG_LEVEL` is `debug`, `info` (default), `warn` or `error`.
+- `TUBISOFT_LOG_LEVEL` is `debug`, `info` (default), `warn` or `error`. `info`
+  logs one line per meaningful event (connections, logins, lobby and match
+  events); `debug` adds packet flows. See [logging](logging.md).
 
 Configuration is validated before anything binds: a missing advertise address or
 database URL, an unknown game slug or overlapping ports stop startup with a
@@ -63,10 +65,12 @@ port numbers, set it to the address Tubisoft owns. It replaces the Python
 deployment's `TUBISOFT_PUBLISH_IP`, which chose the address Docker published on.
 
 The container runs as UID/GID 10001 with a read-only root, no capabilities,
-`no-new-privileges`, a process and memory limit, and bounded JSON logs. Log
-lines replace client addresses with per-process peer IDs (`peer-` and an HMAC
-prefix under a random key), which intentionally change on restart. Do not
-publish raw infrastructure or proxy logs.
+`no-new-privileges`, a process and memory limit, and bounded JSON logs. Logs
+contain client IP addresses and account names, so a player's report can be
+traced from connection to disconnect; keep them as private as the database and
+do not publish them. Passwords, message text, keys and tickets are never logged.
+`TUBISOFT_LOG_LEVEL=debug` shows packet flows. Event names and fields are in
+[logging](logging.md).
 
 Connection, concurrency and authentication-attempt limits apply per address, and
 password hashing runs through a bounded semaphore. These do not replace firewall
@@ -100,7 +104,8 @@ curl --noproxy '*' 'http://127.0.0.1:18080/gsinit.php?dp=XIIIPS2US'
 
 On first start the service applies database migrations and generates the 512-bit
 router key, stored in the `router_keys` table and reused afterward. The startup
-log lists each enabled game with its product and ports.
+log has a `listener bound` line for each listener and a `title enabled` line for
+each enabled game with its product, services and ports.
 
 Use the existing HTTP server and [bootstrap location](../deploy/nginx-bootstrap.conf)
 rather than replacing its configuration. Test the existing TSFP site and DNAS

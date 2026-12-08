@@ -305,8 +305,9 @@ func (b *Base) FriendLocation(*LobbyMember) ([]gs.Value, error) {
 }
 
 // EndpointShape describes player data that starts with an IPv4 address and a
-// little-endian port without revealing the address: its relation to the
-// connection, and the port.
+// little-endian port, for logs: "address:port (kind)", where kind relates the
+// address to the connection's (peer, lan-N, emulated, loopback, unspecified
+// or other).
 func EndpointShape(record []byte, peerIP string, bigEndian bool) string {
 	if len(record) < 6 {
 		return "none"
@@ -316,6 +317,7 @@ func EndpointShape(record []byte, peerIP string, bigEndian bool) string {
 		raw = [4]byte{record[3], record[2], record[1], record[0]}
 	}
 	address := netip.AddrFrom4(raw)
+	octets := address.As4()
 	kind := "other"
 	peer, err := netip.ParseAddr(peerIP)
 	switch {
@@ -328,10 +330,11 @@ func EndpointShape(record []byte, peerIP string, bigEndian bool) string {
 	case address.IsLoopback():
 		kind = "loopback"
 	default:
-		first, second := record[0], record[1]
+		first, second := octets[0], octets[1]
 		if first == 10 || (first == 172 && second >= 16 && second <= 31) || (first == 192 && second == 168) {
 			kind = "lan-" + strconv.Itoa(int(first))
 		}
 	}
-	return kind + ":" + strconv.Itoa(int(binary.LittleEndian.Uint16(record[4:6])))
+	port := binary.LittleEndian.Uint16(record[4:6])
+	return netip.AddrPortFrom(address, port).String() + " (" + kind + ")"
 }

@@ -38,7 +38,7 @@ func start(t *testing.T, bigEndian bool, mapper Mapper) *harness {
 	t.Helper()
 	h := &harness{now: time.Unix(1_000_000, 0)}
 	h.Service = New(Options{Allowed: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, BigEndian: bigEndian, Mapper: mapper},
-		slog.New(slog.NewTextHandler(&h.logs, nil)))
+		slog.New(slog.NewTextHandler(&h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	h.Now = func() time.Time { return h.now }
 	h.port = 30002
 	h.send = func(packet []byte, peer netip.AddrPort) { h.sent = append(h.sent, sent{packet, peer}) }
@@ -212,7 +212,8 @@ func TestDiagnosticsDistinguishUnacknowledgedAndCompletedLookupsWithoutLoggingTo
 	h.remove(controlPeer, "closed")
 	log := h.logs.String()
 	for _, want := range []string{"subtype=2 request=7", "port_acks=0 game_endpoints=0 address_acks=0",
-		"NAT port reply acknowledged", "NAT address reply acknowledged", "port_acks=1 game_endpoints=1 address_acks=1"} {
+		"nat port reply acknowledged", "nat address reply acknowledged", "port_acks=1 game_endpoints=1 address_acks=1",
+		`msg="nat lookup completed" ip=192.0.2.2 port=1026 user=XIIIPS2US request=7 game_port=7777 mapped=192.0.2.2:7777`} {
 		assert.Contains(t, log, want, "log lacks %q", want)
 	}
 	for _, private := range []string{fmt.Sprint(token[:]), fmt.Sprintf("%q", token[:]), hex.EncodeToString(token[:]),

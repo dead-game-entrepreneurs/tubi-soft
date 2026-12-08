@@ -326,8 +326,8 @@ the recipient ignores the sender; 401 when offline) or to the members of
 a channel the sender is in, and passes QUIT on to channel members. Limits:
 510-character lines, 400-character messages, four channels per player, 256
 players, 30 lines in 10 seconds, PING after 120 idle seconds and close
-after another 120. Logs carry sizes and outcomes only, never names, chat
-IDs or text.
+after another 120. Logs carry the account, chat ID, channel and outcome,
+never message text.
 
 ## Voice
 
@@ -375,8 +375,9 @@ Unreal traffic between peers. No server work is expected.
    are submitted for Ladder matches only. Tubisoft rejected the report
    with a ValueError (a value outside `SKIRMISH_LIMITS`; the log did not
    say which), which closed the owner's connection and the room. Results
-   that fail validation are now acknowledged, logged with their shape
-   (numbers shown, names by length) and not kept, and the room stays open.
+   that fail validation are now acknowledged, logged with the reason and
+   the reported player names (the payload's shape, numbers shown and other
+   strings by length, at debug level) and not kept, and the room stays open.
    Pending: the values, from the next server log or the game's debug
    output (printf at `0x00122bd0`, "SUBMITTED_*_SKR").
 6. **Ladder skirmish again.** Same result: operation 30 refused, room

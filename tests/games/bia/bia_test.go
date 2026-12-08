@@ -222,7 +222,7 @@ func TestRoomCreationNeeds80BytesOfSessionInfo(t *testing.T) {
 	// A host-order word stored little-endian: 198.51.100.7 is 07 64 33 c6.
 	info := append(append(make([]byte, 4), 7, 100, 51, 198, 0x61, 0x1e, 0, 0), make([]byte, 68)...)
 	room.Info = info
-	require.Equal(t, "peer:7777", p.HostEndpoint(room, "198.51.100.7"))
+	require.Equal(t, "198.51.100.7:7777 (peer)", p.HostEndpoint(room, "198.51.100.7"))
 	joined, _ := p.RoomJoinResult(room)
 	titletest.RequireValues(t, game.Strs(room.IDString(), ""), joined, "join result")
 	titletest.RequireValues(t, game.Strs("11", room.IDString(), ""), p.RoomJoinFailure(room, "password"), "join failure")
@@ -357,7 +357,7 @@ func TestParentJoinAndIts12BytePlayerRecord(t *testing.T) {
 	}
 }
 
-func TestPlayerDataEndpointIsLoggedWithoutTheAddress(t *testing.T) {
+func TestPlayerDataEndpointIsLoggedWithTheAddressAndItsKind(t *testing.T) {
 	port := []byte{0x61, 0x1e, 0, 0}
 	cases := []struct {
 		record []byte
@@ -365,20 +365,21 @@ func TestPlayerDataEndpointIsLoggedWithoutTheAddress(t *testing.T) {
 		big    bool
 		want   string
 	}{
-		{append(append([]byte{198, 51, 100, 7}, port...), 0, 0, 0, 0), "198.51.100.7", false, "peer:7777"},
-		{append([]byte{192, 0, 2, 100}, port...), "198.51.100.7", false, "emulated:7777"},
-		{append([]byte{172, 17, 0, 1}, port...), "198.51.100.7", false, "lan-172:7777"},
-		{append([]byte{192, 168, 0, 1}, port...), "198.51.100.7", false, "lan-192:7777"},
-		{append([]byte{203, 0, 113, 9}, port...), "peer-x", false, "other:7777"},
+		{append(append([]byte{198, 51, 100, 7}, port...), 0, 0, 0, 0), "198.51.100.7", false, "198.51.100.7:7777 (peer)"},
+		{append([]byte{192, 0, 2, 100}, port...), "198.51.100.7", false, "192.0.2.100:7777 (emulated)"},
+		{append([]byte{172, 17, 0, 1}, port...), "198.51.100.7", false, "172.17.0.1:7777 (lan-172)"},
+		{append([]byte{192, 168, 0, 1}, port...), "198.51.100.7", false, "192.168.0.1:7777 (lan-192)"},
+		{append([]byte{203, 0, 113, 9}, port...), "peer-x", false, "203.0.113.9:7777 (other)"},
 		{nil, "198.51.100.7", false, "none"},
-		{append([]byte{7, 100, 51, 198}, port...), "198.51.100.7", true, "peer:7777"},
-		{append([]byte{198, 51, 100, 7}, port...), "198.51.100.7", true, "other:7777"},
+		{append([]byte{7, 100, 51, 198}, port...), "198.51.100.7", true, "198.51.100.7:7777 (peer)"},
+		{append([]byte{198, 51, 100, 7}, port...), "198.51.100.7", true, "7.100.51.198:7777 (other)"},
+		{append([]byte{1, 0, 168, 192}, port...), "198.51.100.7", true, "192.168.0.1:7777 (lan-192)"},
 	}
 	for _, c := range cases {
 		require.Equal(t, c.want, lobby.EndpointShape(c.record, c.peer, c.big), "endpoint %v", c.record)
 	}
 	h, _ := newTitle(t)
-	require.Equal(t, "peer:7777", codec(h).PlayerEndpoint(append([]byte{7, 100, 51, 198}, port...), "198.51.100.7"))
+	require.Equal(t, "198.51.100.7:7777 (peer)", codec(h).PlayerEndpoint(append([]byte{7, 100, 51, 198}, port...), "198.51.100.7"))
 }
 
 func TestRoomDataChangeAnnouncesTheRoom(t *testing.T) {

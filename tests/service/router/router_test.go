@@ -8,10 +8,15 @@ package router_test
 // internal/service/router.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,3 +264,88 @@ func TestHandoffsUseTheRuntimeClock(t *testing.T) {
 }
 
 var _ service.Access = denyAccess{}
+
+// logBuffer collects JSON log lines written from session goroutines.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// line returns the first logged line with msg whose fields include want.
+func (b *logBuffer) line(msg string, want map[string]any) map[string]any {
+	for _, raw := range strings.Split(b.String(), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(raw), &entry) != nil || entry["msg"] != msg {
+			continue
+		}
+		match := true
+		for k, v := range want {
+			match = match && entry[k] == v
+		}
+		if match {
+			return entry
+		}
+	}
+	return nil
+}
+
+func TestSignInEventsNameTheAccountButNeverThePassword(t *testing.T) {
+	logs := &logBuffer{}
+	h, _ := newRouter(t, xiiiInfo, router.Options{AccountFailure: rodFailure})
+	h.RT.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})).With("game", "xiii")
+	expect := func(msg string, want map[string]any) {
+		t.Helper()
+		require.Eventually(t, func() bool { return logs.line(msg, want) != nil }, 2*time.Second, 5*time.Millisecond,
+			"no %q line with %v in:\n%s", msg, want, logs.String())
+	}
+
+	c := h.Connect(hostIP, servicetest.WaitPort)
+	c.Handshake()
+	c.SendEncrypted(1, game.Strs("1.0", "Fixture", "created-secret", "", "", "", "")...)
+	c.Expect(0x26, gs.B([]byte{1}))
+	c.ExpectClosed()
+	expect("account created", map[string]any{"user": "Fixture", "ip": hostIP, "game": "xiii"})
+
+	c = h.Connect(hostIP, servicetest.WaitPort)
+	c.Handshake()
+	c.SendEncrypted(0x66, gs.S("FIXTURE"), gs.S("wrong-secret"), gs.S("1.0"), gs.B([]byte{0}))
+	c.Expect(0x27, rodFailure(0x66, "password")...)
+	c.ExpectClosed()
+	expect("login rejected", map[string]any{"user": "FIXTURE", "reason": "password", "via": "router"})
+
+	c = h.Connect(hostIP, servicetest.WaitPort)
+	c.Handshake()
+	c.SendEncrypted(0x66, gs.S("FiXtUrE"), gs.S("created-secret"), gs.S("1.0"), gs.B([]byte{0}))
+	c.Expect(0x26, gs.B([]byte{0x66}))
+	c.SendEmpty(0x5d)
+	c.Receive()
+	expect("login accepted", map[string]any{"user": "FiXtUrE", "via": "router"})
+	expect("handoff granted", map[string]any{"user": "FiXtUrE", "service": "wait-module"})
+
+	wait := h.Connect(hostIP, servicetest.WaitPort)
+	wait.Handshake()
+	wait.Send(0x4d, gs.S("fixture"))
+	wait.Expect(0x26, gs.B([]byte{0x4d}))
+	wait.SendEmpty(0x3a)
+	wait.Expect(0x3a)
+	expect("handoff redeemed", map[string]any{"user": "fixture", "service": "wait-module"})
+	expect("wait module heartbeat", map[string]any{"user": "fixture", "level": "DEBUG"})
+	wait.Close()
+	expect("connection closed", map[string]any{"user": "fixture"})
+
+	out := logs.String()
+	require.NotContains(t, out, "created-secret", "password logged")
+	require.NotContains(t, out, "wrong-secret", "password logged")
+}

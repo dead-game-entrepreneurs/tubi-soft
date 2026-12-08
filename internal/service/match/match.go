@@ -142,13 +142,12 @@ func (m *Service) setResult(matchID string, result Result) {
 // who were not in the room since the match started are dropped, the ladder
 // (if any) checks the report, and the results event goes to the room.
 func (m *Service) Results(ctx context.Context, s *service.Session, h gs.Header, values []gs.Value) (service.Outcome, error) {
-	slug := m.rt.Info.Slug
 	matchID := values[0].Text
 	ack := lobby.Success("30", gs.L(gs.S(matchID)))
 	host := m.lobby.HostRoom(s)
 	if host == nil {
 		// Only the room's owner reports results.
-		s.Log.Info("match results ignored", "game", slug, "peer", s.PeerAddr, "reason", "not-room-owner")
+		s.Log.Info("results rejected", "match", matchID, "reason", "not-room-owner")
 		return service.Keep, nil
 	}
 	active, hasActive := m.rooms[host.ID]
@@ -156,7 +155,7 @@ func (m *Service) Results(ctx context.Context, s *service.Session, h gs.Header, 
 		if err := s.Reply(h, 0xd1, ack...); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("match results ignored", "game", slug, "peer", s.PeerAddr, "room", host.ID, "reason", "not-active-match")
+		s.Log.Info("results rejected", "match", matchID, "room", host.ID, "reason", "not-active-match")
 		return service.Keep, nil
 	}
 	current := host
@@ -203,8 +202,9 @@ func (m *Service) Results(ctx context.Context, s *service.Session, h gs.Header, 
 		if err := s.Reply(h, 0xd1, ack...); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("match results rejected", "game", slug, "peer", s.PeerAddr, "room", current.ID,
-			"reason", err.Error(), "shape", lobby.Shapes(values[1:], 64))
+		s.Log.Info("results rejected", "match", matchID, "room", current.ID, "players", entryNames(entries),
+			"reason", err.Error())
+		s.Log.Debug("results payload", "match", matchID, "shape", lobby.Shapes(values[1:], 64))
 		return service.Keep, nil
 	}
 	if ladder != nil {
@@ -218,8 +218,9 @@ func (m *Service) Results(ctx context.Context, s *service.Session, h gs.Header, 
 			member.Send(event)
 		}
 	}
-	s.Log.Info("match results received", "game", slug, "peer", s.PeerAddr, "match", matchID, "room", current.ID,
-		"recipients", len(members), "dropped_non_members", dropped, "shape", lobby.Shapes(values[1:], 64))
+	s.Log.Info("results accepted", "match", matchID, "room", current.ID, "players", entryNames(entries),
+		"dropped", dropped)
+	s.Log.Debug("results payload", "match", matchID, "recipients", len(members), "shape", lobby.Shapes(values[1:], 64))
 	return service.Keep, nil
 }
 
@@ -249,8 +250,9 @@ func (m *Service) RoundStarted(_ context.Context, s *service.Session, room *lobb
 	for _, member := range members {
 		member.Send(event)
 	}
-	s.Log.Info("match start sent", "game", m.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "match", matchID,
-		"state", lobby.ValueShape(mode, 0, 16), "recipients", len(members))
+	s.Log.Info("round started", "room", room.ID, "owner", room.OwnerLabel(), "match", matchID,
+		"players", memberNames(members))
+	s.Log.Debug("round state", "match", matchID, "mode", lobby.ValueShape(mode, 0, 16), "recipients", len(members))
 	return nil
 }
 
@@ -292,9 +294,31 @@ func (m *Service) record(ctx context.Context, s *service.Session, room *lobby.Ro
 	for _, member := range members {
 		member.Send(event)
 	}
-	s.Log.Info("match recorded", "game", m.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "match", matchID,
-		"mode", lobby.ValueShape(mode, 0, 16), "recipients", len(members))
+	s.Log.Info("match recorded", "room", room.ID, "owner", room.OwnerLabel(), "match", matchID,
+		"players", entryNames(pending.Entries))
+	s.Log.Debug("recorded match state", "match", matchID, "mode", lobby.ValueShape(mode, 0, 16), "recipients", len(members))
 	return nil
+}
+
+// entryNames lists the player names in result entries (each entry's first
+// string), for logs.
+func entryNames(entries []gs.Value) []string {
+	names := []string{}
+	for _, entry := range entries {
+		if entry.IsList() && len(entry.Items) > 0 && entry.Items[0].IsString() {
+			names = append(names, entry.Items[0].Text)
+		}
+	}
+	return names
+}
+
+// memberNames lists lobby members' account names, for logs.
+func memberNames(members []*lobby.LobbyMember) []string {
+	names := make([]string, len(members))
+	for i, member := range members {
+		names[i] = member.Name
+	}
+	return names
 }
 
 // ordered is a small insertion-ordered map.

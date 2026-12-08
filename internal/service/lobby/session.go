@@ -12,6 +12,7 @@ import (
 type sessionState struct {
 	lobbyLoggedIn      bool
 	joinedParent       bool
+	parentLobby        string // the joined parent lobby, for logs ("" none)
 	parentInfo         []byte
 	hostRoom           *Room
 	joinedRoom         *Room
@@ -171,7 +172,7 @@ func (l *Service) lobbyPublish(s *service.Session, playerUpdate bool) error {
 	for _, other := range others {
 		other.Send(event)
 	}
-	s.Log.Info("lobby member announced", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "group", member.Group,
+	s.Log.Debug("lobby member announced", "lobby", member.Lobby, "group", member.Group,
 		"info_bytes", len(member.Info), "recipients", len(others))
 	service.Publish(l.rt, MemberChanged, MemberChange{Member: member, Session: s})
 	return nil
@@ -231,7 +232,7 @@ func (l *Service) lobbyDepart(s *service.Session) error {
 	for _, other := range others {
 		other.Send(event)
 	}
-	s.Log.Info("lobby member departure sent", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "group", member.Group,
+	s.Log.Debug("lobby member departure sent", "lobby", member.Lobby, "group", member.Group,
 		"recipients", len(others))
 	service.Publish(l.rt, MemberChanged, MemberChange{Member: member, Left: true, Session: s})
 	return nil
@@ -254,17 +255,38 @@ func (l *Service) roomRemoved(s *service.Session, room *Room) {
 	}
 	st.joinedRoom.RemoveMember(Member{IP: s.Peer, User: storage.Fold(s.User)})
 	st.joinedRoom = nil
+	s.Log.Info("room left", "room", room.ID, "owner", room.OwnerLabel(), "reason", "room-removed")
 	st.closedRoomID, st.hasClosedRoom = room.ID, true
 	st.joinEndpointSent = false
 	st.hostMemberNotified = false
 	if s.Push(0xd1, 2, 4, []gs.Value{gs.S("55"), gs.L(gs.S(room.IDString()))}, "room-closed") {
-		s.Log.Info("room-closed notification sent; sign-in session retained", "peer", s.PeerAddr, "room", room.ID)
+		s.Log.Debug("room closed notice sent", "room", room.ID)
 	}
 	if l.opts.Members {
 		if err := l.lobbySetGroup(s, ""); err != nil {
-			s.Log.Info("room-closed lobby update failed", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "reason", err.Error())
+			s.Log.Warn("room closed lobby update failed", "room", room.ID, "err", err)
 		}
 	}
+}
+
+// parentJoined logs s joining a parent lobby, after leaving another.
+func (l *Service) parentJoined(s *service.Session, lobby string, rooms int) {
+	st := state(s)
+	if st.parentLobby != "" && st.parentLobby != lobby {
+		l.parentLeft(s, "moved")
+	}
+	st.parentLobby = lobby
+	s.Log.Info("parent lobby joined", "lobby", lobby, "rooms", rooms)
+}
+
+// parentLeft logs s leaving its parent lobby, if it joined one.
+func (l *Service) parentLeft(s *service.Session, reason string) {
+	st := state(s)
+	if st.parentLobby == "" {
+		return
+	}
+	s.Log.Info("parent lobby left", "lobby", st.parentLobby, "reason", reason)
+	st.parentLobby = ""
 }
 
 func (l *Service) notifyMemberLeft(s *service.Session, room *Room) {
@@ -288,15 +310,17 @@ func (l *Service) close(s *service.Session) {
 	st := state(s)
 	if l.opts.Members {
 		if err := l.lobbyDepart(s); err != nil {
-			s.Log.Info("lobby departure failed", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "reason", err.Error())
+			s.Log.Warn("lobby departure failed", "err", err)
 		}
 	}
 	if st.joinedRoom != nil && s.User != "" {
 		st.joinedRoom.RemoveMember(Member{IP: s.Peer, User: storage.Fold(s.User)})
 		l.notifyMemberLeft(s, st.joinedRoom)
+		s.Log.Info("room left", "room", st.joinedRoom.ID, "owner", st.joinedRoom.OwnerLabel(), "reason", "disconnected")
 	}
 	if st.hostRoom != nil {
 		removed := l.UnbindHost(st.hostRoom, s)
-		s.Log.Info("owner room connection closed", "peer", s.PeerAddr, "room", st.hostRoom.ID, "removed", removed)
+		s.Log.Debug("owner room connection closed", "room", st.hostRoom.ID, "removed", removed)
 	}
+	l.parentLeft(s, "disconnected")
 }

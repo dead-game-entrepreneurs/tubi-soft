@@ -79,8 +79,10 @@ func Success(subtype string, values ...gs.Value) []gs.Value {
 	return []gs.Value{gs.S("38"), gs.L(append([]gs.Value{gs.S(subtype)}, values...)...)}
 }
 
-// ValueShape describes a GS value for logs: decimal strings are shown, other
-// strings and binary values only by length, so names never appear.
+// ValueShape describes the structure of a GS value for debug logs: decimal
+// strings are shown, other strings and binary values only by length. It is
+// for payloads whose layout matters, not for logging their contents (which
+// can hold passwords or message text); log names as fields instead.
 func ValueShape(v gs.Value, depth, limit int) string {
 	switch v.Kind {
 	case gs.List:

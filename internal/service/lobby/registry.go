@@ -38,6 +38,15 @@ func newRoom(id int, owner, peerIP string, spec RoomSpec) *Room {
 
 func (r *Room) IDString() string { return strconv.Itoa(r.ID) }
 
+// OwnerLabel is the owner as logged and listed: the spelling sent at sign-in
+// when known, else the case-folded account.
+func (r *Room) OwnerLabel() string {
+	if r.OwnerName != "" {
+		return r.OwnerName
+	}
+	return r.Owner
+}
+
 func (r *Room) owner() Member { return Member{r.PeerIP, r.Owner} }
 
 // PlayerCount is a dedicated room's reported players, or a hosted room's
@@ -86,10 +95,7 @@ func GroupRecord(r *Room, codec Rooms) ([]gs.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	owner := r.OwnerName
-	if owner == "" {
-		owner = r.Owner
-	}
+	owner := r.OwnerLabel()
 	public := r.PublicAddress
 	if public == "" {
 		public = r.PeerIP
@@ -144,19 +150,27 @@ func (l *Service) syncDedicated() {
 	}
 	if current != nil && (server == nil || server.RunID != current.WorkerRunID) {
 		l.hasDedicated = false
-		l.Remove(current.ID, current.Owner, current.PeerIP)
+		l.rt.Log.Info("dedicated server disappeared", "room", current.ID, "run", current.WorkerRunID,
+			"address", current.PeerIP, "game_port", current.GamePort)
+		l.remove(current.ID, current.Owner, current.PeerIP, "dedicated-server-gone")
 		current = nil
 	}
 	if server == nil {
 		return
 	}
-	if current == nil {
+	appeared := current == nil
+	if appeared {
 		current = newRoom(l.nextID, dedicatedOwner, server.Address, server.Spec)
 		current.Dedicated, current.WorkerRunID, current.Active = true, server.RunID, true
 		l.nextID++
 		l.dedicatedID, l.hasDedicated = current.ID, true
 		l.insert(current)
 	}
+	changed := !appeared && (current.Name != server.Spec.Name || string(current.Info) != string(server.Spec.Info) ||
+		string(current.AdditionalInfo) != string(server.Spec.AdditionalInfo) || current.PeerIP != server.Address ||
+		current.LocalIP != server.Spec.LocalIP || current.GamePort != server.Spec.GamePort ||
+		current.MaxPlayers != server.Spec.MaxPlayers)
+	players := current.WorkerPlayers
 	current.Name = server.Spec.Name
 	current.Info = server.Spec.Info
 	current.AdditionalInfo = server.Spec.AdditionalInfo
@@ -165,6 +179,18 @@ func (l *Service) syncDedicated() {
 	current.GamePort = server.Spec.GamePort
 	current.MaxPlayers = server.Spec.MaxPlayers
 	current.WorkerPlayers = server.Players
+	switch {
+	case appeared:
+		l.rt.Log.Info("dedicated server appeared", "room", current.ID, "run", current.WorkerRunID,
+			"address", current.PeerIP, "game_port", current.GamePort, "players", current.WorkerPlayers,
+			"max_players", current.MaxPlayers)
+	case changed:
+		l.rt.Log.Info("dedicated server changed", "room", current.ID, "run", current.WorkerRunID,
+			"address", current.PeerIP, "game_port", current.GamePort, "players", current.WorkerPlayers,
+			"max_players", current.MaxPlayers)
+	case players != current.WorkerPlayers:
+		l.rt.Log.Debug("dedicated server players", "room", current.ID, "players", current.WorkerPlayers)
+	}
 }
 
 // Register validates a registration and stores a pending room. owner is the
@@ -198,6 +224,7 @@ func (l *Service) Register(owner, peerIP string, fields []gs.Value) (*Room, erro
 			return existing, nil
 		}
 		l.delete(existing.ID)
+		l.rt.Log.Debug("pending room replaced", "room", existing.ID, "owner", existing.OwnerLabel())
 		break
 	}
 	id := l.nextID
@@ -229,6 +256,7 @@ func (l *Service) expirePending(now time.Time) {
 	for _, room := range l.each() {
 		if !room.Active && !room.PendingUntil.After(now) {
 			l.delete(room.ID)
+			l.rt.Log.Info("room removed", "room", room.ID, "owner", room.OwnerLabel(), "reason", "registration-expired")
 		}
 	}
 }
@@ -250,7 +278,7 @@ func (l *Service) UnbindHost(room *Room, conn any) bool {
 	}
 	delete(room.HostConnections, conn)
 	if len(room.HostConnections) == 0 && l.activeRoom(room.ID, "") == room {
-		l.Remove(room.ID, room.Owner, room.PeerIP)
+		l.remove(room.ID, room.Owner, room.PeerIP, "host-left")
 		return true
 	}
 	return false
@@ -258,12 +286,19 @@ func (l *Service) UnbindHost(room *Room, conn any) bool {
 
 // Remove deletes the owner's room and publishes RoomRemoved; then the
 // lobby's own sessions drop it (members leave, parent members unlist it).
-func (l *Service) Remove(id int, owner, peerIP string) {
+func (l *Service) Remove(id int, owner, peerIP string) { l.remove(id, owner, peerIP, "") }
+
+func (l *Service) remove(id int, owner, peerIP, reason string) {
 	room := l.rooms[id]
 	if room == nil || room.Owner != owner || room.PeerIP != peerIP {
 		return
 	}
 	l.delete(id)
+	attrs := []any{"room", room.ID, "owner", room.OwnerLabel(), "members", len(room.Members)}
+	if reason != "" {
+		attrs = append(attrs, "reason", reason)
+	}
+	l.rt.Log.Info("room removed", attrs...)
 	room.Active = false
 	room.HostConnections = map[any]struct{}{}
 	service.Publish(l.rt, RoomRemoved, room)

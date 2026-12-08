@@ -318,6 +318,7 @@ func (h *Handler) handle(ctx context.Context, conn net.Conn) (outcome, error) {
 	}
 	grant := h.authenticate([]byte(fields["authorization"]))
 	if grant == nil {
+		h.log.Warn("results request refused", "reason", "worker-authentication-required")
 		return outcome{"401 Unauthorized", map[string]string{"error": "worker-authentication-required"}}, nil
 	}
 	size, ok := contentLength(fields["content-length"])
@@ -331,29 +332,39 @@ func (h *Handler) handle(ctx context.Context, conn net.Conn) (outcome, error) {
 	}
 	report, err := ladder.Parse(raw)
 	if err != nil {
+		h.log.Info("round rejected", "worker", grant.worker, "reason", "invalid-result", "err", err)
 		return invalidResult, nil
 	}
 	if report.Worker != grant.worker || !slices.Contains(grant.products, report.Product) {
+		h.log.Warn("results request refused", "worker", grant.worker, "reason", "worker-scope",
+			"report_worker", report.Worker, "product", report.Product)
 		return outcome{"403 Forbidden", map[string]string{"error": "worker-scope"}}, nil
 	}
 	receipt, err := h.store.Record(ctx, report)
 	switch {
 	case errors.Is(err, ladder.ErrConflictingReport):
-		h.log.Warn("conflicting match result", "worker", report.Worker, "match", report.Match, "round", report.Round)
+		h.log.Warn("round conflict", "worker", report.Worker, "product", report.Product, "match", report.Match,
+			"round", report.Round)
 		return outcome{"409 Conflict", map[string]string{"error": "conflicting-result"}}, nil
 	case errors.Is(err, ladder.ErrUnknownAccount):
+		h.log.Info("round rejected", "worker", report.Worker, "match", report.Match, "round", report.Round,
+			"reason", "unknown-account")
 		return outcome{"422 Unprocessable Entity", map[string]string{"error": "unknown-account"}}, nil
 	case ladder.IsInvalid(err):
+		h.log.Info("round rejected", "worker", report.Worker, "match", report.Match, "round", report.Round,
+			"reason", "invalid-result", "err", err)
 		return invalidResult, nil
 	case err != nil:
-		h.log.Error("match result store unavailable", "err", err)
+		h.log.Error("result store unavailable", "err", err)
 		return outcome{"503 Service Unavailable", map[string]string{"error": "result-store-unavailable"}}, nil
 	}
 	status := "200 OK"
 	if receipt.Inserted {
 		status = "201 Created"
-		h.log.Info("match result recorded", "worker", report.Worker, "product", report.Product, "mode", report.Mode,
-			"match", report.Match, "round", report.Round, "ranked", receipt.Credited)
+		h.log.Info("round recorded", "worker", report.Worker, "product", report.Product, "mode", report.Mode,
+			"match", report.Match, "round", report.Round, "players", len(report.Players), "ranked", receipt.Credited)
+	} else {
+		h.log.Debug("round already recorded", "worker", report.Worker, "match", report.Match, "round", report.Round)
 	}
 	return outcome{status, receiptBody{receipt.Inserted, receipt.Credited}}, nil
 }

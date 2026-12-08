@@ -479,7 +479,7 @@ the choice persists across sign-in. Ladder rows report the code's numeric
 `COUNTRY_ID` (see Ladders). Every `0x13` reply carries
 it in field 4, for the player's own info and for other players. The other four
 `0x62` fields may be personal details. They are neither stored nor logged;
-the log records only their lengths.
+the log records only the country.
 
 ## Ignore list
 
@@ -740,8 +740,9 @@ Queries:
   returned rows, and refreshing showed an error. Parser `0x00485410` reads
   `GLOBAL_RANK`, `ALIAS`, `COUNTRY_ID` (`0x00486210`) and `RATING` from
   every row and fails when a column is missing.
-- The log records each query's ladder, selection (names only by length),
-  columns and filters, so the browsing screens' requests can be checked.
+- At debug level the log records each query's shape (numbers shown, other
+  strings such as aliases and column names by length) and the reply's field
+  count, so the browsing screens' requests can be checked.
 
 ### Country IDs and the country filter
 

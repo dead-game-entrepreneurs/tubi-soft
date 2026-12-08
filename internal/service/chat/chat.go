@@ -18,7 +18,8 @@
 // Only players signed in to the friends service, from the same address, may
 // log in, and only with their own IRCID. Every later command is checked
 // again, and a chat session is closed when its friends session ends
-// (friends.SignedOut). Logs never carry names or text.
+// (friends.SignedOut). Logs carry addresses, nicks and account names, never
+// message text (docs/logging.md).
 //
 // Concurrency: the server's client and channel tables are guarded by the
 // runtime's state lock (service.Runtime.Mu), like the friends state they are
@@ -213,11 +214,14 @@ func (q *queue) run() {
 // client is one chat connection. Fields other than out are guarded by the
 // state lock.
 type client struct {
-	out              *queue
-	peer, peerAddr   string
+	out *queue
+	// log carries conn, ip and port, and user after login.
+	log              *slog.Logger
+	peer             string
 	nick, user       string
 	hasNick, hasUser bool
 	registered       bool
+	signedOut        bool // chat sign-out logged
 	closed           bool // revoked or replaced: stop handling its lines
 	channels         map[string]bool
 }
@@ -239,7 +243,6 @@ var _ Friends = (*friends.Service)(nil)
 type Server struct {
 	mu      *sync.Mutex // the runtime's state lock
 	friends Friends
-	slug    string
 	store   storage.Accounts
 	access  Access
 	log     *slog.Logger
@@ -256,7 +259,7 @@ func New(rt *service.Runtime, friendsService Friends, access Access) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{mu: &rt.Mu, friends: friendsService, slug: rt.Info.Slug, store: rt.Store, access: access, log: log,
+	s := &Server{mu: &rt.Mu, friends: friendsService, store: rt.Store, access: access, log: log,
 		clients: map[string]*client{}, channels: map[string]map[*client]bool{}}
 	service.Subscribe(rt, friends.SignedOut, s.revoke)
 	return s
@@ -268,7 +271,6 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		<-ctx.Done()
 		listener.Close()
 	}()
-	s.log.Info("chat listening", "game", s.slug, "address", listener.Addr().String())
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -321,16 +323,22 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 		<-ctx.Done()
 		conn.Close()
 	}()
-	c := &client{out: newQueue(conn), peer: hostOf(conn.RemoteAddr()), peerAddr: conn.RemoteAddr().String(),
-		channels: map[string]bool{}}
+	c := &client{out: newQueue(conn), peer: hostOf(conn.RemoteAddr()), channels: map[string]bool{}}
+	port := 0
+	if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		port = tcp.Port
+	}
+	c.log = s.log.With("conn", service.NextConnID(), "ip", c.peer, "port", port)
+	opened := time.Now()
 	done := make(chan struct{})
 	go func() {
 		c.out.run()
 		close(done)
 	}()
-	s.log.Info("chat connected", "game", s.slug, "peer", c.peerAddr)
+	c.log.Info("connection opened", "listener", "chat", "local_port", portOf(conn.LocalAddr()))
 	reason := s.readLoop(ctx, conn, c)
 	s.mu.Lock()
+	s.signOut(c, reason)
 	s.depart(c)
 	s.mu.Unlock()
 	c.out.close()
@@ -339,7 +347,22 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 	case <-time.After(writeTimeout):
 		conn.Close()
 	}
-	s.log.Info("chat closed", "game", s.slug, "peer", c.peerAddr, "reason", reason)
+	c.log.Info("connection closed", "reason", reason, "duration_ms", time.Since(opened).Milliseconds())
+}
+
+func portOf(addr net.Addr) int {
+	if tcp, ok := addr.(*net.TCPAddr); ok {
+		return tcp.Port
+	}
+	return 0
+}
+
+// signOut logs a registered client's chat sign-out once; mu held.
+func (s *Server) signOut(c *client, reason string) {
+	if c.registered && !c.signedOut {
+		c.signedOut = true
+		c.log.Info("chat sign-out", "reason", reason)
+	}
 }
 
 func (s *Server) readLoop(ctx context.Context, conn net.Conn, c *client) string {
@@ -416,7 +439,7 @@ func (s *Server) readLoop(ctx context.Context, conn net.Conn, c *client) string 
 func (s *Server) send(c *client, line string) bool {
 	ok, overflow := c.out.push(EncodePacket(line))
 	if overflow {
-		s.log.Warn("chat backlog exceeded; disconnecting", "game", s.slug, "peer", c.peerAddr)
+		c.log.Warn("send backlog exceeded; disconnecting", "kind", "chat", "limit", WriteBacklogLimit)
 	}
 	return ok
 }
@@ -443,7 +466,7 @@ func (s *Server) dispatch(ctx context.Context, c *client, command string, params
 	if c.registered && command != "QUIT" && !s.signedIn(c.user, c.peer) {
 		// The friends session ended (or moved) after this chat login.
 		s.send(c, "ERROR :Closing link ("+ServerName+": signed out)")
-		s.log.Info("chat session revoked", "game", s.slug, "peer", c.peerAddr, "reason", "signed-out")
+		s.signOut(c, "signed-out")
 		return false
 	}
 	switch command {
@@ -467,7 +490,7 @@ func (s *Server) dispatch(ctx context.Context, c *client, command string, params
 		case command == "USER" && len(params) >= 4 && !c.hasUser:
 			c.user, c.hasUser = params[3], true
 		default:
-			s.log.Info("chat command before login", "game", s.slug, "peer", c.peerAddr, "command", commandShape(command))
+			c.log.Debug("chat command before login", "command", commandShape(command))
 			return true
 		}
 		if c.hasNick && c.hasUser {
@@ -491,8 +514,7 @@ func (s *Server) dispatch(ctx context.Context, c *client, command string, params
 		// service's exception did.
 		return s.privateMessage(ctx, c, params[0], params[1])
 	}
-	s.log.Info("chat command ignored", "game", s.slug, "peer", c.peerAddr, "command", commandShape(command),
-		"params", len(params))
+	c.log.Debug("chat command ignored", "command", commandShape(command), "params", len(params))
 	return true
 }
 
@@ -501,26 +523,37 @@ func (s *Server) register(c *client) bool {
 	if c.user != "" {
 		expected = s.friends.PlayerInfoID(c.user)
 	}
-	if !nickPattern.MatchString(c.nick) || fold(c.nick) != fold(expected) || !s.signedIn(c.user, c.peer) {
+	reason := ""
+	switch {
+	case !nickPattern.MatchString(c.nick):
+		reason = "invalid-nick"
+	case fold(c.nick) != fold(expected):
+		reason = "wrong-nick"
+	case !s.signedIn(c.user, c.peer):
+		reason = "not-signed-in"
+	}
+	if reason != "" {
 		s.send(c, "ERROR :Closing link ("+ServerName+": not signed in)")
-		s.log.Info("chat login refused", "game", s.slug, "peer", c.peerAddr, "nick_bytes", len(c.nick),
-			"user_bytes", len(c.user))
+		c.log.Info("chat login refused", "user", c.user, "nick", c.nick, "reason", reason)
 		return false
 	}
 	key := fold(c.nick)
 	if previous := s.clients[key]; previous != nil {
 		// The same player again (a reconnect): the newer session wins.
+		s.signOut(previous, "replaced")
 		s.depart(previous)
 		previous.closed = true
 		previous.out.close()
 	} else if len(s.clients) >= MaxClients {
 		s.send(c, "ERROR :Closing link ("+ServerName+": full)")
+		c.log.Warn("chat login refused", "user", c.user, "nick", c.nick, "reason", "full", "limit", MaxClients)
 		return false
 	}
 	c.registered = true
 	s.clients[key] = c
 	s.send(c, ":"+ServerName+" 001 "+c.nick+" :Welcome to Tubisoft chat")
-	s.log.Info("chat login accepted", "game", s.slug, "peer", c.peerAddr, "clients", len(s.clients))
+	c.log = c.log.With("user", c.user)
+	c.log.Info("chat sign-in", "nick", c.nick, "clients", len(s.clients))
 	return true
 }
 
@@ -532,7 +565,7 @@ func splitTargets(names string) []string {
 func (s *Server) join(c *client, names string) {
 	for _, name := range splitTargets(names) {
 		if !channelPattern.MatchString(name) {
-			s.log.Info("chat join refused", "game", s.slug, "peer", c.peerAddr, "channel_bytes", len(name))
+			c.log.Info("chat join refused", "channel", name, "reason", "invalid-name")
 			continue
 		}
 		key := fold(name)
@@ -541,6 +574,7 @@ func (s *Server) join(c *client, names string) {
 		}
 		if len(c.channels) >= MaxChannels {
 			s.send(c, ":"+ServerName+" 405 "+c.nick+" "+name+" :You have joined too many channels")
+			c.log.Info("chat join refused", "channel", name, "reason", "too-many-channels")
 			continue
 		}
 		members := s.channels[key]
@@ -553,7 +587,7 @@ func (s *Server) join(c *client, names string) {
 		for member := range members {
 			s.send(member, c.prefix()+" JOIN :"+name)
 		}
-		s.log.Info("chat channel joined", "game", s.slug, "peer", c.peerAddr, "members", len(members))
+		c.log.Info("chat channel joined", "channel", name, "members", len(members))
 	}
 }
 
@@ -568,7 +602,7 @@ func (s *Server) part(c *client, names, message string) {
 			s.send(member, c.prefix()+" PART "+name+" :"+truncate(message, MaxText))
 		}
 		s.leave(c, key)
-		s.log.Info("chat channel left", "game", s.slug, "peer", c.peerAddr)
+		c.log.Info("chat channel left", "channel", name)
 	}
 }
 
@@ -604,8 +638,7 @@ func (s *Server) privateMessage(ctx context.Context, c *client, target, text str
 				}
 			}
 		}
-		s.log.Info("chat channel message", "game", s.slug, "peer", c.peerAddr, "recipients", delivered,
-			"text_bytes", len(text))
+		c.log.Debug("chat channel message", "channel", target, "recipients", delivered)
 		return true
 	}
 	recipient := s.clients[fold(target)]
@@ -614,7 +647,7 @@ func (s *Server) privateMessage(ctx context.Context, c *client, target, text str
 		ignored, err := s.ignoring(ctx, recipient.user, c.user)
 		switch {
 		case err != nil:
-			s.log.Warn("chat ignore list unavailable", "game", s.slug, "peer", c.peerAddr, "reason", err.Error())
+			c.log.Error("chat ignore list unavailable", "err", err)
 			return false
 		case ignored:
 			// Dropped without telling the sender, as friend messages are.
@@ -626,8 +659,7 @@ func (s *Server) privateMessage(ctx context.Context, c *client, target, text str
 	if outcome == "offline" {
 		s.send(c, ":"+ServerName+" 401 "+c.nick+" "+target+" :No such nick")
 	}
-	s.log.Info("chat private message", "game", s.slug, "peer", c.peerAddr, "outcome", outcome,
-		"text_bytes", len(text), "fields", strings.Count(text, "%")+1)
+	c.log.Debug("chat private message", "to", target, "outcome", outcome)
 	return true
 }
 
@@ -660,10 +692,10 @@ func (s *Server) revoke(key string) {
 	}
 	for _, c := range revoked {
 		s.send(c, "ERROR :Closing link ("+ServerName+": signed out)")
+		s.signOut(c, "friends-sign-out")
 		s.depart(c)
 		c.closed = true
 		c.out.close()
-		s.log.Info("chat session revoked", "game", s.slug, "peer", c.peerAddr, "reason", "friends-session-ended")
 	}
 }
 

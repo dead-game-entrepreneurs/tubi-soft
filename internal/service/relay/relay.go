@@ -274,7 +274,7 @@ func (r *Relay) Start(ctx context.Context) error {
 		<-ctx.Done()
 		r.Close()
 	}()
-	r.log.Info("forced relay listening", "game", r.rt.Info.Slug, "address", r.cfg.Address.String(), "ports",
+	r.log.Info("relay listening", "address", r.cfg.Address.String(), "ports",
 		strconv.Itoa(r.cfg.First)+"-"+strconv.Itoa(r.cfg.Last))
 	return nil
 }
@@ -395,7 +395,14 @@ func (r *Relay) live(member *lobby.LobbyMember) bool {
 	return false
 }
 
-func (r *Relay) retire(port int) {
+// leaseLog is the relay logger with a lease's holder: account, real
+// address, and the relay port it was given.
+func (r *Relay) leaseLog(l *lease) *slog.Logger {
+	return r.log.With("user", l.member.Name, "ip", l.endpoint.Addr().String(), "port", int(l.endpoint.Port()),
+		"relay_port", l.port)
+}
+
+func (r *Relay) retire(port int, reason string) {
 	l := r.leases[port]
 	delete(r.leases, port)
 	for i, p := range r.order {
@@ -406,7 +413,8 @@ func (r *Relay) retire(port int) {
 	}
 	r.forgetPaths(port)
 	r.reuseAfter[port] = r.now().Add(ReuseDuration)
-	r.log.Info("relay lease released", "port", port, "packets", l.packets, "bytes", l.bytes)
+	r.leaseLog(l).Info("relay lease released", "reason", reason, "confirmed", l.confirmed,
+		"packets", l.packets, "bytes", l.bytes)
 }
 
 // sweep expires held packets, departed members' leases and unconfirmed
@@ -428,8 +436,11 @@ func (r *Relay) sweep() {
 	}
 	for _, port := range append([]int(nil), r.order...) {
 		l := r.leases[port]
-		if !r.live(l.member) || (!l.confirmed && now.Sub(l.created) > PendingDuration) {
-			r.retire(port)
+		switch {
+		case !r.live(l.member):
+			r.retire(port, "member-left")
+		case !l.confirmed && now.Sub(l.created) > PendingDuration:
+			r.retire(port, "unconfirmed")
 		}
 	}
 }
@@ -480,12 +491,15 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 		break
 	}
 	if available == 0 {
-		r.log.Info("relay capacity exhausted; mapping declined")
+		r.log.Warn("relay capacity exhausted", "user", member.Name, "ip", observed.Addr().String(),
+			"port", int(observed.Port()), "leases", len(r.leases))
 		return netip.AddrPort{}, false
 	}
-	r.leases[available] = &lease{member: member, endpoint: observed, port: available, created: now,
+	l := &lease{member: member, endpoint: observed, port: available, created: now,
 		tokens: PacketsPerSecond, budgetAt: now}
+	r.leases[available] = l
 	r.order = append(r.order, available)
+	r.leaseLog(l).Info("relay lease opened")
 	return netip.AddrPortFrom(r.cfg.Address, uint16(available)), true
 }
 
@@ -507,16 +521,18 @@ func (r *Relay) Confirm(member *lobby.LobbyMember, info []byte) ([]byte, error) 
 	if l == nil || l.member != member || !r.live(member) || !parsed.NAT ||
 		(parsed.Address != r.cfg.Address && !selfView) ||
 		(!l.confirmed && r.now().Sub(l.created) > PendingDuration) {
+		r.log.Info("relay proof rejected", "user", member.Name, "ip", member.Address, "relay_port", parsed.Port,
+			"nat", parsed.NAT, "advertised", parsed.Address.String())
 		return nil, ErrNoProof
 	}
 	for _, port := range append([]int(nil), r.order...) {
 		if previous := r.leases[port]; previous.member == member && previous != l && previous.confirmed {
-			r.retire(port)
+			r.retire(port, "replaced")
 		}
 	}
 	if !l.confirmed {
 		l.confirmed = true
-		r.log.Info("relay mapping confirmed", "port", l.port)
+		r.leaseLog(l).Info("relay lease confirmed")
 	}
 	return r.codec.WithPlayerAddress(info, r.cfg.Address), nil
 }
@@ -657,8 +673,9 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 		r.pending[destination.port] = remaining
 	}
 	if newlyOpened && reverseOpen {
-		r.log.Info("relay peer paths open", "ports", strconv.Itoa(source.port)+","+strconv.Itoa(destination.port),
-			"queued", flushed)
+		room, _ := strconv.Atoi(source.member.Group)
+		r.log.Debug("relay path open", "room", room, "from", source.member.Name,
+			"to", destination.member.Name, "from_port", source.port, "to_port", destination.port, "queued", flushed)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
@@ -26,10 +27,14 @@ const MaxFrame = 65535
 // Session is one router, launcher or wait-module TCP connection. Its fields
 // and every service's per-session state are guarded by Runtime.Mu.
 type Session struct {
-	RT       *Runtime
+	RT *Runtime
+	// ID is a short connection identifier, logged as conn on every line.
+	ID string
+	// Log carries conn, ip and port, and user once the client identifies
+	// itself (Identify, SetUser). See docs/logging.md.
 	Log      *slog.Logger
 	Peer     string // source IPv4 address
-	PeerAddr string // ip:port, for logs (the log handler pseudonymizes it)
+	PeerAddr string // ip:port
 	// LocalPort is the accepting port; it differs from RT.WaitPort on the
 	// launcher listener.
 	LocalPort int
@@ -45,6 +50,28 @@ type Session struct {
 	values               map[any]any
 	out                  *outbox
 	closed               bool
+	baseLog              *slog.Logger
+	opened               time.Time
+}
+
+var connections atomic.Uint64
+
+// NextConnID allocates a process-wide connection ID for logs (conn). Services
+// with their own TCP listeners (chat) use it so IDs never collide.
+func NextConnID() string { return strconv.FormatUint(connections.Add(1), 36) }
+
+// Identify attaches the account name the client sent to every later log line
+// of this session.
+func (s *Session) Identify(name string) {
+	if name != "" {
+		s.Log = s.baseLog.With("user", name)
+	}
+}
+
+// SetUser records the wait-module or lobby identity and logs it.
+func (s *Session) SetUser(name string) {
+	s.User = name
+	s.Identify(name)
 }
 
 // OnLauncher reports a connection accepted on the launcher listener.
@@ -92,9 +119,9 @@ func frame(h gs.Header, fields []gs.Value) ([]byte, error) {
 func (s *Session) queue(raw []byte, kind string) bool {
 	ok, overflow := s.out.push(raw)
 	if overflow {
-		s.Log.Warn(kind+" notification backlog exceeded; disconnecting", "peer", s.PeerAddr, "limit", BacklogLimit)
+		s.Log.Warn("send backlog exceeded; disconnecting", "kind", kind, "limit", BacklogLimit)
 	} else if !ok {
-		s.Log.Info(kind+" notification skipped: connection already closed", "peer", s.PeerAddr)
+		s.Log.Debug("send skipped: connection already closed", "kind", kind)
 	}
 	return ok
 }
@@ -129,7 +156,7 @@ func (s *Session) Send(raw []byte) { s.queue(raw, "reply") }
 func (s *Session) Push(messageType, sender, receiver int, fields []gs.Value, kind string) bool {
 	raw, err := frame(gs.Header{Priority: 1, MessageType: messageType, Sender: sender, Receiver: receiver}, fields)
 	if err != nil {
-		s.Log.Info(kind+" notification not encoded", "peer", s.PeerAddr, "reason", err.Error())
+		s.Log.Warn("push not encoded", "kind", kind, "err", err)
 		return false
 	}
 	return s.queue(raw, kind)
@@ -232,11 +259,18 @@ func (rt *Runtime) ServeConn(ctx context.Context, conn net.Conn) {
 	out := newOutbox(conn)
 	go out.run()
 	s := &Session{
-		RT: rt, Log: rt.Log, Peer: hostOf(conn.RemoteAddr()), PeerAddr: conn.RemoteAddr().String(),
-		LocalPort: portOf(conn.LocalAddr()), values: map[any]any{}, out: out,
+		RT: rt, ID: NextConnID(), Peer: hostOf(conn.RemoteAddr()),
+		PeerAddr: conn.RemoteAddr().String(), LocalPort: portOf(conn.LocalAddr()), values: map[any]any{}, out: out,
+		opened: time.Now(),
+	}
+	s.baseLog = rt.Log.With("conn", s.ID, "ip", s.Peer, "port", portOf(conn.RemoteAddr()))
+	s.Log = s.baseLog
+	listener := "router"
+	if s.OnLauncher() {
+		listener = "launcher"
 	}
 	rt.Mu.Lock()
-	s.Log.Info("connected", "game", rt.Info.Slug, "peer", s.PeerAddr, "local_port", s.LocalPort)
+	s.Log.Info("connection opened", "listener", listener, "local_port", s.LocalPort)
 	for _, open := range rt.openers {
 		open(s)
 	}
@@ -249,20 +283,20 @@ func (rt *Runtime) ServeConn(ctx context.Context, conn net.Conn) {
 			reason = errorKind(err)
 			break
 		}
-		s.Log.Info("frame", "peer", s.PeerAddr, "type", fmt.Sprintf("0x%02x", header.MessageType),
+		s.Log.Debug("frame", "type", fmt.Sprintf("0x%02x", header.MessageType),
 			"property", header.Property, "size", header.Size, "sender", header.Sender, "receiver", header.Receiver)
 		rt.Mu.Lock()
 		keep, err := rt.receive(ctx, s, header, payload)
 		rt.Mu.Unlock()
 		if err != nil {
 			reason = errorKind(err)
-			s.Log.Info("message rejected", "game", rt.Info.Slug, "peer", s.PeerAddr, "reason", err.Error())
+			s.Log.Info("message rejected", "type", fmt.Sprintf("0x%02x", header.MessageType), "reason", err.Error())
 		}
 		if !keep {
 			break
 		}
 	}
-	s.Log.Info("closed", "peer", s.PeerAddr, "reason", reason)
+	s.Log.Info("connection closed", "reason", reason, "duration_ms", time.Since(s.opened).Milliseconds())
 	rt.Mu.Lock()
 	s.closed = true
 	for _, closer := range rt.closers {
@@ -290,16 +324,16 @@ func (rt *Runtime) receive(ctx context.Context, s *Session, h gs.Header, payload
 			if err != nil {
 				continue
 			}
-			s.Log.Info("encrypted message", "peer", s.PeerAddr, "type", fmt.Sprintf("0x%02x", h.MessageType),
+			s.Log.Debug("encrypted message", "type", fmt.Sprintf("0x%02x", h.MessageType),
 				"key", candidate.name, "decoded_fields", len(fields))
 			m := &Message{Header: h, Kind: Encrypted, Payload: payload, fields: fields, decoded: true}
 			return rt.dispatch(ctx, s, m)
 		}
-		s.Log.Info("encrypted payload rejected with both key directions", "peer", s.PeerAddr)
+		s.Log.Info("encrypted payload rejected with both key directions", "type", fmt.Sprintf("0x%02x", h.MessageType))
 		return false, nil
 	}
 	if h.Property != 0 {
-		s.Log.Info("unhandled message", "peer", s.PeerAddr, "type", fmt.Sprintf("0x%02x", h.MessageType), "property", h.Property)
+		s.Log.Info("unhandled message", "type", fmt.Sprintf("0x%02x", h.MessageType), "property", h.Property)
 		return false, nil
 	}
 	return rt.dispatch(ctx, s, &Message{Header: h, Kind: Plain, Payload: payload})

@@ -40,7 +40,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 	st := state(s)
 	subtype, _ := strconv.Atoi(f[0].Text)
 	values := f[1].Items
-	s.Log.Info("lobby request", "game", info.Slug, "peer", s.PeerAddr, "subtype", subtype, "nested_types", kinds(values))
+	s.Log.Debug("lobby request", "subtype", subtype, "nested_types", kinds(values))
 	var err error
 	switch {
 	case subtype == 21 || subtype == 3 || subtype == 9 || subtype == 8 || subtype == 23 ||
@@ -73,7 +73,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if err := send(gs.S("53"), gs.L(gs.S("1"), gs.S("256"), gs.L(gs.S("0")), gs.L(records...))); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("discovery login response and experimental parent lobby sent", "peer", s.PeerAddr)
+		s.Log.Debug("discovery login answered", "lobbies", len(records))
 		return service.Keep, nil
 
 	case subtype == 109 && l.opts.ProductRoomCatalog:
@@ -93,7 +93,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if err := send(gs.S("53"), gs.L(gs.S("1"), gs.S("256"), gs.L(gs.S("0")), gs.L(records...))); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("product room catalog sent", "game", info.Slug, "peer", s.PeerAddr, "rooms", len(children))
+		s.Log.Debug("room catalog sent", "rooms", len(children))
 		return service.Keep, nil
 
 	case subtype == 3 && len(values) >= 1 && values[0].Is("1"):
@@ -101,7 +101,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if err := send(Success("3", gs.L(gs.S("1"), gs.S(l.rt.WaitHost), gs.S(strconv.Itoa(l.rt.WaitPort))))...); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("lobby server address sent", "peer", s.PeerAddr)
+		s.Log.Info("handoff granted", "service", "lobby")
 		return service.Keep, nil
 
 	case subtype == 9 && len(values) >= 1 && values[0].IsString() && contains(l.opts.Codec.LobbyIDs(), values[0].Text):
@@ -125,7 +125,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if err := send(gs.S("106"), gs.L(append([]gs.Value{gs.S(target)}, locations...)...)); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("friend location sent", "game", info.Slug, "peer", s.PeerAddr, "friend", listed, "locations", len(locations))
+		s.Log.Debug("friend location sent", "friend", target, "listed", listed, "locations", len(locations))
 		return service.Keep, nil
 
 	case subtype == 23:
@@ -157,7 +157,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 				return service.Close, err
 			}
 		}
-		s.Log.Info("parent player data updated", "game", info.Slug, "peer", s.PeerAddr, "bytes", len(playerInfo),
+		s.Log.Debug("parent player data updated", "bytes", len(playerInfo),
 			"endpoint", l.opts.Codec.PlayerEndpoint(playerInfo, s.Peer))
 		return service.Keep, nil
 
@@ -183,13 +183,13 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if id, ok := RoomNumber(values[0]); ok {
 			room := l.activeRoom(id, info.Product)
 			if room == nil {
-				s.Log.Info("additional room info unavailable", "peer", s.PeerAddr)
+				s.Log.Debug("additional room info unavailable", "room", id)
 				return service.Keep, nil
 			}
 			if err := send(Success("46", gs.L(gs.S(room.IDString()), gs.B(room.AdditionalInfo)))...); err != nil {
 				return service.Close, err
 			}
-			s.Log.Info("additional room info sent", "peer", s.PeerAddr, "room", room.ID)
+			s.Log.Debug("additional room info sent", "room", room.ID)
 			return service.Keep, nil
 		}
 	}
@@ -197,7 +197,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 	if (subtype == 34 || subtype == 70) && l.opts.IgnoreLateGameReports && st.lobbyLoggedIn && st.hasClosedRoom &&
 		(st.joinedRoom == nil || st.joinedRoom.ID != st.closedRoomID) && stringsEqual(values, closed) {
 		// A queued report raced dedicated-server removal; it grants nothing and has no ACK.
-		s.Log.Info("late game report ignored; sign-in retained", "game", info.Slug, "peer", s.PeerAddr, "subtype", subtype, "room", st.closedRoomID)
+		s.Log.Debug("late game report ignored", "subtype", subtype, "room", st.closedRoomID)
 		return service.Keep, nil
 	}
 	if subtype == 34 && st.joinedRoom != nil {
@@ -206,7 +206,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 			// activeRoom can discover expiry and run roomRemoved synchronously.
 			if l.opts.IgnoreLateGameReports && st.lobbyLoggedIn && stringsEqual(values, connected.IDString()) &&
 				st.hasClosedRoom && st.closedRoomID == connected.ID {
-				s.Log.Info("game-connected report raced worker expiry; sign-in retained", "peer", s.PeerAddr)
+				s.Log.Debug("late game report ignored", "subtype", subtype, "room", connected.ID, "reason", "server-expired")
 				return service.Keep, nil
 			}
 			return service.Close, errors.New("game-connected worker unavailable")
@@ -214,14 +214,14 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 		if err := l.opts.Codec.GameConnected(connected, values); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("game connection reported; GS session retained", "game", info.Slug, "peer", s.PeerAddr, "room", connected.ID)
+		s.Log.Debug("game connection reported", "room", connected.ID)
 		return service.Keep, nil
 	}
 	if subtype == 70 && st.joinedRoom != nil {
 		if err := l.opts.Codec.GameTransition(st.joinedRoom, values); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("game transition reported; GS session retained", "game", info.Slug, "peer", s.PeerAddr, "room", st.joinedRoom.ID)
+		s.Log.Debug("game transition reported", "room", st.joinedRoom.ID)
 		return service.Keep, nil
 	}
 	if subtype == 42 && st.joinedRoom != nil && len(values) == 1 && values[0].IsBinary() && len(values[0].Bytes) <= 16384 {
@@ -230,7 +230,7 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 	if subtype == 8 && len(values) == 1 && values[0].IsString() {
 		return keep(l.leave(s, h, values[0].Text))
 	}
-	s.Log.Info("unsupported lobby request", "peer", s.PeerAddr, "subtype", subtype, "nested_types", kinds(values))
+	s.Log.Debug("unsupported lobby request", "subtype", subtype, "nested_types", kinds(values))
 	return service.Pass, nil
 }
 
@@ -279,9 +279,9 @@ func (l *Service) groupRefresh(s *service.Session, h gs.Header, values []gs.Valu
 			l.lobbySend(s, event)
 			count++
 		}
-		s.Log.Info("lobby members resent", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "members", count)
+		s.Log.Debug("lobby members resent", "lobby", lobby, "members", count)
 	}
-	s.Log.Info("lobby group sent", "peer", s.PeerAddr, "active_rooms", l.activeCount())
+	s.Log.Debug("lobby group sent", "lobby", lobby, "active_rooms", l.activeCount())
 	return true, nil
 }
 
@@ -348,9 +348,9 @@ func (l *Service) joinParent(s *service.Session, h gs.Header, values []gs.Value)
 			}
 			l.lobbySend(s, event)
 		}
-		s.Log.Info("lobby members sent", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "members", count)
+		s.Log.Debug("lobby members sent", "lobby", lobby, "members", count)
 	}
-	s.Log.Info("parent lobby join accepted", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "active_rooms", len(children))
+	l.parentJoined(s, lobby, len(children))
 	return true, nil
 }
 
@@ -408,10 +408,11 @@ func (l *Service) createRoom(s *service.Session, h gs.Header, values []gs.Value)
 			return false, err
 		}
 	}
-	s.Log.Info("lobby room created", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", created.ID,
+	s.Log.Info("room created", "room", created.ID, "owner", created.OwnerLabel(), "lobby", created.ParentID,
 		"max_players", created.MaxPlayers, "spectators", created.MaxSpectators, "flags", created.Flags,
-		"info_bytes", len(created.Info), "extra_bytes", len(created.AdditionalInfo),
-		"host_endpoint", l.opts.Codec.HostEndpoint(created, s.Peer))
+		"protected", created.Password != "", "host_endpoint", l.opts.Codec.HostEndpoint(created, s.Peer))
+	s.Log.Debug("room data", "room", created.ID, "info_bytes", len(created.Info),
+		"extra_bytes", len(created.AdditionalInfo))
 	return true, nil
 }
 
@@ -429,7 +430,7 @@ func (l *Service) roomUpdate(ctx context.Context, s *service.Session, h gs.Heade
 	if err := s.Reply(h, 0xd1, Success(strconv.Itoa(subtype), gs.L(reply...))...); err != nil {
 		return false, err
 	}
-	s.Log.Info("room update accepted", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "subtype", subtype, "game_port", room.GamePort)
+	s.Log.Debug("room updated", "room", room.ID, "subtype", subtype, "game_port", room.GamePort)
 	if l.opts.Members {
 		event, err := l.opts.Codec.RoomUpdateEvent(room, subtype)
 		if err != nil {
@@ -441,7 +442,7 @@ func (l *Service) roomUpdate(ctx context.Context, s *service.Session, h gs.Heade
 			for _, m := range recipients {
 				m.Send(event)
 			}
-			s.Log.Info("room info sent", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "subtype", subtype, "recipients", len(recipients))
+			s.Log.Debug("room info sent", "room", room.ID, "subtype", subtype, "recipients", len(recipients))
 		}
 	}
 	if l.opts.Members && subtype == 17 && l.match != nil {
@@ -463,7 +464,7 @@ func (l *Service) roomNotice(ctx context.Context, s *service.Session, h gs.Heade
 			if err := s.Reply(h, 0xd1, reply...); err != nil {
 				return false, err
 			}
-			s.Log.Info("room report completed", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "subtype", subtype)
+			s.Log.Debug("room report completed", "room", room.ID, "subtype", subtype)
 			if l.match != nil {
 				if err := l.match.NoticeCompleted(ctx, s, room, subtype); err != nil {
 					return false, err
@@ -471,12 +472,12 @@ func (l *Service) roomNotice(ctx context.Context, s *service.Session, h gs.Heade
 			}
 			return true, nil
 		}
-		s.Log.Info("room report accepted; no completion", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "subtype", subtype)
+		s.Log.Debug("room report accepted", "room", room.ID, "subtype", subtype)
 		return true, nil
 	}
 	if st.hasClosedRoom && stringsEqual(values, strconv.Itoa(st.closedRoomID)) {
 		// A report queued before the room closed.
-		s.Log.Info("late room report ignored", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "subtype", subtype, "room", st.closedRoomID)
+		s.Log.Debug("late room report ignored", "subtype", subtype, "room", st.closedRoomID)
 		return true, nil
 	}
 	return false, errors.New("room report without an active room")
@@ -486,32 +487,32 @@ func (l *Service) joinRoom(s *service.Session, h gs.Header, values []gs.Value) (
 	st := state(s)
 	id, ok := RoomNumber(values[0])
 	if !ok || !isDecimal(values[2].Text) || !isDecimal(values[3].Text) {
-		s.Log.Info("unsupported room join request", "peer", s.PeerAddr)
+		s.Log.Info("room join refused", "reason", "malformed-request")
 		return false, nil
 	}
 	room := l.activeRoom(id, l.rt.Info.Product)
 	if room == nil {
-		s.Log.Info("room join rejected: room unavailable", "peer", s.PeerAddr)
+		s.Log.Info("room join refused", "room", id, "reason", "room-unavailable")
 		return false, nil
 	}
 	if !equalSecret(values[1].Text, room.Password) {
 		// Titles without protected rooms close; Brothers in Arms gets GSFAIL.
 		failure := l.opts.Codec.RoomJoinFailure(room, "password")
 		if failure == nil {
-			s.Log.Info("unsupported room join request", "peer", s.PeerAddr)
+			s.Log.Info("room join refused", "room", room.ID, "owner", room.OwnerLabel(), "reason", "wrong-password")
 			return false, nil
 		}
 		if err := s.Reply(h, 0xd1, gs.S("39"), gs.L(gs.S("24"), gs.L(failure...))); err != nil {
 			return false, err
 		}
-		s.Log.Info("room join refused", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "reason", "password")
+		s.Log.Info("room join refused", "room", room.ID, "owner", room.OwnerLabel(), "reason", "wrong-password")
 		return true, nil
 	}
 	member := Member{IP: s.Peer, User: storage.Fold(s.User)}
 	if !room.CanJoin(member) {
 		// Reject before releasing the current room or changing membership.
 		failure := l.opts.Codec.RoomJoinFailure(room, "full")
-		s.Log.Info("room join refused", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "reason", "full")
+		s.Log.Info("room join refused", "room", room.ID, "owner", room.OwnerLabel(), "reason", "room-full")
 		if failure == nil {
 			return false, nil
 		}
@@ -587,9 +588,10 @@ func (l *Service) joinRoom(s *service.Session, h gs.Header, values []gs.Value) (
 			}
 			sent = len(present)
 		}
-		s.Log.Info("room members sent", "game", l.rt.Info.Slug, "peer", s.PeerAddr, "room", room.ID, "members", sent)
+		s.Log.Debug("room members sent", "room", room.ID, "members", sent)
 	}
-	s.Log.Info("experimental room join accepted", "peer", s.PeerAddr, "room", room.ID)
+	s.Log.Info("room joined", "room", room.ID, "owner", room.OwnerLabel(), "players", room.PlayerCount(),
+		"max_players", room.MaxPlayers)
 	return true, nil
 }
 
@@ -601,7 +603,7 @@ func (l *Service) roomPlayerInfo(s *service.Session, h gs.Header, values []gs.Va
 	}
 	room := st.joinedRoom
 	if l.activeRoom(room.ID, "") != room {
-		s.Log.Info("player info rejected: host room unavailable", "peer", s.PeerAddr)
+		s.Log.Info("player info rejected", "room", room.ID, "reason", "room-unavailable")
 		return false, nil
 	}
 	who := Member{IP: s.Peer, User: storage.Fold(s.User)}
@@ -628,7 +630,7 @@ func (l *Service) roomPlayerInfo(s *service.Session, h gs.Header, values []gs.Va
 			return false, err
 		}
 		st.hostMemberNotified = st.hostMemberNotified || notified
-		s.Log.Info("member endpoint", "peer", s.PeerAddr, "host_notified", notified)
+		s.Log.Debug("member endpoint", "room", room.ID, "host_notified", notified)
 	}
 	room.MemberInfo[who] = playerInfo
 	if err := s.Reply(h, 0xd1, Success("42")...); err != nil {
@@ -644,9 +646,9 @@ func (l *Service) roomPlayerInfo(s *service.Session, h gs.Header, values []gs.Va
 			return false, err
 		}
 		st.joinEndpointSent = true
-		s.Log.Info("host endpoint sent", "peer", s.PeerAddr, "room", room.ID, "host", room.PeerIP, "port", room.GamePort)
+		s.Log.Debug("host endpoint sent", "room", room.ID, "host_ip", room.PeerIP, "game_port", room.GamePort)
 	}
-	s.Log.Info("player info updated", "peer", s.PeerAddr, "room", room.ID)
+	s.Log.Debug("player info updated", "room", room.ID)
 	return true, nil
 }
 
@@ -666,7 +668,7 @@ func (l *Service) leave(s *service.Session, h gs.Header, group string) (bool, er
 		allowed[st.hostRoom.IDString()] = true
 	}
 	if !allowed[group] {
-		s.Log.Info("room leave ignored: group not associated with this session", "peer", s.PeerAddr)
+		s.Log.Debug("room leave ignored", "group", group, "reason", "not-joined")
 		return true, nil
 	}
 	toParent := group == "0" || group == lobby
@@ -693,15 +695,19 @@ func (l *Service) leave(s *service.Session, h gs.Header, group string) (bool, er
 			return false, err
 		}
 	}
-	s.Log.Info("room leave accepted; sign-in session retained", "peer", s.PeerAddr, "group", group)
+	s.Log.Debug("lobby leave accepted", "group", group)
 	if st.joinedRoom != nil {
+		s.Log.Info("room left", "room", st.joinedRoom.ID, "owner", st.joinedRoom.OwnerLabel(), "reason", "left")
 		st.closedRoomID, st.hasClosedRoom = st.joinedRoom.ID, true
 	}
 	st.joinedRoom = nil
 	if st.hostRoom != nil {
 		removed := l.UnbindHost(st.hostRoom, s)
-		s.Log.Info("owner left room", "peer", s.PeerAddr, "room", st.hostRoom.ID, "removed", removed)
+		s.Log.Debug("owner left room", "room", st.hostRoom.ID, "removed", removed)
 		st.hostRoom = nil
+	}
+	if toParent {
+		l.parentLeft(s, "left")
 	}
 	return true, nil
 }

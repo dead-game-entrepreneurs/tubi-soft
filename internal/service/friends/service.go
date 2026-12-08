@@ -190,9 +190,8 @@ func (ch channel) push(messageType int, fields []gs.Value) {
 }
 
 // notifyPresence sends name's current record to every signed-in watcher
-// listing it. peer is the address of the connection that caused the change,
-// for logs ("" when the lobby reported it).
-func (f *Service) notifyPresence(name, peer string) {
+// listing it.
+func (f *Service) notifyPresence(name string) {
 	if !f.opts.Full {
 		return
 	}
@@ -209,11 +208,7 @@ func (f *Service) notifyPresence(name, peer string) {
 	}
 	if sent > 0 {
 		status, _ := f.presence(name)
-		args := []any{"game", f.slug(), "status", status, "watchers", sent}
-		if peer != "" {
-			args = append(args, "peer", peer)
-		}
-		f.rt.Log.Info("friend presence update", args...)
+		f.rt.Log.Debug("friend presence update", "user", name, "status", status, "watchers", sent)
 	}
 }
 
@@ -224,15 +219,22 @@ func (f *Service) memberChanged(change lobby.MemberChange) {
 	if change.Member == nil || !change.Member.Announced {
 		return
 	}
-	f.notifyPresence(change.Member.Name, "")
+	f.notifyPresence(change.Member.Name)
 }
 
-// releaseFriendChannel ends this connection's friends channel (if it still
-// holds it): the watcher's list is forgotten, chat is told (SignedOut) and
-// watchers get the new presence. It is also the close hook.
-func (f *Service) releaseFriendChannel(s *service.Session) {
+// releaseFriendChannel is the close hook: it signs the connection out.
+func (f *Service) releaseFriendChannel(s *service.Session) { f.signOut(s, "closed") }
+
+// signOut ends this connection's friends login and its friends channel (if
+// it still holds it): the watcher's list is forgotten, chat is told
+// (SignedOut) and watchers get the new presence.
+func (f *Service) signOut(s *service.Session, reason string) {
 	if s.User == "" {
 		return
+	}
+	if st := service.State(s, stateKey); st.loggedIn {
+		st.loggedIn = false
+		s.Log.Info("friends sign-out", "reason", reason)
 	}
 	key := storage.Fold(s.User)
 	ch, ok := f.channels[key]
@@ -240,7 +242,7 @@ func (f *Service) releaseFriendChannel(s *service.Session) {
 		delete(f.channels, key)
 		delete(f.lists, key)
 		service.Publish(f.rt, SignedOut, key)
-		f.notifyPresence(s.User, s.PeerAddr)
+		f.notifyPresence(s.User)
 	}
 }
 
@@ -269,14 +271,6 @@ func truncateUTF8(text string, n int) string {
 	return string(out)
 }
 
-func byteLens(values []gs.Value) []int {
-	out := make([]int, len(values))
-	for i, v := range values {
-		out[i] = len(v.Text)
-	}
-	return out
-}
-
 // plainFields decodes a plain message's body; ok=false for an empty body.
 // A malformed body is an error, which closes the connection.
 func plainFields(m *service.Message) (fields []gs.Value, ok bool, err error) {
@@ -296,9 +290,7 @@ func (f *Service) disconnect(_ context.Context, s *service.Session, m *service.M
 	if !m.Empty() || s.User == "" {
 		return service.Pass, nil
 	}
-	service.State(s, stateKey).loggedIn = false
-	f.releaseFriendChannel(s)
-	s.Log.Info("friends channel disconnected; sign-in session retained", "peer", s.PeerAddr)
+	f.signOut(s, "disconnect")
 	return service.Keep, nil
 }
 
@@ -312,7 +304,7 @@ func (f *Service) ignoreList(ctx context.Context, s *service.Session, m *service
 		return service.Close, err
 	}
 	if !f.opts.Full {
-		s.Log.Info("empty ignore list completed", "game", f.slug(), "peer", s.PeerAddr)
+		s.Log.Debug("ignore list sent", "entries", 0)
 		return service.Keep, nil
 	}
 	// R6 then adds each pushed 0x55 [name] to its ignore list.
@@ -329,7 +321,7 @@ func (f *Service) ignoreList(ctx context.Context, s *service.Session, m *service
 			return service.Close, err
 		}
 	}
-	s.Log.Info("ignore list sent", "game", f.slug(), "peer", s.PeerAddr, "entries", len(listed))
+	s.Log.Debug("ignore list sent", "entries", len(listed))
 	return service.Keep, nil
 }
 
@@ -366,7 +358,7 @@ func (f *Service) ownInfo(ctx context.Context, s *service.Session, h gs.Header) 
 	if err := s.Reply(h, opSuccess, op(0x13), gs.L(profile...)); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("player info sent", "peer", s.PeerAddr, "field_bytes", byteLens(profile))
+	s.Log.Debug("player info sent", "player", s.User)
 	return service.Keep, nil
 }
 
@@ -396,7 +388,7 @@ func (f *Service) memberInfo(ctx context.Context, s *service.Session, h gs.Heade
 		if err := s.Reply(h, opFailure, op(0x13), gs.L(zero4())); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("player info unavailable", "game", f.slug(), "peer", s.PeerAddr, "name_bytes", len(name))
+		s.Log.Debug("player info unavailable", "player", name)
 		return service.Keep, nil
 	}
 	var country string
@@ -411,7 +403,7 @@ func (f *Service) memberInfo(ctx context.Context, s *service.Session, h gs.Heade
 	if err := s.Reply(h, opSuccess, op(0x13), gs.L(profile...)); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("member player info sent", "game", f.slug(), "peer", s.PeerAddr, "field_bytes", byteLens(profile))
+	s.Log.Debug("player info sent", "player", known, "country", country)
 	return service.Keep, nil
 }
 
@@ -444,7 +436,7 @@ func (f *Service) search(ctx context.Context, s *service.Session, m *service.Mes
 	if err := s.Reply(m.Header, opFailure, op(0x08), gs.L(u32(0x30))); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("player search answered", "game", f.slug(), "peer", s.PeerAddr, "results", sent)
+	s.Log.Debug("player search", "query", fields[0].Text, "results", sent)
 	return service.Keep, nil
 }
 
@@ -481,11 +473,12 @@ func (f *Service) friendsLogin(ctx context.Context, s *service.Session, m *servi
 			entries[storage.Fold(friend.Name)] = storage.Friend{Name: friend.Name, Group: friend.Group}
 		}
 		f.lists[key] = entries
-		s.Log.Info("friends list sent", "game", f.slug(), "peer", s.PeerAddr, "friends", len(listed))
-		f.notifyPresence(s.User, s.PeerAddr)
+		s.Log.Info("friends sign-in", "friends", len(listed))
+		f.notifyPresence(s.User)
+	} else {
+		s.Log.Info("friends sign-in")
 	}
 	service.State(s, stateKey).loggedIn = true
-	s.Log.Info("experimental friends login accepted", "peer", s.PeerAddr)
 	return service.Keep, nil
 }
 
@@ -530,7 +523,11 @@ func (f *Service) addFriend(ctx context.Context, s *service.Session, m *service.
 			return service.Close, err
 		}
 	}
-	s.Log.Info("friend add", "game", f.slug(), "peer", s.PeerAddr, "added", ok)
+	if ok {
+		s.Log.Info("friend added", "friend", added, "group", group)
+	} else {
+		s.Log.Info("friend add refused", "friend", name)
+	}
 	return service.Keep, nil
 }
 
@@ -578,8 +575,12 @@ func (f *Service) message(ctx context.Context, s *service.Session, m *service.Me
 	if err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("friend message", "game", f.slug(), "peer", s.PeerAddr, "recipients", len(recipients),
-		"delivered", undelivered == "", "withheld", withheld)
+	to := make([]string, len(recipients))
+	for i, r := range recipients {
+		to[i] = r.Text
+	}
+	s.Log.Info("message sent", "recipients", len(recipients), "to", to, "undelivered", undelivered,
+		"withheld", withheld)
 	return service.Keep, nil
 }
 
@@ -612,11 +613,16 @@ func (f *Service) ignore(ctx context.Context, s *service.Session, m *service.Mes
 	if err != nil {
 		return service.Close, err
 	}
-	action := "remove"
-	if adding {
-		action = "add"
+	event := "ignore removed"
+	switch {
+	case adding && done:
+		event = "ignore added"
+	case adding:
+		event = "ignore add refused"
+	case !done:
+		event = "ignore remove refused"
 	}
-	s.Log.Info("ignore "+action, "game", f.slug(), "peer", s.PeerAddr, "done", done)
+	s.Log.Info(event, "player", name)
 	return service.Keep, nil
 }
 
@@ -646,7 +652,11 @@ func (f *Service) removeFriend(ctx context.Context, s *service.Session, m *servi
 	if err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("friend remove", "game", f.slug(), "peer", s.PeerAddr, "removed", removed)
+	if removed {
+		s.Log.Info("friend removed", "friend", name)
+	} else {
+		s.Log.Info("friend remove refused", "friend", name)
+	}
 	return service.Keep, nil
 }
 
@@ -671,14 +681,13 @@ func (f *Service) profileUpdate(ctx context.Context, s *service.Session, m *serv
 		if err := s.Reply(m.Header, opSuccess, op(0x62)); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("profile update acknowledged", "game", f.slug(), "peer", s.PeerAddr, "country_stored", stored,
-			"field_bytes", byteLens(fields))
+		s.Log.Info("profile updated", "country", fields[5].Text, "stored", stored)
 		return service.Keep, nil
 	case f.opts.Full:
 		if err := s.Reply(m.Header, opFailure, op(0x62)); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("account update declined", "game", f.slug(), "peer", s.PeerAddr)
+		s.Log.Info("password change declined")
 		return service.Keep, nil
 	}
 	return service.Pass, nil

@@ -90,7 +90,7 @@ func (r *Service) keyExchange(_ context.Context, s *service.Session, m *service.
 		if err := s.Reply(m.Header, -1, gs.S("1"), gs.L(gs.S("1"), gs.S(strconv.Itoa(len(own))), gs.B(own))); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("key exchange", "peer", s.PeerAddr, "received", "public", "bits", public.Bits, "sent", "public")
+		s.Log.Debug("key exchange", "step", "public", "bits", public.Bits)
 		return service.Keep, nil
 	}
 	if st.gamePublic == nil {
@@ -115,7 +115,7 @@ func (r *Service) keyExchange(_ context.Context, s *service.Session, m *service.
 	if err := s.Reply(m.Header, -1, gs.S("2"), gs.L(gs.S("1"), gs.S(strconv.Itoa(len(encrypted))), gs.B(encrypted))); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("key exchange", "peer", s.PeerAddr, "received", "cipher-key", "sent", "cipher-key")
+	s.Log.Debug("key exchange", "step", "cipher-key")
 	return service.Keep, nil
 }
 
@@ -125,7 +125,7 @@ func (r *Service) createAccount(ctx context.Context, s *service.Session, m *serv
 		return service.Pass, nil
 	}
 	if !s.AllowAuthentication() {
-		s.Log.Info("account request throttled", "peer", s.PeerAddr)
+		s.Log.Warn("account request throttled", "user", fields[1].Text)
 		return service.Close, nil
 	}
 	// Product version, username, password, then four optional fields.
@@ -145,7 +145,7 @@ func (r *Service) createAccount(ctx context.Context, s *service.Session, m *serv
 		if err := s.Reply(m.Header, service.Success, gs.B([]byte{byte(m.Header.MessageType)})); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("account stored; experimental success response sent", "peer", s.PeerAddr)
+		s.Log.Info("account created", "user", fields[1].Text)
 	} else {
 		reason := problem
 		if reason == "" {
@@ -155,9 +155,9 @@ func (r *Service) createAccount(ctx context.Context, s *service.Session, m *serv
 			if err := s.Reply(m.Header, service.Failure, failure...); err != nil {
 				return service.Close, err
 			}
-			s.Log.Info("account creation rejected; failure response sent", "game", r.slug(), "peer", s.PeerAddr, "reason", reason)
+			s.Log.Info("account refused", "user", fields[1].Text, "reason", reason, "reply", true)
 		} else {
-			s.Log.Info("account creation refused; no failure response for this title", "peer", s.PeerAddr, "reason", reason)
+			s.Log.Info("account refused", "user", fields[1].Text, "reason", reason, "reply", false)
 		}
 	}
 	// Python closed the connection after every account request.
@@ -194,7 +194,7 @@ func (r *Service) login(ctx context.Context, s *service.Session, m *service.Mess
 
 func (r *Service) localLogin(ctx context.Context, s *service.Session, h gs.Header, fields []gs.Value) (service.Outcome, error) {
 	if !s.AllowAuthentication() {
-		s.Log.Info("login request throttled", "peer", s.PeerAddr)
+		s.Log.Warn("login throttled", "via", "router", "user", fields[0].Text)
 		return service.Close, nil
 	}
 	ok, err := r.verify(ctx, s, fields[0].Text, fields[1].Text)
@@ -205,37 +205,46 @@ func (r *Service) localLogin(ctx context.Context, s *service.Session, h gs.Heade
 		if err := s.Reply(h, service.Success, gs.B([]byte{byte(h.MessageType)})); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("local login accepted", "peer", s.PeerAddr)
 		s.Account = storage.Fold(fields[0].Text)
+		s.Identify(fields[0].Text)
+		s.Log.Info("login accepted", "via", "router")
 		r.handoffs.Authenticate(s.Peer, s.Account)
 		return service.Keep, nil
 	}
-	var exists bool
-	if err := s.Storage(ctx, func(ctx context.Context) error {
-		var err error
-		_, exists, err = r.rt.Store.FindAccount(ctx, fields[0].Text)
-		return err
-	}); err != nil {
+	reason, err := r.rejection(ctx, s, fields[0].Text)
+	if err != nil {
 		return service.Close, err
 	}
-	reason := "unknown-account"
-	if exists {
-		reason = "password"
-	}
-	if failure := r.failure(0x66, reason); failure != nil {
+	failure := r.failure(0x66, reason)
+	if failure != nil {
 		if err := s.Reply(h, service.Failure, failure...); err != nil {
 			return service.Close, err
 		}
-		s.Log.Info("local login rejected; failure response sent", "game", r.slug(), "peer", s.PeerAddr, "reason", reason)
-	} else {
-		s.Log.Info("local login rejected; failure response not implemented", "peer", s.PeerAddr)
 	}
+	s.Log.Info("login rejected", "via", "router", "user", fields[0].Text, "reason", reason, "reply", failure != nil)
 	return service.Close, nil
+}
+
+// rejection names why a login for username failed verification:
+// "unknown-account" or "password".
+func (r *Service) rejection(ctx context.Context, s *service.Session, username string) (string, error) {
+	var exists bool
+	if err := s.Storage(ctx, func(ctx context.Context) error {
+		var err error
+		_, exists, err = r.rt.Store.FindAccount(ctx, username)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	if exists {
+		return "password", nil
+	}
+	return "unknown-account", nil
 }
 
 func (r *Service) launcherLogin(ctx context.Context, s *service.Session, h gs.Header, fields []gs.Value) (service.Outcome, error) {
 	if !s.AllowAuthentication() {
-		s.Log.Info("launcher login throttled", "peer", s.PeerAddr)
+		s.Log.Warn("login throttled", "via", "launcher", "user", fields[0].Text)
 		return service.Close, nil
 	}
 	// The launcher sends the sign-in username/password, then the version.
@@ -244,15 +253,20 @@ func (r *Service) launcherLogin(ctx context.Context, s *service.Session, h gs.He
 		return service.Close, err
 	}
 	if !ok {
-		s.Log.Info("launcher credentials rejected", "peer", s.PeerAddr)
+		reason, err := r.rejection(ctx, s, fields[0].Text)
+		if err != nil {
+			return service.Close, err
+		}
+		s.Log.Info("login rejected", "via", "launcher", "user", fields[0].Text, "reason", reason, "reply", false)
 		return service.Close, nil
 	}
 	s.Account = storage.Fold(fields[0].Text)
+	s.Identify(fields[0].Text)
 	// Launcher callback 0x01d65440 needs a nested list with a string.
 	if err := s.Reply(h, service.Success, gs.B([]byte{0x66}), gs.L(gs.S(""))); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("launcher credentials accepted", "peer", s.PeerAddr)
+	s.Log.Info("login accepted", "via", "launcher")
 	return service.Keep, nil
 }
 
@@ -268,7 +282,7 @@ func (r *Service) waitAddress(_ context.Context, s *service.Session, m *service.
 	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0x5d}), gs.L(gs.S(r.rt.WaitHost), gs.B(port))); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("wait module address sent", "peer", s.PeerAddr)
+	s.Log.Info("handoff granted", "service", "wait-module", "wait_host", r.rt.WaitHost, "wait_port", r.rt.WaitPort)
 	return service.Keep, nil
 }
 
@@ -284,14 +298,14 @@ func (r *Service) waitLogin(_ context.Context, s *service.Session, m *service.Me
 		return service.Pass, nil
 	}
 	if !r.handoffs.Take(s.Peer, fields[0].Text) {
-		s.Log.Info("wait module login rejected: no pending handoff", "peer", s.PeerAddr)
+		s.Log.Info("wait module login rejected", "user", fields[0].Text, "reason", "no-handoff")
 		return service.Close, nil
 	}
 	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0x4d})); err != nil {
 		return service.Close, err
 	}
-	s.User = fields[0].Text
-	s.Log.Info("wait module login accepted", "peer", s.PeerAddr)
+	s.SetUser(fields[0].Text)
+	s.Log.Info("handoff redeemed", "service", "wait-module")
 	return service.Keep, nil
 }
 
@@ -302,7 +316,7 @@ func (r *Service) heartbeat(_ context.Context, s *service.Session, m *service.Me
 	r.handoffs.Authenticate(s.Peer, s.User)
 	// The retail reader times out after 180 s without received bytes.
 	s.ReplyEmpty(m.Header)
-	s.Log.Info("wait module heartbeat; empty STILLALIVE returned", "peer", s.PeerAddr)
+	s.Log.Debug("wait module heartbeat")
 	return service.Keep, nil
 }
 
@@ -324,6 +338,6 @@ func (r *Service) loginNotices(_ context.Context, s *service.Session, m *service
 	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0xde}), gs.L(notices...)); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("login notices sent", "game", r.slug(), "peer", s.PeerAddr)
+	s.Log.Debug("login notices sent", "notices", len(notices))
 	return service.Keep, nil
 }

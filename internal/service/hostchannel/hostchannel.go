@@ -11,6 +11,7 @@ package hostchannel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -130,7 +131,7 @@ func (p *Service) Serve(ctx context.Context, conn *net.UDPConn) error {
 	p.send = func(packet []byte, peer netip.AddrPort) { _, _ = conn.WriteToUDPAddrPort(packet, peer) }
 	unsubscribe := service.Subscribe(p.rt, lobby.RoomRemoved, p.roomRemoved)
 	p.rt.Mu.Unlock()
-	p.log.Info("experimental UDP probe listening", "address", conn.LocalAddr().String())
+	p.log.Debug("host channel listening", "address", conn.LocalAddr().String())
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -147,7 +148,7 @@ func (p *Service) Serve(ctx context.Context, conn *net.UDPConn) error {
 	defer p.rt.Mu.Unlock()
 	unsubscribe()
 	for peer := range p.sessions {
-		p.removeSession(peer)
+		p.removeSession(peer, "shutdown")
 	}
 	p.send = nil
 	return err
@@ -204,21 +205,29 @@ func (p *Service) roomRemoved(room *lobby.Room) {
 	for peer, s := range p.sessions {
 		if s.room == room {
 			delete(p.sessions, peer)
-			p.log.Info("UDP host transport cleared for closed room", "peer", peer, "room", room.ID)
+			p.peerLog(peer).Info("host session ended", "room", room.ID, "user", room.OwnerLabel(),
+				"reason", "room-removed")
 		}
 	}
 }
 
-func (p *Service) removeSession(peer netip.AddrPort) {
+func (p *Service) removeSession(peer netip.AddrPort, reason string) {
 	s := p.sessions[peer]
 	if s == nil {
 		return
 	}
 	delete(p.sessions, peer)
 	if room := s.room; room != nil {
+		p.peerLog(peer).Info("host session ended", "room", room.ID, "user", room.OwnerLabel(), "reason", reason)
 		p.rooms.Remove(room.ID, room.Owner, room.PeerIP)
-		p.log.Info("UDP host session ended; room removed", "room", room.ID)
+	} else {
+		p.peerLog(peer).Debug("host transport ended", "reason", reason)
 	}
+}
+
+// peerLog is the runtime logger with a UDP peer's address.
+func (p *Service) peerLog(peer netip.AddrPort) *slog.Logger {
+	return p.log.With("ip", peer.Addr().String(), "port", int(peer.Port()))
 }
 
 func (p *Service) expireSessions() {
@@ -226,7 +235,7 @@ func (p *Service) expireSessions() {
 	p.rooms.ExpirePending()
 	for peer, s := range p.sessions {
 		if now.Sub(s.lastSeen) > ActiveIdle {
-			p.removeSession(peer)
+			p.removeSession(peer, "idle-timeout")
 		}
 	}
 }
@@ -253,7 +262,7 @@ func (p *Service) retryNotifications() {
 			}
 			if n.attempts >= MaxAttempts {
 				delete(s.notifications, sequence)
-				p.log.Info("UDP host notification expired", "peer", peer, "sequence", sequence)
+				p.peerLog(peer).Debug("host notification expired", "sequence", sequence)
 				continue
 			}
 			p.sendTo(n.packet, peer)
@@ -296,7 +305,7 @@ func (p *Service) NotifyHost(room *lobby.Room, events [][]gs.Value) bool {
 		for _, event := range events {
 			frame, err := gsFrame(event, 1, 0xd1, 2, 4)
 			if err != nil {
-				p.log.Warn("UDP host notification not encoded", "room", room.ID, "error", err)
+				p.log.Warn("host notification not encoded", "room", room.ID, "err", err)
 				return false
 			}
 			frames = append(frames, frame...)
@@ -314,8 +323,7 @@ func (p *Service) NotifyHost(room *lobby.Room, events [][]gs.Value) bool {
 		s.nextSegment = (sequence + 1) % srp.SequenceModulus
 		s.notifications[sequence] = &notification{packet: packet, attempts: 1, sentAt: p.now()}
 		p.sendTo(packet, peer)
-		p.log.Info("UDP host notifications sent", "peer", peer, "room", room.ID,
-			"subtypes", subtypes, "sequence", sequence)
+		p.peerLog(peer).Debug("host notifications sent", "room", room.ID, "subtypes", subtypes, "sequence", sequence)
 		return true
 	}
 	return false
@@ -339,7 +347,8 @@ func (p *Service) MemberInfo(room *lobby.Room, username, ip string, info []byte,
 		return false, err
 	}
 	notified := p.NotifyHost(room, events)
-	p.log.Info("member endpoint", "peer", ip, "game_port", port, "host_notified", notified)
+	p.log.Debug("member endpoint", "room", room.ID, "user", username, "ip", ip, "game_port", port,
+		"host_notified", notified)
 	return notified, nil
 }
 
@@ -348,7 +357,7 @@ func (p *Service) MemberInfo(room *lobby.Room, username, ip string, info []byte,
 func (p *Service) MemberLeft(room *lobby.Room, username string) {
 	event, err := p.codec.MemberLeft(username)
 	if err != nil {
-		p.log.Info("member leave notification failed", "room", room.ID, "reason", err.Error())
+		p.log.Debug("member leave not notified", "room", room.ID, "user", username, "err", err)
 		return
 	}
 	p.NotifyHost(room, [][]gs.Value{event})
@@ -391,26 +400,27 @@ func (p *Service) receive(packet []byte, peer netip.AddrPort) {
 		return
 	}
 	if len(packet) < srp.HeaderSize || len(packet) > MaxDatagram {
-		p.log.Info("UDP ignored", "peer", peer, "size", len(packet))
+		p.peerLog(peer).Debug("host datagram ignored", "size", len(packet))
 		return
 	}
 	h, _ := srp.ParseHeader(packet)
-	p.log.Debug("UDP datagram", "peer", peer, "size", len(packet), "declared", h.Size,
+	log := p.peerLog(peer)
+	log.Debug("host datagram", "size", len(packet), "declared", h.Size,
 		"flags", h.Flags, "segment", h.Segment, "ack", h.Ack)
 	if int(h.Size) > len(packet)-srp.HeaderSize {
-		p.log.Info("UDP rejected: unexpected length", "peer", peer)
+		log.Debug("host datagram ignored", "reason", "length-mismatch")
 		return
 	}
 	if h.Flags&srp.SYN != 0 {
 		reply, err := srp.SynReply(packet)
 		if err != nil {
-			p.log.Info("UDP SYN did not match candidate layout", "peer", peer)
+			log.Debug("host datagram ignored", "reason", "unexpected-syn")
 			return
 		}
 		p.sendTo(reply, peer)
 		w, _ := srp.ParseWindow(packet)
 		p.sessions[peer] = newSession(w[1], w[2], now)
-		p.log.Info("candidate UDP SYN-ACK sent", "peer", peer)
+		log.Debug("host handshake")
 		return
 	}
 	if s == nil {
@@ -420,35 +430,43 @@ func (p *Service) receive(packet []byte, peer netip.AddrPort) {
 	if h.Flags&srp.ACK != 0 {
 		if _, ok := s.notifications[h.Ack]; ok {
 			delete(s.notifications, h.Ack)
-			p.log.Info("UDP host notification acknowledged", "peer", peer, "sequence", h.Ack)
+			log.Debug("host notification acknowledged", "sequence", h.Ack)
 		}
 	}
 	if h.Flags&srp.FIN != 0 {
 		p.sendAck(peer, s, h.Segment)
-		p.removeSession(peer)
+		p.removeSession(peer, "fin")
 		return
 	}
 	if h.Size == 0 {
 		if h.Flags&srp.IDENT == srp.IDENT && h.Flags&srp.ACK == 0 {
 			p.sendAck(peer, s, h.Segment)
-			p.log.Debug("UDP empty segment acknowledged", "peer", peer, "segment", h.Segment)
+			log.Debug("host empty segment acknowledged", "segment", h.Segment)
 		}
 		return
 	}
 	if int(h.Size) < gs.HeaderSize {
 		return
 	}
-	if err := p.message(peer, s, h, packet[srp.HeaderSize:srp.HeaderSize+int(h.Size)], sourceIP); err != nil {
-		p.log.Info("UDP payload not decoded", "peer", peer, "error", err)
+	if err := p.message(log, peer, s, h, packet[srp.HeaderSize:srp.HeaderSize+int(h.Size)], sourceIP); err != nil {
+		log.Info("host message rejected", "room", roomID(s), "reason", err.Error())
 	}
 }
 
-func (p *Service) message(peer netip.AddrPort, s *session, h srp.Header, frame []byte, sourceIP string) error {
+func roomID(s *session) int {
+	if s.room == nil {
+		return 0
+	}
+	return s.room.ID
+}
+
+func (p *Service) message(log *slog.Logger, peer netip.AddrPort, s *session, h srp.Header, frame []byte, sourceIP string) error {
 	header, err := gs.DecodeHeader(frame[:gs.HeaderSize])
 	if err != nil {
 		return err
 	}
-	p.log.Debug("UDP GS", "peer", peer, "type", header.MessageType, "property", header.Property, "size", header.Size)
+	log.Debug("host message", "type", fmt.Sprintf("0x%02x", header.MessageType), "property", header.Property,
+		"size", header.Size)
 	if header.Property != 0 || header.Size != len(frame) {
 		return nil
 	}
@@ -468,16 +486,17 @@ func (p *Service) message(peer netip.AddrPort, s *session, h srp.Header, frame [
 	case header.MessageType == 0xd2 && len(fields) == 2 && fields[0].IsString() && fields[1].IsString() &&
 		isDecimal(fields[1].Text):
 		owner := storage.Fold(fields[0].Text)
+		id, idErr := strconv.Atoi(fields[1].Text)
 		if !p.handoffs.Valid(sourceIP, owner) {
-			p.log.Info("UDP host login rejected: no pending handoff", "peer", peer)
+			log.Info("host login rejected", "user", fields[0].Text, "room", id, "reason", "no-handoff")
 			return nil
 		}
 		var room *lobby.Room
-		if id, err := strconv.Atoi(fields[1].Text); err == nil {
+		if idErr == nil {
 			room = p.rooms.Activate(id, owner, sourceIP)
 		}
 		if room == nil {
-			p.log.Info("UDP host login rejected: room ownership mismatch", "peer", peer)
+			log.Info("host login rejected", "user", fields[0].Text, "room", id, "reason", "not-room-owner")
 			return nil
 		}
 		p.handoffs.Take(sourceIP, owner)
@@ -488,7 +507,7 @@ func (p *Service) message(peer netip.AddrPort, s *session, h srp.Header, frame [
 			return err
 		}
 		p.sendMessage(peer, s, h.Segment, response)
-		p.log.Info("experimental UDP host login accepted", "peer", peer, "room", room.ID)
+		log.Info("host login accepted", "user", fields[0].Text, "room", room.ID)
 	case header.MessageType == 0xd1 && s.room != nil:
 		subtype := "invalid"
 		if len(fields) > 0 && fields[0].IsString() {
@@ -502,7 +521,7 @@ func (p *Service) message(peer netip.AddrPort, s *session, h srp.Header, frame [
 			if len(subtype) > 16 {
 				subtype = subtype[:16]
 			}
-			p.log.Info("unsupported UDP host operation", "peer", peer, "subtype", subtype)
+			log.Debug("host operation unsupported", "room", s.room.ID, "subtype", subtype)
 			return nil
 		}
 		response, err := gsFrame(responseFields, header.Priority, 0x26, header.Receiver, header.Sender)
@@ -510,7 +529,7 @@ func (p *Service) message(peer netip.AddrPort, s *session, h srp.Header, frame [
 			return err
 		}
 		p.sendMessage(peer, s, h.Segment, response)
-		p.log.Info("experimental UDP host operation accepted", "peer", peer, "room", s.room.ID, "subtype", subtype)
+		log.Debug("host operation", "room", s.room.ID, "subtype", subtype)
 	}
 	return nil
 }

@@ -140,7 +140,7 @@ func (rt *Runtime) dispatch(ctx context.Context, s *Session, m *Message) (bool, 
 			return false, nil
 		}
 	}
-	s.Log.Info("unhandled message", "peer", s.PeerAddr, "type", fmt.Sprintf("0x%02x", m.Header.MessageType),
+	s.Log.Info("unhandled message", "type", fmt.Sprintf("0x%02x", m.Header.MessageType),
 		"encrypted", m.Kind == Encrypted)
 	return false, nil
 }

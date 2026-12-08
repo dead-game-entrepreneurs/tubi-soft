@@ -79,7 +79,7 @@ func next(t *testing.T, lines <-chan string) string {
 func TestCommandsAreRecheckedAfterSignOut(t *testing.T) {
 	rt, fake, srv := newServer()
 	out, lines := sink(t)
-	c := &client{out: out, peer: "192.0.2.5", peerAddr: "192.0.2.5:1", nick: "pfixture", user: "Fixture",
+	c := &client{out: out, log: rt.Log, peer: "192.0.2.5", nick: "pfixture", user: "Fixture",
 		hasNick: true, hasUser: true, registered: true, channels: map[string]bool{}}
 	ctx := context.Background()
 	rt.Mu.Lock()

@@ -218,6 +218,8 @@ func refreshMask(values []gs.Value) (uint64, bool) {
 	return mask, err == nil
 }
 
+// HostEndpoint is the room owner's address and its session-info port, for
+// logs: "address:port (kind)".
 func (c *LobbyCodec) HostEndpoint(room *lobby.Room, peerIP string) string {
 	kind := "other"
 	if room.PeerIP == peerIP {
@@ -225,9 +227,9 @@ func (c *LobbyCodec) HostEndpoint(room *lobby.Room, peerIP string) string {
 	}
 	port, err := SessionPort(room.Info)
 	if err != nil {
-		return kind + ":invalid"
+		return room.PeerIP + ":invalid (" + kind + ")"
 	}
-	return kind + ":" + strconv.Itoa(port)
+	return room.PeerIP + ":" + strconv.Itoa(port) + " (" + kind + ")"
 }
 
 var roomFields = []struct {

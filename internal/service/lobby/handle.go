@@ -42,13 +42,13 @@ func (l *Service) handleLogin(_ context.Context, s *service.Session, m *service.
 		return service.Close, err
 	}
 	if !l.handoffs.Take(s.Peer, f[0].Text) {
-		s.Log.Info("lobby server login rejected: no pending handoff", "peer", s.PeerAddr)
+		s.Log.Info("lobby login rejected", "user", f[0].Text, "reason", "no-handoff")
 		return service.Close, nil
 	}
 	st := state(s)
 	if len(f) == 2 {
 		if !f[1].IsString() || !isDecimal(f[1].Text) {
-			s.Log.Info("host lobby login rejected: invalid room id", "peer", s.PeerAddr)
+			s.Log.Info("lobby login rejected", "user", f[0].Text, "reason", "invalid-room-id")
 			return service.Close, nil
 		}
 		id, err := strconv.Atoi(f[1].Text)
@@ -58,7 +58,7 @@ func (l *Service) handleLogin(_ context.Context, s *service.Session, m *service.
 		owner := storage.Fold(f[0].Text)
 		candidate := l.Activate(id, owner, s.Peer)
 		if candidate == nil {
-			s.Log.Info("host lobby login rejected: room ownership mismatch", "peer", s.PeerAddr)
+			s.Log.Info("lobby login rejected", "user", f[0].Text, "room", id, "reason", "not-room-owner")
 			return service.Close, nil
 		}
 		if st.hostRoom != nil && st.hostRoom != candidate {
@@ -70,8 +70,12 @@ func (l *Service) handleLogin(_ context.Context, s *service.Session, m *service.
 	if err := s.Reply(h, service.Success, gs.S("210"), gs.L(f[1])); err != nil {
 		return service.Close, err
 	}
-	s.User = f[0].Text
-	s.Log.Info("lobby server login accepted", "peer", s.PeerAddr)
+	s.SetUser(f[0].Text)
+	if st.hostRoom != nil && len(f) == 2 {
+		s.Log.Info("lobby login accepted", "room", st.hostRoom.ID, "role", "host")
+	} else {
+		s.Log.Info("lobby login accepted", "role", "client")
+	}
 	st.lobbyLoggedIn = true
 	st.joinedParent = false
 	st.parentInfo = nil
@@ -98,7 +102,7 @@ func (l *Service) handleGroups(_ context.Context, s *service.Session, m *service
 	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0xd9}), gs.L(groups...)); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("experimental launcher parent list sent", "peer", s.PeerAddr)
+	s.Log.Debug("launcher parent list sent")
 	return service.Keep, nil
 }
 
@@ -117,11 +121,11 @@ func (l *Service) handleRegistration(_ context.Context, s *service.Session, m *s
 		return service.Pass, nil
 	}
 	if len(f) == 3 && f[2].IsList() {
-		s.Log.Info("registration structure", "peer", s.PeerAddr, "field_types", kinds(f[2].Items))
+		s.Log.Debug("registration structure", "field_types", kinds(f[2].Items))
 	}
 	room, err := l.Register(s.Account, s.Peer, f)
 	if err != nil {
-		s.Log.Info("registration rejected", "peer", s.PeerAddr, "reason", err.Error())
+		s.Log.Info("room registration rejected", "reason", err.Error())
 		return service.Close, nil
 	}
 	l.handoffs.Grant(s.Peer, s.Account, room.PendingUntil)
@@ -129,6 +133,7 @@ func (l *Service) handleRegistration(_ context.Context, s *service.Session, m *s
 		gs.S(strconv.Itoa(l.rt.WaitPort)), gs.S(room.IDString()), gs.S(""))); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("local room registered; awaiting host login", "peer", s.PeerAddr, "id", room.ID)
+	s.Log.Info("room registered", "room", room.ID, "owner", room.OwnerLabel(), "max_players", room.MaxPlayers,
+		"game_port", room.GamePort, "protected", room.Password != "")
 	return service.Keep, nil
 }

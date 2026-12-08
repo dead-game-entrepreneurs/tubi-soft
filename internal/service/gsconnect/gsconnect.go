@@ -46,7 +46,6 @@ func New(products map[string][]byte, log *slog.Logger) *Server {
 // Serve accepts connections until ctx is done, then closes ln, waits for open
 // requests and returns nil. It returns an accept error other than closure.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	s.log.Info("bootstrap listening", "address", ln.Addr().String())
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
@@ -86,19 +85,27 @@ func temporary(err error) bool {
 
 func (s *Server) handle(conn net.Conn) {
 	defer conn.Close()
+	log := s.log
+	if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		ip := tcp.IP.String()
+		if v4 := tcp.IP.To4(); v4 != nil {
+			ip = v4.String()
+		}
+		log = log.With("ip", ip, "port", tcp.Port)
+	}
 	request, err := readRequest(conn)
 	if err != nil {
-		s.log.Info("bootstrap request closed", "reason", err.Error())
+		log.Debug("bootstrap request closed", "reason", err.Error())
 		return
 	}
-	result, ok := s.respond(request, conn.RemoteAddr())
+	result, ok := s.respond(request, log)
 	if !ok {
-		s.log.Info("bootstrap request closed", "reason", "malformed target")
+		log.Debug("bootstrap request closed", "reason", "malformed target")
 		return
 	}
 	conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	if _, err := conn.Write(result); err != nil {
-		s.log.Info("bootstrap request closed", "reason", "write failed")
+		log.Debug("bootstrap request closed", "reason", "write failed")
 	}
 }
 
@@ -131,7 +138,7 @@ func readRequest(conn net.Conn) ([]byte, error) {
 
 // respond returns the response bytes, or false when the Python server would
 // have closed the connection without one (a non-ASCII or unparseable target).
-func (s *Server) respond(request []byte, peer net.Addr) ([]byte, bool) {
+func (s *Server) respond(request []byte, log *slog.Logger) ([]byte, bool) {
 	line, _, _ := bytes.Cut(request, []byte("\r\n"))
 	parts := bytes.Split(line, []byte(" "))
 	if len(parts) != 3 || string(parts[0]) != "GET" {
@@ -157,7 +164,7 @@ func (s *Server) respond(request []byte, peer net.Addr) ([]byte, bool) {
 	if !ok {
 		return notFound(), true
 	}
-	s.log.Info("served gsinit request", "peer", peer.String())
+	log.Info("gsinit served", "product", product[0])
 	return Response(body, "200 OK"), true
 }
 

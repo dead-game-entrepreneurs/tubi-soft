@@ -32,7 +32,6 @@ const (
 	CleanupInterval = 30 * time.Second
 	maxDatagram     = 2048
 	maxReplies      = 256
-	loggedPackets   = 16
 )
 
 // Request is a correlated lookup as the client described it on its control
@@ -75,7 +74,6 @@ type session struct {
 	nextSequence    uint16
 	requests        map[string]*request
 	replies         map[uint16][][]byte
-	loggedPackets   int
 }
 
 // Options configure one title's NAT discovery.
@@ -136,7 +134,7 @@ func (d *Service) Serve(ctx context.Context, conn *net.UDPConn) error {
 		d.port = address.Port
 	}
 	d.mu.Unlock()
-	d.log.Info("experimental NAT discovery listening", "address", conn.LocalAddr().String())
+	d.log.Debug("nat discovery listening", "address", conn.LocalAddr().String())
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -219,8 +217,13 @@ func (d *Service) remove(peer netip.AddrPort, reason string) {
 		}
 		delete(d.tokens, r.token)
 	}
-	d.log.Info("NAT control session ended", "peer", peer, "reason", reason, "requests", len(s.requests),
+	d.peerLog(peer).Debug("nat session ended", "reason", reason, "requests", len(s.requests),
 		"port_acks", portAcks, "game_endpoints", endpoints, "address_acks", addressAcks)
+}
+
+// peerLog is the service logger with a client's address.
+func (d *Service) peerLog(peer netip.AddrPort) *slog.Logger {
+	return d.log.With("ip", peer.Addr().String(), "port", int(peer.Port()))
 }
 
 func (d *Service) expire() {
@@ -259,7 +262,7 @@ func (d *Service) retry(peer netip.AddrPort, r *request, subtype string, packet 
 	d.sendTo(packet, peer)
 	*attempts++
 	*deadline = now.Add(RetryInterval)
-	d.log.Info("NAT control reply retried", "peer", peer, "subtype", subtype, "request", r.ID,
+	d.peerLog(peer).Debug("nat reply retried", "user", r.Username, "subtype", subtype, "request", r.ID,
 		"sequence", sequence, "retry", *attempts)
 }
 
@@ -275,7 +278,7 @@ func (d *Service) reply(s *session, r *request, subtype string, address uint32, 
 	packet := srp.Build(srp.Header{Checksum: s.seed, Signature: s.signature, Size: uint16(len(frame)),
 		Flags: srp.IDENT | srp.ACK, Segment: sequence, Ack: r.segment}, frame)
 	s.replies[r.segment] = append(s.replies[r.segment], packet)
-	d.log.Info("NAT control reply sent", "peer", r.Peer, "subtype", subtype, "request", r.ID,
+	d.peerLog(r.Peer).Debug("nat reply sent", "user", r.Username, "subtype", subtype, "request", r.ID,
 		"bytes", len(packet), "sequence", sequence, "ack", r.segment)
 	return sequence, packet
 }
@@ -283,7 +286,7 @@ func (d *Service) reply(s *session, r *request, subtype string, address uint32, 
 func (d *Service) probe(packet []byte, peer netip.AddrPort) {
 	r := d.tokens[[4]byte(packet)]
 	if r == nil || r.Peer.Addr() != peer.Addr() {
-		d.log.Info("NAT unmatched game probe", "peer", peer)
+		d.peerLog(peer).Debug("nat probe unmatched")
 		return
 	}
 	s := d.sessions[r.Peer]
@@ -300,13 +303,16 @@ func (d *Service) probe(packet []byte, peer netip.AddrPort) {
 		if d.mapper != nil {
 			mapped, ok := d.mapper(r.Request, peer)
 			if !ok {
+				d.peerLog(r.Peer).Debug("nat lookup declined", "user", r.Username, "request", r.ID,
+					"game_port", int(peer.Port()))
 				return
 			}
 			observed = mapped
 		}
 		address := observed.Addr().Unmap()
 		if !address.Is4() {
-			d.log.Warn("NAT mapped endpoint is not IPv4", "request", r.ID)
+			d.peerLog(r.Peer).Warn("nat mapped endpoint is not ipv4", "user", r.Username, "request", r.ID,
+				"mapped", observed.String())
 			return
 		}
 		// XIII's callback compares the native s_addr (first octet in the low
@@ -319,7 +325,8 @@ func (d *Service) probe(packet []byte, peer netip.AddrPort) {
 		}
 		r.addressSequence, r.addressReply = d.reply(s, r, "3", value, observed.Port())
 		r.addressRetryAt = now.Add(RetryInterval)
-		d.log.Info("game endpoint observed", "control_peer", r.Peer, "game_peer", peer, "request", r.ID)
+		d.peerLog(r.Peer).Info("nat lookup completed", "user", r.Username, "request", r.ID,
+			"game_port", int(peer.Port()), "mapped", observed.String())
 	}
 	if !r.acknowledged {
 		d.sendTo(r.addressReply, r.Peer)
@@ -384,28 +391,26 @@ func (d *Service) receive(packet []byte, peer netip.AddrPort) {
 		d.sessions[peer] = &session{signature: w[1], seed: w[2], lastSeen: now, nextSequence: 1,
 			requests: map[string]*request{}, replies: map[uint16][][]byte{}}
 		d.sendTo(response, peer)
-		d.log.Info("NAT control handshake", "peer", peer)
+		d.peerLog(peer).Debug("nat handshake")
 		return
 	}
 	s := d.sessions[peer]
 	if s == nil {
 		return
 	}
-	if s.loggedPackets < loggedPackets {
-		d.log.Info("NAT control packet", "peer", peer, "bytes", len(packet), "payload", h.Size,
-			"flags", h.Flags, "sequence", h.Segment, "ack", h.Ack)
-		s.loggedPackets++
-	}
+	log := d.peerLog(peer)
+	log.Debug("nat datagram", "bytes", len(packet), "payload", h.Size,
+		"flags", h.Flags, "sequence", h.Segment, "ack", h.Ack)
 	s.lastSeen = now
 	if h.Flags&srp.ACK != 0 {
 		for _, r := range s.requests {
 			if r.portReply != nil && r.portSequence == h.Ack && !r.portAcknowledged {
 				r.portAcknowledged = true
-				d.log.Info("NAT port reply acknowledged", "peer", peer, "request", r.ID, "sequence", h.Ack)
+				log.Debug("nat port reply acknowledged", "request", r.ID, "sequence", h.Ack)
 			}
 			if r.addressReply != nil && r.addressSequence == h.Ack && !r.acknowledged {
 				r.acknowledged = true
-				d.log.Info("NAT address reply acknowledged", "peer", peer, "request", r.ID, "sequence", h.Ack)
+				log.Debug("nat address reply acknowledged", "request", r.ID, "sequence", h.Ack)
 			}
 		}
 	}
@@ -449,7 +454,7 @@ func (d *Service) receive(packet []byte, peer netip.AddrPort) {
 	r.portSequence, r.portReply = d.reply(s, r, "2", binary.BigEndian.Uint32(token[:]), uint16(d.port))
 	r.portRetryAt = now.Add(RetryInterval)
 	d.sendTo(r.portReply, peer)
-	d.log.Info("NAT game-socket probe requested", "peer", peer, "request", id)
+	log.Debug("nat probe requested", "user", r.Username, "request", id, "product", r.Product)
 }
 
 // decodeRequest validates a lookup request: ["1", [id, username, product,

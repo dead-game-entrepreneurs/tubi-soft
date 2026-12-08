@@ -212,7 +212,7 @@ func TestAccountErrorsReplyWithoutCreatingOrChangingAccounts(t *testing.T) {
 	for _, c := range []struct {
 		name, password string
 		code           byte
-	}{{"AbsentFixture", password, 4}, {"AUTHFIXTURE", "incorrect", 15}} {
+	}{{"AbsentFixture", password, 4}, {"AUTHFIXTURE", "wrong-fixture-pw-7c3", 15}} {
 		client := h.Connect(clientIP, servicetest.WaitPort)
 		client.Handshake()
 		client.Sender, client.Receiver = 4, 1 // retail 187's account-message route
@@ -222,8 +222,9 @@ func TestAccountErrorsReplyWithoutCreatingOrChangingAccounts(t *testing.T) {
 		require.Equal(t, 4, header.Receiver, "route %+v", header)
 		client.ExpectClosed()
 		out := logs.String()
-		require.NotContains(t, out, c.name, "credentials logged")
-		require.NotContains(t, out, c.password, "credentials logged")
+		// The rejection names the attempted account, never the password.
+		require.Contains(t, out, "user="+c.name, "attempted account not logged")
+		require.NotContains(t, out, c.password, "password logged")
 	}
 	ctx := context.Background()
 	_, found, err := h.Store.FindAccount(ctx, "AbsentFixture")

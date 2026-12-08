@@ -94,7 +94,7 @@ func (p *Service) redirect(_ context.Context, s *service.Session, m *service.Mes
 		gs.L(gs.S(ticket), gs.S(p.rt.WaitHost), gs.S(strconv.Itoa(p.rt.WaitPort)))); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("proxy redirect sent", "game", p.slug(), "peer", s.PeerAddr)
+	s.Log.Info("proxy ticket issued")
 	return service.Keep, nil
 }
 
@@ -103,7 +103,7 @@ func (p *Service) heartbeat(_ context.Context, s *service.Session, m *service.Me
 		return service.Pass, nil
 	}
 	s.ReplyEmpty(m.Header)
-	s.Log.Info("proxy heartbeat", "game", p.slug(), "peer", s.PeerAddr)
+	s.Log.Debug("proxy heartbeat")
 	return service.Keep, nil
 }
 
@@ -129,19 +129,20 @@ func (p *Service) login(_ context.Context, s *service.Session, m *service.Messag
 		return service.Pass, nil
 	}
 	if !s.AllowAuthentication() {
-		s.Log.Info("proxy login throttled", "game", p.slug(), "peer", s.PeerAddr)
+		s.Log.Warn("login throttled", "via", "proxy", "user", values[0].Text)
 		return service.Close, nil
 	}
 	// USERNAME/VERSION: redeem this account's prior verified selection.
 	if !p.handoffs.ConsumeLogin(s.Peer, values[0].Text, values[1].Text) {
-		s.Log.Info("proxy login grant rejected", "game", p.slug(), "peer", s.PeerAddr)
+		s.Log.Info("proxy login rejected", "user", values[0].Text, "version", values[1].Text, "reason", "no-grant")
 		return service.Close, nil
 	}
 	st.user = storage.Fold(values[0].Text)
+	s.Identify(values[0].Text)
 	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0x66}), gs.L()); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("proxy login grant accepted", "game", p.slug(), "peer", s.PeerAddr)
+	s.Log.Info("proxy login accepted", "version", values[1].Text)
 	return service.Keep, nil
 }
 
@@ -159,14 +160,15 @@ func (p *Service) ticket(_ context.Context, s *service.Session, m *service.Messa
 	}
 	user, redeemed := p.handoffs.Redeem(s.Peer, values[0].Text)
 	if !redeemed {
-		s.Log.Info("proxy ticket rejected", "game", p.slug(), "peer", s.PeerAddr)
+		s.Log.Info("proxy ticket rejected", "reason", "unknown-ticket")
 		return service.Close, nil
 	}
 	st.user, st.ready = user, true
+	s.Identify(user)
 	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0x4d}), gs.L()); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("proxy ticket accepted", "game", p.slug(), "peer", s.PeerAddr)
+	s.Log.Info("proxy ticket redeemed")
 	return service.Keep, nil
 }
 
@@ -200,7 +202,7 @@ func (p *Service) query(ctx context.Context, s *service.Session, m *service.Mess
 	if err := s.Reply(m.Header, -1, reply...); err != nil {
 		return service.Close, err
 	}
-	s.Log.Info("ranking result", "game", p.slug(), "peer", s.PeerAddr, "request", shapes(values, 8))
+	s.Log.Debug("ranking query", "request", shapes(values, 8), "reply_fields", len(reply))
 	return service.Keep, nil
 }
 
@@ -230,12 +232,12 @@ func (p *Service) directory(s *service.Session, st *session, h gs.Header, values
 	if len(values) > 0 {
 		op = valueShape(values[0], 0, 4)
 	}
-	s.Log.Info("proxy directory handled", "game", p.slug(), "peer", s.PeerAddr, "operation", op)
+	s.Log.Debug("proxy directory", "operation", op)
 	return service.Keep, nil
 }
 
-// valueShape describes a GS value for logs: decimal strings are shown, other
-// strings and binary values only by length, so names never appear.
+// valueShape describes a GS value's shape for debug logs: decimal strings are
+// shown, other strings and binary values by length.
 func valueShape(v gs.Value, depth, limit int) string {
 	switch v.Kind {
 	case gs.List:

@@ -45,7 +45,7 @@ See [deployment and backup instructions](docs/deployment.md) and the [tester gui
 
 Accounts, friends, ignore lists, countries, title ladders, shared match results and the legacy router key live in PostgreSQL, in the `tubisoft-postgres` Docker volume. Passwords are salted scrypt hashes (N=16384, r=8, p=1), the same hashes the Python service stored, so imported accounts keep their passwords. The application does not store plaintext passwords, email addresses, or client IPs in the database. Room membership and handoffs are transient and reset on restart. PostgreSQL is published only on loopback.
 
-The router key is generated on first start and reused afterward. Neither the key nor the database belongs in Git. Logs use per-process pseudonymous peer identifiers rather than raw addresses. Tests create only synthetic accounts, in a memory store or a disposable test database.
+The router key is generated on first start and reused afterward. Neither the key nor the database belongs in Git. Logs contain client IP addresses and account names; keep them as private as the database. Passwords, message text, keys and tickets are never logged. `TUBISOFT_LOG_LEVEL=debug` shows packet flows; see [logging](docs/logging.md). Tests create only synthetic accounts, in a memory store or a disposable test database.
 
 ```sh
 umask 077

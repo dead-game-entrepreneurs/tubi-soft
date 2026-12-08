@@ -1,8 +1,16 @@
 package bia_test
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -143,8 +151,50 @@ func receive(t *testing.T, c *servicetest.Client) []gs.Value {
 	return fields
 }
 
+// logBuffer collects JSON log lines written from server goroutines.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// has reports an info line whose fields print as want.
+func (b *logBuffer) has(want map[string]string) bool {
+	lines := bufio.NewScanner(strings.NewReader(b.String()))
+	for lines.Scan() {
+		var line map[string]any
+		if json.Unmarshal(lines.Bytes(), &line) != nil || line["level"] != "INFO" {
+			continue
+		}
+		match := true
+		for k, v := range want {
+			if fmt.Sprint(line[k]) != v {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func TestPlayersSeeThemselvesAndEachOtherOnce(t *testing.T) {
 	h := harness(t)
+	logs := &logBuffer{}
+	h.RT.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	const firstIP, secondIP = "192.0.2.10", "192.0.2.11"
 	sdk := bia.Info.SDKVersion
 	firstInfo, secondInfo := span(0, 12), span(12, 24)
@@ -236,7 +286,7 @@ func TestPlayersSeeThemselvesAndEachOtherOnce(t *testing.T) {
 		require.Equal(t, next, group[10].Bytes, "room session info")
 	}
 	// A wrong password is a GSFAIL reply, not a disconnect.
-	second.Send(0xd1, gs.S("24"), gs.L(game.Strs(roomID, "wrong", "0", "128", sdk)...))
+	second.Send(0xd1, gs.S("24"), gs.L(game.Strs(roomID, "Nope-Secret-3", "0", "128", sdk)...))
 	second.Expect(0xd1, gs.S("39"), gs.L(gs.S("24"), gs.L(game.Strs("11", roomID, "")...)))
 	second.Send(0xd1, gs.S("24"), gs.L(game.Strs(roomID, "pw-fixture", "0", "128", sdk)...))
 	second.Expect(0xd1, gs.S("38"), gs.L(gs.S("24"), gs.L(game.Strs(roomID, "")...)))
@@ -281,4 +331,23 @@ func TestPlayersSeeThemselvesAndEachOtherOnce(t *testing.T) {
 	second.Send(0xd1, gs.S("8"), gs.L(gs.S("1")))
 	second.Expect(0xd1, gs.S("38"), gs.L(gs.S("8"), gs.L(gs.S("1"))))
 	first.Expect(0xd1, gs.S("51"), gs.L(game.Strs("SecondFixture", "1")...))
+	// Info lines say who did what, from where; room passwords never appear.
+	for _, want := range []map[string]string{
+		{"msg": "lobby login accepted", "user": "FirstFixture", "ip": firstIP},
+		{"msg": "parent lobby joined", "user": "SecondFixture", "ip": secondIP, "lobby": "1"},
+		{"msg": "room created", "user": "FirstFixture", "room": roomID, "owner": "FirstFixture", "protected": "true"},
+		{"msg": "room join refused", "user": "SecondFixture", "room": roomID, "reason": "wrong-password"},
+		{"msg": "room joined", "user": "SecondFixture", "room": roomID, "owner": "FirstFixture"},
+		{"msg": "round started", "room": roomID, "match": matchID, "players": "[FirstFixture SecondFixture]"},
+		{"msg": "results accepted", "room": roomID, "match": matchID, "players": "[FirstFixture SecondFixture]"},
+		{"msg": "match recorded", "room": roomID, "match": matchID, "players": "[FirstFixture SecondFixture]"},
+		{"msg": "room left", "user": "SecondFixture", "room": roomID, "reason": "left"},
+		{"msg": "parent lobby left", "user": "SecondFixture", "lobby": "1", "reason": "left"},
+	} {
+		require.Eventually(t, func() bool { return logs.has(want) }, 2*time.Second, 5*time.Millisecond,
+			"no log line %v in\n%s", want, logs.String())
+	}
+	for _, secret := range []string{"pw-fixture", "Nope-Secret-3", "fixture-only"} {
+		require.NotContains(t, logs.String(), secret, "password logged")
+	}
 }

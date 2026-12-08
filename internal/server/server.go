@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"strconv"
 	"sync"
 	"time"
 
@@ -84,20 +83,26 @@ type process struct {
 	shared  *ladder.Ladder
 }
 
-func (p *process) listenTCP(addr netip.Addr, port int) (net.Listener, error) {
+// listenTCP binds a TCP listener for the named service and logs it to log.
+func (p *process) listenTCP(log *slog.Logger, name string, addr netip.Addr, port int) (net.Listener, error) {
 	ln, err := net.Listen("tcp4", netip.AddrPortFrom(addr, uint16(port)).String())
-	if err == nil {
-		p.closers = append(p.closers, func() { ln.Close() })
+	if err != nil {
+		return nil, fmt.Errorf("%s listener: %w", name, err)
 	}
-	return ln, err
+	p.closers = append(p.closers, func() { ln.Close() })
+	log.Info("listener bound", "service", name, "proto", "tcp", "address", ln.Addr().String())
+	return ln, nil
 }
 
-func (p *process) listenUDP(addr netip.Addr, port int) (*net.UDPConn, error) {
+// listenUDP binds a UDP socket for the named service and logs it to log.
+func (p *process) listenUDP(log *slog.Logger, name string, addr netip.Addr, port int) (*net.UDPConn, error) {
 	conn, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, uint16(port))))
-	if err == nil {
-		p.closers = append(p.closers, func() { conn.Close() })
+	if err != nil {
+		return nil, fmt.Errorf("%s listener: %w", name, err)
 	}
-	return conn, err
+	p.closers = append(p.closers, func() { conn.Close() })
+	log.Info("listener bound", "service", name, "proto", "udp", "address", conn.LocalAddr().String())
+	return conn, nil
 }
 
 // sharedLadder is the shared match-result ladder, created on first use.
@@ -130,7 +135,7 @@ func Run(ctx context.Context, o Options) error {
 		}
 		products[binding.Info.Product] = body
 	}
-	httpLn, err := p.listenTCP(o.Config.HTTPBind, o.Config.HTTPPort)
+	httpLn, err := p.listenTCP(o.Log, "bootstrap", o.Config.HTTPBind, o.Config.HTTPPort)
 	if err != nil {
 		return err
 	}
@@ -142,18 +147,21 @@ func Run(ctx context.Context, o Options) error {
 	if o.Ready != nil {
 		o.Ready()
 	}
+	o.Log.Info("server started", "titles", len(o.Config.Games))
 	errs := make(chan error, len(p.tasks))
 	var wg sync.WaitGroup
 	for _, t := range p.tasks {
 		wg.Go(func() {
 			err := t.run(ctx)
 			if err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+				o.Log.Error("service failed", "service", t.name, "err", err)
 				errs <- fmt.Errorf("%s: %w", t.name, err)
 			}
 			cancel()
 		})
 	}
 	<-ctx.Done()
+	o.Log.Info("server stopping")
 	wg.Wait()
 	close(errs)
 	if err := <-errs; err != nil {
@@ -193,6 +201,7 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 	}
 
 	var mapper nat.Mapper
+	names := serviceNames(tr)
 	if spec := svcs.Relay; spec != nil {
 		rcfg, err := relay.LoadConfig(cfg.Getenv, spec.Prefix, advertise, true, cfg.ReservedPorts())
 		if err != nil {
@@ -210,13 +219,14 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 			p.closers = append(p.closers, r.Close)
 			tr.Lobby.AttachRelay(r)
 			mapper = r.Observe
+			names = append(names, "relay")
 		}
 	}
 	if svcs.Chat && binding.ChatPort != 0 {
 		if tr.Friends == nil {
 			return nil, errors.New("chat requires the friends service")
 		}
-		ln, err := p.listenTCP(cfg.BindIP, binding.ChatPort)
+		ln, err := p.listenTCP(log, "chat", cfg.BindIP, binding.ChatPort)
 		if err != nil {
 			return nil, err
 		}
@@ -230,19 +240,19 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 		}})
 	}
 
-	routerLn, err := p.listenTCP(cfg.BindIP, binding.RouterPort)
+	routerLn, err := p.listenTCP(log, "router", cfg.BindIP, binding.RouterPort)
 	if err != nil {
 		return nil, err
 	}
-	launcherLn, err := p.listenTCP(cfg.BindIP, binding.LauncherPort)
+	launcherLn, err := p.listenTCP(log, "launcher", cfg.BindIP, binding.LauncherPort)
 	if err != nil {
 		return nil, err
 	}
-	hostUDP, err := p.listenUDP(cfg.BindIP, binding.RouterPort)
+	hostUDP, err := p.listenUDP(log, "hostchannel", cfg.BindIP, binding.RouterPort)
 	if err != nil {
 		return nil, err
 	}
-	natUDP, err := p.listenUDP(cfg.BindIP, binding.NATPort)
+	natUDP, err := p.listenUDP(log, "nat", cfg.BindIP, binding.NATPort)
 	if err != nil {
 		return nil, err
 	}
@@ -253,11 +263,12 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 		task{info.Slug + " host channel", func(ctx context.Context) error { return tr.HostChannel.Serve(ctx, hostUDP) }},
 		task{info.Slug + " NAT", func(ctx context.Context) error { return discovery.Serve(ctx, natUDP) }},
 	)
-	ports := []string{strconv.Itoa(binding.RouterPort), strconv.Itoa(binding.LauncherPort), strconv.Itoa(binding.NATPort)}
-	if binding.ChatPort != 0 {
-		ports = append(ports, strconv.Itoa(binding.ChatPort))
+	args := []any{"product", info.Product, "services", names, "advertise", advertise,
+		"router_port", binding.RouterPort, "launcher_port", binding.LauncherPort, "nat_port", binding.NATPort}
+	if svcs.Chat && binding.ChatPort != 0 {
+		args = append(args, "chat_port", binding.ChatPort)
 	}
-	log.Info("enabling game", "product", info.Product, "services", serviceNames(tr), "ports", ports)
+	log.Info("title enabled", args...)
 	return gsconnect.Body(&info, advertise, binding.RouterPort, binding.LauncherPort, advertise, binding.NATPort, binding.ChatPort), nil
 }
 
@@ -301,9 +312,11 @@ func (p *process) results() error {
 	}
 	ln, err := results.Listen(cfg.ResultsPort)
 	if err != nil {
-		return err
+		return fmt.Errorf("results listener: %w", err)
 	}
 	p.closers = append(p.closers, func() { ln.Close() })
+	p.o.Log.Info("listener bound", "service", "results", "proto", "tcp", "address", ln.Addr().String(),
+		"workers", len(grants))
 	p.tasks = append(p.tasks, task{"results API", func(ctx context.Context) error { return handler.Serve(ctx, ln) }})
 	return nil
 }
