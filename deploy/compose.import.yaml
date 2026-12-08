@@ -1,0 +1,27 @@
+# One-time import of the Python service's SQLite accounts and router key.
+# See docs/deployment.md#moving-from-the-python-service. Stop the Python
+# service first. The import only reads the database; SQLite may create its
+# -shm sidecar, so the old volume is mounted writable.
+#   docker compose -f compose.yaml -f deploy/compose.import.yaml run --rm import
+services:
+  import:
+    image: tubisoft-game-service:local
+    build: .
+    network_mode: host
+    profiles: [import]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/tubisoft-import-sqlite", "-sqlite", "/state/accounts.sqlite3", "-router-key", "/state/router-private.pem"]
+    environment:
+      TUBISOFT_DATABASE_URL: postgres://tubisoft:${POSTGRES_PASSWORD}@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+    volumes:
+      - tubisoft-state:/state
+
+volumes:
+  tubisoft-state:
+    external: true
+    name: tubisoft_tubisoft-state

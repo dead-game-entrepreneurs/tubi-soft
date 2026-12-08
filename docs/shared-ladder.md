@@ -1,10 +1,13 @@
 # Shared raw-stat ladder and private result ingestion
 
-Accounts remain in the existing `accounts.sqlite3`. `ladder.py` adds separate
-`ladder_events` and `ladder_results` tables referencing `accounts(name_key)`.
-Existing scrypt credentials, account schema version and login behavior are
-unchanged. The normal SQLite backup includes these tables. A separate component
-version guards the result schema.
+Accounts live in the service's PostgreSQL database. `internal/ladder` records
+worker reports in two tables, `ladder_events` and `ladder_results`, created by
+migration `0002_ladder.sql` in `internal/storage/migrations`. Result rows
+reference `accounts(name_key)`; a null account is a guest. Existing scrypt
+credentials and login behavior are unchanged. A `pg_dump` of the database
+includes these tables. The import from the Python service copies existing
+`ladder_events` and `ladder_results` rows verbatim (see
+[Moving from the Python service](deployment.md#moving-from-the-python-service)).
 
 ## Versioned result contract
 
@@ -23,9 +26,10 @@ The exact `tubisoft-match-result-v1` object has these fields:
 Unknown fields, duplicate accounts/slots, missing statistics, booleans used as
 integers and unknown account references are rejected. A transaction inserts the
 whole round or nothing. Canonical account case/order makes equivalent retries
-identical. Identical retries return their original credit decision; changed
-content under the same event ID returns a conflict. Concurrent retries credit
-one round. Unranked reports are retained but never contribute to boards.
+identical; `ladder_events` keeps the canonical document and its SHA-256 digest.
+Identical retries return their original credit decision; changed content under
+the same event ID returns a conflict. Concurrent retries credit one round.
+Unranked reports are retained but never contribute to boards.
 
 **Worker authentication and player account authentication are distinct.** The
 private ingestion endpoint trusts an authorized worker to report verified
@@ -36,30 +40,39 @@ credit. Guest play is unaffected and no tester allowlist is introduced.
 
 ## Optional ingestion service
 
-Disabled by default. Configure these variables together in the Python service:
+`internal/results` serves the endpoint. It is disabled by default and starts
+only when both variables are set:
 
 ```sh
 TUBISOFT_RESULTS_PORT=8081
-TUBISOFT_RESULTS_KEYRING=/state/private-worker-grants.json
+TUBISOFT_RESULTS_KEYRING=/run/tubisoft/private-worker-grants.json
 ```
 
-The keyring is a private JSON list. Each entry has `worker`, `key_file` and
-`products`, for example a worker ID and `["GHOSTRECON2PS2"]`. `key_file` points to
-a separate private file containing a unique printable random key of at least
-32 bytes, up to 256 bytes. Relative paths resolve against the keyring directory.
-Do not commit either file; use mode 0600. The worker identity/product scope must
-match the incoming report.
+The keyring format is unchanged from the Python service. It is a private JSON
+list of 1 to 32 entries. Each entry has exactly `worker`, `key_file` and
+`products`, for example a worker ID and `["GHOSTRECON2PS2"]`. `key_file` points
+to a separate private file containing a unique printable random key of 32 to
+256 bytes; surrounding whitespace is ignored. Relative paths resolve against
+the keyring's directory. Worker names and keys must be unique. Do not commit
+either file; use mode 0600, readable by UID 10001. The worker identity/product
+scope must match the incoming report.
 
-Only a loopback listener is allowed. Use a private authenticated tunnel or a
-supervisor process in the same network namespace. With the current Docker
-layout, loopback is **inside the service container**; a host port mapping alone
-does not reach a container-loopback socket. The existing Compose template does
-not enable or publish this endpoint. Provision a same-namespace sender/tunnel
-before enabling ingestion; never expose it as a public account endpoint.
+`compose.yaml` does not pass these variables or mount a keyring. Enable
+ingestion with a private Compose overlay that adds both variables to
+`game-service` and mounts the keyring directory read-only (the container's
+root filesystem is read-only). The port must differ from the bootstrap and
+game ports; configuration validation refuses an overlap.
+
+The listener always binds `127.0.0.1`. Because the service uses host networking,
+that is the **host's** loopback, not a container-private one: a worker or
+authenticated tunnel endpoint on the same host can reach it, and nothing else
+can. Never expose it as a public account endpoint or forward it through the
+public reverse proxy.
 
 The HTTP route is `POST /v1/results` with `Authorization: Bearer <private-key>`.
-The handler bounds headers, body, active requests and timeouts. SQLite work runs
-off the event loop. It logs no report body or credentials. Responses:
+The handler bounds headers, body, active requests and timeouts, and closes the
+connection after each HTTP/1.0 response. It logs no report body or credentials.
+Responses:
 
 | Status | Meaning |
 | --- | --- |
@@ -78,22 +91,24 @@ Raw boards are product-scoped, optionally mode-scoped. Ordering is **Tubisoft
 policy**: team wins descending, kills descending, deaths ascending, canonical
 account as tie-breaker. This is not Ubisoft Elo/skill/rating. Hits may exceed shots
 because one shot can produce several source hit events; ratios are not invented.
-The service stores no country/geolocation data.
+The service stores no country/geolocation data for these boards.
 
-Inspect privately with:
+Inspect privately with `tubisoft-admin`, which reads `TUBISOFT_DATABASE_URL` and
+prints the first 100 ranked accounts as JSON:
 
 ```sh
-tubisoft-admin ladder --database /path/to/private/accounts.sqlite3 \
-  --product GHOSTRECON2PS2 --mode assault
+docker compose exec game-service /tubisoft-admin ladder -product GHOSTRECON2PS2 -mode assault
 ```
 
 An experimental native query adapter is separately opt-in:
-`TUBISOFT_NATIVE_RANKINGS=1`. Default behavior remains the verified empty-success
-response. The adapter implements only selector 4 (named aliases), ladders 0
-(overall), 1 Assault, 2 Sabotage, 3 Onslaught, 4 Team Survival. Unsupported
-selectors/sort/filter/columns keep the empty path. A non-empty response returns
-the recovered nine-column table: GLOBAL_RANK, ALIAS, COUNTRY, COUNTRY_ID, GRADE,
-SCORE, KILL, TEAMKILL, DEATH. Both transport and application query IDs are kept.
+`TUBISOFT_NATIVE_RANKINGS=1` (also not passed by `compose.yaml`). Default
+behavior remains the verified empty-success response. The adapter
+(`internal/games/gr2/ladder.go`) implements only selector 4 (named aliases),
+ladders 0 (overall), 1 Assault, 2 Sabotage, 3 Onslaught, 4 Team Survival.
+Unsupported selectors/sort/filter/columns keep the empty path. A non-empty
+response returns the recovered nine-column table: GLOBAL_RANK, ALIAS, COUNTRY,
+COUNTRY_ID, GRADE, SCORE, KILL, TEAMKILL, DEATH. Both transport and application
+query IDs are kept.
 
 For this new policy, SCORE is team wins, GRADE is zero, COUNTRY is empty and
 COUNTRY_ID is zero. Table encoding and integer/string cell handling are tested;
@@ -104,5 +119,6 @@ Do not enable it in production merely because the ledger tests pass.
 
 The GR2 repository's `tools/gr2_results_lab.py` exercises the real loopback ingest,
 duplicate/guest behavior, mode isolation and native codec roundtrip with
-synthetic accounts. SQL tests also cover concurrent retries, atomic rollback,
-account reuse and backup restoration. No original game assets are needed.
+synthetic accounts. Go tests in `internal/ladder`, `internal/results` and
+`internal/storage` cover concurrent retries, atomic rollback, guest rounds,
+boards and the PostgreSQL tables (`scripts/test-postgres -race ./...`). No original game assets are needed.

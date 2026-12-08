@@ -1,0 +1,229 @@
+// Package xiii is the XIII USA (SLUS-20677) adapter: launcher registration,
+// the host's reliable UDP channel and direct peer gameplay.
+package xiii
+
+import (
+	"encoding/binary"
+	"errors"
+	"net/netip"
+	"strconv"
+	"strings"
+
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+)
+
+var Info = game.Info{
+	Slug: "xiii", Product: "XIIIPS2US", DisplayName: "XIII", GameVersion: "1.0",
+	SDKVersion: "XIIIPS21.0", DefaultPorts: [3]int{30000, 30001, 30002}, SupportsRooms: true,
+}
+
+func Definition() game.Definition {
+	return game.Definition{Info: Info, New: func(o game.Options) (game.Profile, error) { return New(o.Info), nil }}
+}
+
+type Profile struct{ game.Base }
+
+func New(info game.Info) *Profile {
+	p := &Profile{Base: game.NewBase(info)}
+	p.Bind(p)
+	return p
+}
+
+// PlayerPort reads the native u32 port XIII sends as its player-info blob.
+func PlayerPort(info []byte) (int, error) {
+	if len(info) != 4 {
+		return 0, errors.New("XIII player info requires one four-byte port")
+	}
+	port := binary.LittleEndian.Uint32(info)
+	if port < 1 || port > 65535 {
+		return 0, errors.New("invalid XIII player-info port")
+	}
+	return int(port), nil
+}
+
+func (p *Profile) ParentLobby(int) ([]gs.Value, error) {
+	return []gs.Value{gs.S("0"), gs.S(p.Meta.DisplayName), gs.S("1"), gs.S("1"), gs.S("0"), gs.S("0"), gs.S("1"),
+		gs.S(""), gs.S(""), gs.S(""), gs.B(nil), gs.S("0"), gs.S("8"), gs.S("0")}, nil
+}
+
+func (p *Profile) LauncherGroups() ([]gs.Value, error) {
+	return []gs.Value{gs.L(game.Strs("1", "1", p.Meta.DisplayName, "0", "8")...)}, nil
+}
+
+func (p *Profile) Registration(fields []gs.Value, peerIP string) (game.RoomSpec, error) {
+	if len(fields) != 3 || !fields[0].Is("12") || !fields[1].Is("1") || !fields[2].IsList() || len(fields[2].Items) != 16 {
+		return game.RoomSpec{}, errors.New("unsupported registration structure")
+	}
+	v := fields[2].Items
+	for i, value := range v {
+		binary := i == 7 || i == 8 || i == 15
+		if binary != value.IsBinary() || (!binary && !value.IsString()) {
+			return game.RoomSpec{}, errors.New("unsupported registration field types")
+		}
+	}
+	if v[1].Text != "1" || v[3].Text != p.Meta.Product {
+		return game.RoomSpec{}, errors.New("unsupported registration parent or product")
+	}
+	if v[9].Text != "" {
+		return game.RoomSpec{}, errors.New("password-protected room registration is not implemented")
+	}
+	for _, i := range []int{4, 5, 6, 12, 14} {
+		if !game.IsDecimal(v[i].Text) {
+			return game.RoomSpec{}, errors.New("invalid registration numeric field")
+		}
+	}
+	if port, err := strconv.Atoi(v[14].Text); err != nil || port < 1 || port > 65535 {
+		return game.RoomSpec{}, errors.New("invalid registration game port")
+	}
+	for _, i := range []int{7, 8, 15} {
+		if len(v[i].Bytes) > 16384 {
+			return game.RoomSpec{}, errors.New("registration data exceeds local limit")
+		}
+	}
+	return game.RoomSpec{
+		Name: v[2].Text, Product: v[3].Text, GroupType: v[4].Text, ParentID: v[1].Text, Flags: v[12].Text,
+		MaxPlayers: v[5].Text, MaxSpectators: v[6].Text, Info: v[7].Bytes, AdditionalInfo: v[15].Bytes,
+		GamePort: v[14].Text, GameVersion: v[10].Text, SDKVersion: v[11].Text,
+		LocalIP: UsableIPv4(v[13].Text, peerIP),
+	}, nil
+}
+
+// UsableIPv4 returns a supplied dotted-quad address unless it is unusable for
+// peers (unspecified, multicast, loopback or broadcast), else fallback.
+func UsableIPv4(text, fallback string) string {
+	addr, err := netip.ParseAddr(text)
+	if err != nil || !addr.Is4() || strings.Contains(text, ":") {
+		return fallback
+	}
+	if addr.IsUnspecified() || addr.IsMulticast() || addr.IsLoopback() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return fallback
+	}
+	return addr.String()
+}
+
+// GroupFlags sets bit 0x08, which XIII's child-group callback requires.
+func (p *Profile) GroupFlags(flags string) (string, error) {
+	n, err := strconv.Atoi(flags)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(n | 0x08), nil
+}
+
+func (p *Profile) GameStartedFields(room *game.Room) ([]gs.Value, error) {
+	// The callback ignores the binary field. Both addresses stay usable: it
+	// can choose the second when public addresses match.
+	local := room.LocalIP
+	if local == "" {
+		local = room.PeerIP
+	}
+	return []gs.Value{gs.S("56"), gs.L(gs.S(room.IDString()), gs.B(nil), gs.S(room.GamePort), gs.S(room.PeerIP), gs.S(local))}, nil
+}
+
+func (p *Profile) PlayerPort(info []byte) (int, error) { return PlayerPort(info) }
+
+func (p *Profile) MemberEvents(room *game.Room, username, ip string, info []byte, isNew bool) ([][]gs.Value, error) {
+	var events [][]gs.Value
+	if isNew {
+		// 0x01d66be0 reads indices 0,1,3,4,5,6; index 2 is unused.
+		events = append(events, []gs.Value{gs.S("50"), gs.L(gs.S(username), gs.S("0"), gs.S(room.IDString()), gs.S(ip), gs.S(""), gs.B(nil), gs.S("0"))})
+	}
+	// 0x00383b00 consumes the native port and opens a NAT peer connection.
+	events = append(events, []gs.Value{gs.S("66"), gs.L(gs.S(username), gs.B(info))})
+	return events, nil
+}
+
+func (p *Profile) MemberLeft(username string) ([]gs.Value, error) {
+	return []gs.Value{gs.S("51"), gs.L(gs.S(username))}, nil
+}
+
+func (p *Profile) HostOperation(room *game.Room, fields []gs.Value) ([]gs.Value, error) {
+	if !room.Active || len(fields) != 2 || !fields[0].IsString() || !fields[1].IsList() {
+		return nil, nil
+	}
+	subtype, values := fields[0].Text, fields[1].Items
+	if len(values) == 0 || !values[0].Is(room.IDString()) {
+		return nil, nil
+	}
+	switch {
+	case subtype == "17" && len(values) == 2 && values[1].IsString():
+		if !game.IsDecimal(values[1].Text) {
+			return nil, nil
+		}
+	case subtype == "45" && len(values) == 1:
+	case subtype == "31" && len(values) == 3 && values[1].Is("1024") && values[2].IsBinary() && len(values[2].Bytes) <= 16384:
+		room.AdditionalInfo = values[2].Bytes
+	default:
+		return nil, nil
+	}
+	return []gs.Value{gs.S(subtype), gs.L(gs.S(room.IDString()))}, nil
+}
+
+// GameDescription is XIII's menu-level, question-mark-separated description.
+type GameDescription struct{ GameTypeIndex, MapIndex, FragLimit, TimeLimit, PrivateFlag string }
+
+func ParseGameDescription(value string) (GameDescription, error) {
+	f := strings.Split(value, "?")
+	if len(f) != 5 {
+		return GameDescription{}, errors.New("XIII game descriptions require five fields")
+	}
+	return GameDescription{f[0], f[1], f[2], f[3], f[4]}, nil
+}
+
+func (d GameDescription) Encode() (string, error) {
+	fields := []string{d.GameTypeIndex, d.MapIndex, d.FragLimit, d.TimeLimit, d.PrivateFlag}
+	for _, f := range fields {
+		if strings.Contains(f, "?") {
+			return "", errors.New("XIII game description fields cannot contain '?'")
+		}
+	}
+	return strings.Join(fields, "?"), nil
+}
+
+func (d GameDescription) Private() bool { return d.PrivateFlag == "Y" }
+
+// HostDescription is candidate XIII registration info from both client paths.
+type HostDescription struct {
+	Description         GameDescription
+	RequestedMaxPlayers int
+	Port                int
+}
+
+func ParseHostDescription(value string) (HostDescription, error) {
+	body, portText, ok := strings.Cut(value, ":")
+	if !ok || strings.Contains(portText, ":") {
+		return HostDescription{}, errors.New("XIII host description requires one port separator")
+	}
+	cut := strings.LastIndex(body, "?")
+	if cut < 0 || !game.IsDecimal(body[cut+1:]) {
+		return HostDescription{}, errors.New("invalid XIII player limit")
+	}
+	if !game.IsDecimal(portText) {
+		return HostDescription{}, errors.New("invalid XIII game port")
+	}
+	maximum, err1 := strconv.Atoi(body[cut+1:])
+	port, err2 := strconv.Atoi(portText)
+	if err1 != nil || err2 != nil || maximum < 1 || port < 1 || port > 65535 {
+		return HostDescription{}, errors.New("invalid XIII player limit or port")
+	}
+	description, err := ParseGameDescription(body[:cut])
+	if err != nil {
+		return HostDescription{}, err
+	}
+	return HostDescription{description, maximum, port}, nil
+}
+
+func (h HostDescription) Encode() (string, error) {
+	if h.RequestedMaxPlayers < 1 || h.Port < 1 || h.Port > 65535 {
+		return "", errors.New("invalid XIII player limit or port")
+	}
+	description, err := h.Description.Encode()
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(description, ":") {
+		return "", errors.New("XIII host description fields cannot contain ':'")
+	}
+	return description + "?" + strconv.Itoa(h.RequestedMaxPlayers) + ":" + strconv.Itoa(h.Port), nil
+}

@@ -1,0 +1,333 @@
+// Package app holds the service's process-wide pieces: configuration from
+// TUBISOFT_* environment variables, connection access limits and the
+// address-pseudonymizing log handler.
+package app
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
+)
+
+// Binding is an enabled title and its listener ports (GameBinding in the
+// Python service's games/registry.py).
+type Binding struct {
+	// Definition carries the title's Info after configuration overrides: news
+	// items, and SupportsRooms when a GR2 worker directory is configured.
+	Definition                        game.Definition
+	RouterPort, LauncherPort, NATPort int
+	// ChatPort is 0 for titles without a chat server.
+	ChatPort int
+}
+
+// Ports returns the binding's listener ports, including the chat port when
+// the title has one.
+func (b Binding) Ports() []int {
+	ports := []int{b.RouterPort, b.LauncherPort, b.NATPort}
+	if b.ChatPort != 0 {
+		ports = append(ports, b.ChatPort)
+	}
+	return ports
+}
+
+// Config is the validated service configuration.
+type Config struct {
+	AdvertiseIP netip.Addr
+	// BindIP is the game listeners' address (TUBISOFT_BIND_IP).
+	BindIP netip.Addr
+	// AllowedCIDRs limit GS connections and NAT probes.
+	AllowedCIDRs []netip.Prefix
+	// Games are the enabled titles in TUBISOFT_GAMES order.
+	Games []Binding
+	// HTTPBind and HTTPPort are the bootstrap listener's address.
+	HTTPBind netip.Addr
+	HTTPPort int
+	// ResultsKeyring is the private worker keyring; "" leaves the results API
+	// disabled. ResultsPort keeps its default either way.
+	ResultsKeyring string
+	ResultsPort    int
+	NativeRankings bool
+	// GR2WorkerState is the worker directory file; "" for none.
+	GR2WorkerState string
+	DatabaseURL    string
+	LogLevel       slog.Level
+	// Getenv is the lookup the configuration was read from, for settings other
+	// packages validate (the 187 relay's TUBISOFT_ROD_RELAY_*).
+	Getenv func(string) (string, bool)
+}
+
+// ResultsEnabled reports whether the results API is configured.
+func (c *Config) ResultsEnabled() bool { return c.ResultsKeyring != "" }
+
+// ReservedPorts lists every configured service port, sorted: each game's
+// router, launcher, NAT and chat ports, the HTTP port and the results port
+// (which is reserved even while the results API is disabled, as in the
+// Python service).
+func (c *Config) ReservedPorts() []int {
+	ports := []int{c.HTTPPort, c.ResultsPort}
+	for _, b := range c.Games {
+		ports = append(ports, b.Ports()...)
+	}
+	slices.Sort(ports)
+	return slices.Compact(ports)
+}
+
+// LoadConfig reads and validates the configuration. defs are the registered
+// titles; TUBISOFT_GAMES selects among them by slug. A nil getenv reads the
+// process environment.
+func LoadConfig(getenv func(string) (string, bool), defs []game.Definition) (Config, error) {
+	if getenv == nil {
+		getenv = os.LookupEnv
+	}
+	// lookup is env.get(name, default): a set but empty value is used as is.
+	lookup := func(name, def string) string {
+		if v, ok := getenv(name); ok {
+			return v
+		}
+		return def
+	}
+	// truthy is env.get(name) or default: empty counts as unset.
+	truthy := func(name string) string {
+		v, _ := getenv(name)
+		return v
+	}
+	c := Config{Getenv: getenv}
+
+	advertise, ok := getenv("TUBISOFT_ADVERTISE_IP")
+	if !ok {
+		return c, errors.New("TUBISOFT_ADVERTISE_IP is required")
+	}
+	var err error
+	if c.AdvertiseIP, err = parseIPv4("TUBISOFT_ADVERTISE_IP", advertise); err != nil {
+		return c, err
+	}
+	if c.AdvertiseIP.IsUnspecified() {
+		return c, errors.New("TUBISOFT_ADVERTISE_IP cannot be a wildcard address")
+	}
+	if c.AllowedCIDRs, err = ParseNetworks(lookup("TUBISOFT_ALLOWED_CIDRS", "0.0.0.0/0")); err != nil {
+		return c, fmt.Errorf("TUBISOFT_ALLOWED_CIDRS: %w", err)
+	}
+	if c.BindIP, err = parseIPv4("TUBISOFT_BIND_IP", lookup("TUBISOFT_BIND_IP", "0.0.0.0")); err != nil {
+		return c, err
+	}
+	if c.HTTPBind, err = parseIPv4("TUBISOFT_HTTP_BIND", lookup("TUBISOFT_HTTP_BIND", "127.0.0.1")); err != nil {
+		return c, err
+	}
+	if c.HTTPPort, err = parsePort(lookup, "TUBISOFT_HTTP_PORT", 8080); err != nil {
+		return c, err
+	}
+	if c.ResultsPort, err = parsePort(lookup, "TUBISOFT_RESULTS_PORT", 8081); err != nil {
+		return c, err
+	}
+	c.ResultsKeyring = truthy("TUBISOFT_RESULTS_KEYRING")
+	if (c.ResultsKeyring != "") != (truthy("TUBISOFT_RESULTS_PORT") != "") {
+		return c, errors.New("TUBISOFT_RESULTS_PORT and TUBISOFT_RESULTS_KEYRING must be configured together")
+	}
+	if c.ResultsEnabled() && c.ResultsPort == c.HTTPPort {
+		return c, fmt.Errorf("TUBISOFT_RESULTS_PORT %d is also TUBISOFT_HTTP_PORT", c.ResultsPort)
+	}
+	c.NativeRankings = lookup("TUBISOFT_NATIVE_RANKINGS", "0") == "1"
+	c.GR2WorkerState = truthy("TUBISOFT_GR2_WORKER_STATE")
+	if c.Games, err = bindings(lookup, truthy, defs, c.HTTPPort); err != nil {
+		return c, err
+	}
+	if c.ResultsEnabled() {
+		for _, b := range c.Games {
+			if slices.Contains(b.Ports(), c.ResultsPort) {
+				return c, fmt.Errorf("TUBISOFT_RESULTS_PORT %d is also a %s game port", c.ResultsPort, b.Definition.Info.Slug)
+			}
+		}
+	}
+	if c.GR2WorkerState != "" {
+		for i := range c.Games {
+			if c.Games[i].Definition.Info.Slug == "gr2" {
+				c.Games[i].Definition.Info.SupportsRooms = true
+			}
+		}
+	}
+	if c.DatabaseURL = truthy("TUBISOFT_DATABASE_URL"); c.DatabaseURL == "" {
+		return c, errors.New("TUBISOFT_DATABASE_URL is required")
+	}
+	switch level := lookup("TUBISOFT_LOG_LEVEL", "info"); strings.ToLower(level) {
+	case "debug":
+		c.LogLevel = slog.LevelDebug
+	case "info":
+		c.LogLevel = slog.LevelInfo
+	case "warn":
+		c.LogLevel = slog.LevelWarn
+	case "error":
+		c.LogLevel = slog.LevelError
+	default:
+		return c, fmt.Errorf("TUBISOFT_LOG_LEVEL must be debug, info, warn or error, not %q", level)
+	}
+	return c, nil
+}
+
+// bindings ports games/registry.py: legacy un-prefixed port variables for
+// XIII, TUBISOFT_<SLUG>_* for every other title.
+func bindings(lookup func(name, def string) string, truthy func(string) string, defs []game.Definition, httpPort int) ([]Binding, error) {
+	known := make(map[string]game.Definition, len(defs))
+	for _, d := range defs {
+		known[d.Info.Slug] = d
+	}
+	var slugs []string
+	for _, s := range strings.Split(lookup("TUBISOFT_GAMES", "xiii"), ",") {
+		s = strings.TrimSpace(s)
+		if _, ok := known[s]; !ok {
+			return nil, fmt.Errorf("TUBISOFT_GAMES: unknown game slug %q", s)
+		}
+		if slices.Contains(slugs, s) {
+			return nil, fmt.Errorf("TUBISOFT_GAMES: %q is listed twice", s)
+		}
+		slugs = append(slugs, s)
+	}
+	used := map[int]string{}
+	var result []Binding
+	for _, slug := range slugs {
+		def := known[slug]
+		prefix := "TUBISOFT_"
+		if slug != "xiii" {
+			prefix += strings.ToUpper(slug) + "_"
+		}
+		// Reject even cross-protocol overlap to keep configuration unambiguous.
+		claim := func(role string, def int) (int, error) {
+			name := prefix + role + "_PORT"
+			port, err := parsePort(lookup, name, def)
+			if err != nil {
+				return 0, err
+			}
+			if port == httpPort {
+				return 0, fmt.Errorf("%s %d is also TUBISOFT_HTTP_PORT", name, port)
+			}
+			if other, ok := used[port]; ok {
+				return 0, fmt.Errorf("%s %d is also %s", name, port, other)
+			}
+			used[port] = name
+			return port, nil
+		}
+		b := Binding{Definition: def}
+		var err error
+		if b.RouterPort, err = claim("ROUTER", def.Info.DefaultPorts[0]); err != nil {
+			return nil, err
+		}
+		if b.LauncherPort, err = claim("LAUNCHER", def.Info.DefaultPorts[1]); err != nil {
+			return nil, err
+		}
+		if b.NATPort, err = claim("NAT", def.Info.DefaultPorts[2]); err != nil {
+			return nil, err
+		}
+		if def.Info.ChatPort != 0 {
+			if b.ChatPort, err = claim("CHAT", def.Info.ChatPort); err != nil {
+				return nil, err
+			}
+		}
+		// An unset or empty item keeps the title's text; a single space blanks it.
+		for i := range b.Definition.Info.News {
+			name := prefix + "NEWS_" + strconv.Itoa(i+1)
+			item := truthy(name)
+			if item == "" {
+				continue
+			}
+			// Notice readers copy each item into a 0x201-byte buffer; keep to
+			// printable ASCII for the console font.
+			if len(item) > 512 || strings.ContainsFunc(item, func(r rune) bool { return r < ' ' || r > '~' }) {
+				return nil, fmt.Errorf("%s must be printable ASCII of at most 512 characters", name)
+			}
+			b.Definition.Info.News[i] = item
+		}
+		result = append(result, b)
+	}
+	return result, nil
+}
+
+func parseIPv4(name, value string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(value)
+	if err != nil || !addr.Is4() {
+		return netip.Addr{}, fmt.Errorf("%s must be an IPv4 address, not %q", name, value)
+	}
+	return addr, nil
+}
+
+func parsePort(lookup func(name, def string) string, name string, def int) (int, error) {
+	value := lookup(name, strconv.Itoa(def))
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("%s must be a port number from 1 to 65535, not %q", name, value)
+	}
+	return port, nil
+}
+
+// ParseNetworks parses comma-separated IPv4 networks as Python's
+// ipaddress.IPv4Network does in strict mode: an address alone is a /32, the
+// mask may be a prefix length, netmask or hostmask, and host bits must be
+// clear. Empty items are skipped; at least one network is required.
+func ParseNetworks(value string) ([]netip.Prefix, error) {
+	var result []netip.Prefix
+	for _, item := range strings.Split(value, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		prefix, err := parseNetwork(item)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, prefix)
+	}
+	if len(result) == 0 {
+		return nil, errors.New("at least one allowed IPv4 CIDR is required")
+	}
+	return result, nil
+}
+
+func parseNetwork(item string) (netip.Prefix, error) {
+	host, mask, hasMask := strings.Cut(item, "/")
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.Is4() {
+		return netip.Prefix{}, fmt.Errorf("%q is not an IPv4 network", item)
+	}
+	bits := 32
+	if hasMask {
+		if bits, err = maskBits(mask); err != nil {
+			return netip.Prefix{}, fmt.Errorf("%q has an invalid mask", item)
+		}
+	}
+	prefix := netip.PrefixFrom(addr, bits)
+	if prefix.Masked().Addr() != addr {
+		return netip.Prefix{}, fmt.Errorf("%q has host bits set", item)
+	}
+	return prefix, nil
+}
+
+func maskBits(mask string) (int, error) {
+	if mask != "" && strings.Trim(mask, "0123456789") == "" {
+		bits, err := strconv.Atoi(mask)
+		if err != nil || bits > 32 {
+			return 0, errors.New("prefix length out of range")
+		}
+		return bits, nil
+	}
+	addr, err := netip.ParseAddr(mask)
+	if err != nil || !addr.Is4() {
+		return 0, errors.New("invalid mask")
+	}
+	b := addr.As4()
+	n := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	for _, m := range []uint32{n, ^n} { // netmask, then hostmask
+		ones := 0
+		for ones < 32 && m&(1<<(31-ones)) != 0 {
+			ones++
+		}
+		if ones == 32 || m<<ones == 0 {
+			return ones, nil
+		}
+	}
+	return 0, errors.New("mask is not contiguous")
+}

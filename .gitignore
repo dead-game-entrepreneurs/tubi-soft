@@ -6,7 +6,6 @@
 *.rep/
 __pycache__/
 *.py[cod]
-*.egg-info/
 /.venv/
 /.cache/
 /tubisoft

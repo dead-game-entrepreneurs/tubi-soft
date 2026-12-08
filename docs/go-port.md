@@ -1,58 +1,61 @@
 # Go port
 
-Tubisoft is moving from Python to Go, laid out like Angelware: shared protocol code,
-shared services and storage, and title adapters registered explicitly in
-`cmd/tubisoft/main.go`. The Python service under `src/` stays the production
-service until the cutover phase. Each phase is one pull request.
+Tubisoft was first written in Python (`src/ubisoft`, asyncio, SQLite). It was
+ported to Go, laid out like Angelware: shared protocol code, shared services and
+storage, and title adapters registered explicitly in `cmd/tubisoft/main.go`. The
+Python service is gone from the tree but remains in Git history (last in
+commit `147bb84`, the first Go commit; `9ddad39` is the last Python-only one). The current layout is described in [architecture.md](architecture.md).
 
-## Decisions
+## What changed for operators
 
-- **Storage:** PostgreSQL through pgx, with embedded migrations under an advisory lock
-  as in Angelware. Accounts, friends, ignores and countries remain global across
-  titles; ladders are per title. A one-time `tubisoft-import-sqlite` command copies
-  `accounts.sqlite3`, keeping stored `name_key` values verbatim and the existing
-  scrypt hashes (N=16384, r=8, p=1, 32 bytes). The router key moves into the database.
-- **Networking:** `network_mode: host`, as in Quetzal and Angelware. This retires
-  `hostalias.py`; listeners bind `TUBISOFT_BIND_IP` directly.
-- **Configuration:** the existing `TUBISOFT_*` environment variables, unchanged.
-- **Legacy crypto:** retail clients need a 512-bit router key, which `crypto/rsa`
-  refuses. `internal/protocol/gs` implements the PKCS #1 v1.5 operations and PKCS #8
-  key encoding with `math/big` and `encoding/asn1`. Keys it writes load in the
-  Python service, and the reverse.
-- **Image:** a static binary on `scratch`, run as UID 10001 like the current image.
+- **Storage.** PostgreSQL (through pgx) replaces `/state/accounts.sqlite3` and
+  `/state/router-private.pem`. Accounts, friends, ignores and countries remain
+  global across titles; ladders are per title; the router key is a database row.
+  Stored `name_key` values and scrypt hashes (N=16384, r=8, p=1, 32 bytes) are
+  unchanged. `tubisoft-import-sqlite` copies an existing database once; see
+  [Moving from the Python service](deployment.md#moving-from-the-python-service).
+- **Networking.** The game service uses `network_mode: host`, as in Quetzal and
+  Angelware, so listeners see clients' real addresses. This retired the
+  `hostalias` workaround and Docker port publishing for game ports. PostgreSQL
+  is published on loopback only.
+- **Backups.** `pg_dump` replaces `tubisoft-admin backup`. `tubisoft-admin` keeps
+  only `ladder -product X [-mode Y]`.
+- **Image.** Static binaries on `scratch`, run as UID 10001 like the Python image,
+  with the Go license at `/licenses/Go-LICENSE.txt`.
 
-## Parity checks
+Settings added:
 
-`tools/record_go_fixtures.py` records the Python implementation's wire behavior into
-`internal/*/testdata`. Go tests replay those vectors byte for byte, and the Python CI
-job runs the recorder with `--check` so the two cannot drift silently while both
-exist. Behavioral tests are ported by hand, and each title gets a PCSX2 retail check
-before it is enabled in Go.
+| Setting | Meaning |
+| --- | --- |
+| `TUBISOFT_DATABASE_URL` | PostgreSQL connection URL; Compose builds it from `POSTGRES_PASSWORD` and `TUBISOFT_PG_PORT` |
+| `TUBISOFT_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
+| `POSTGRES_PASSWORD`, `TUBISOFT_PG_PORT` | Compose-level database password and loopback port |
 
-## Phases
+Settings whose meaning changed:
 
-1. **Scaffold and protocol** (done): `go.mod`, `scripts/go`, `cmd/tubisoft`,
-   `internal/protocol/gs` (frames, data lists, XOR transform, RSA, Blowfish) and the
-   fixture recorder.
-2. **Platform:** PostgreSQL storage with a memory store for tests, the SQLite import
-   command, configuration and validation, access limits, address-pseudonymizing
-   logs, and the bootstrap HTTP server.
-3. **Lobby core with XIII:** router and launcher sessions, rooms, reliable UDP, NAT
-   and proxy, with a loopback key-exchange and cross-title isolation test.
-4. **Other titles:** GR2 and its worker directory, Rainbow Six 3, Brothers in Arms
-   and Earned in Blood (ladders, chat), 187 Ride or Die and its relay, and the
-   results API.
-5. **Cutover:** Dockerfile and Compose (PostgreSQL, host networking), the import
-   runbook, Go dependency license notices, removal of the Python service and a
-   documentation rewrite.
+| Setting | Python service | Go service |
+| --- | --- | --- |
+| `TUBISOFT_HTTP_BIND` | Host address Docker published the bootstrap on | Address the bootstrap binds (host networking) |
+| `TUBISOFT_HTTP_PORT` | Container port (8080); `TUBISOFT_HTTP_PUBLISH_PORT` was the host port | Port the bootstrap binds; Compose default 18080 |
+| `TUBISOFT_BIND_IP` | Fixed at `0.0.0.0` inside the container | Address the game listeners bind on the host |
 
-## Development
+Settings removed: `TUBISOFT_HOST_ALIAS`, `TUBISOFT_PUBLISH_IP` (use
+`TUBISOFT_BIND_IP`), `TUBISOFT_STATE_DIR` and `TUBISOFT_HTTP_PUBLISH_PORT` (use
+`TUBISOFT_HTTP_PORT`). All other `TUBISOFT_*` settings kept their names and values.
 
-```sh
-scripts/go test ./...
-TUBISOFT_GO_IMAGE=golang:1.27.4 scripts/go test -race ./...   # the race detector needs cgo
-scripts/go vet ./...
-python tools/record_go_fixtures.py --check
-```
+## Legacy crypto
 
-`scripts/go` runs the pinned Go toolchain in Docker; no local Go install is needed.
+Retail clients need a 512-bit router key, which Go's `crypto/rsa` refuses.
+`internal/protocol/gs` implements the PKCS #1 v1.5 operations and PKCS #8 key
+encoding with `math/big` and `encoding/asn1`. Keys it writes loaded in the Python
+service, and the reverse, so the imported key works unchanged.
+
+## How parity was checked
+
+The Python test suite was ported to Go by hand, test by test, keeping the
+original scenarios (several Go tests still say so in their names). While both
+implementations existed, a recorder (`tools/record_go_fixtures.py`) captured the
+Python implementation's wire behavior into `internal/protocol/gs/testdata/vectors.json`; Go tests replay them
+byte for byte, and CI checked the two could not drift. The recorder was removed
+with the Python service. Retail coverage is recorded per title in
+`docs/games/<slug>/`; server tests do not replace it.

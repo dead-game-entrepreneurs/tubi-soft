@@ -1,0 +1,245 @@
+// Package eib is the Brothers in Arms: Earned in Blood (SLUS-21310) adapter:
+// Road to Hill 30's profile (internal/games/bia) plus two parent lobbies,
+// skirmish results, its own ladder and chat IDs for the lobby-invitation chat
+// server (internal/irc). Addresses refer to MP.SOZ; see
+// docs/games/eib/network.md.
+package eib
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base32"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+)
+
+// Result kinds.
+const (
+	Versus   = "versus"
+	Skirmish = "skirmish"
+)
+
+// SkirmishLimits bound SubmitMatchResults' (0x004f4af0) eleven skirmish
+// values by field ID. Unused fields are sent as 0. Retail run 7's host sent
+// OBJECTIVES -1; SetMapID stores the scripts' number unchecked, and both
+// players send WIN_STATUS 1 for every finished round (runs 7-9).
+var SkirmishLimits = []bia.Limit{
+	{-1, 9},      // 0 WIN_STATUS_SKR: 1 for a completed round
+	{0, 255},     // 1 MAP_ID_SKR
+	{0, 255},     // 2 SIDE_SKR: 0 Allies
+	{0, 9_999},   // 3 KILLS_SKR
+	{-1, 999},    // 4 OBJECTIVES_SKR
+	{0, 99},      // 5 SURVIVORS_SKR
+	{0, 86_400},  // 6 TIME_SKR: seconds survived
+	{0, 999_999}, // 7 HITS_SKR
+	{0, 999_999}, // 8 FIRED_SKR
+	{0, 9_999},   // 9 DEF_KILLS_SKR
+	{0, 999},     // 10 MAPS_REACHED_SKR
+}
+
+// Mission types by (game mode - 1) / 10, the order SubmitMatchResults and the
+// ladder request (0x004fb3d0) branch in.
+const (
+	Objective = iota
+	TimedAssault
+	Defense
+	TourOfDuty
+)
+
+// MaxMapID is the last game mode with its own board.
+const MaxMapID = 40
+
+func MissionType(gameMode int) int { return (gameMode - 1) / 10 }
+
+// Parent lobbies by group ID: name and lobby type (record field 11, read by
+// NewLobby 0x004fdb80). Retail run 2 listed type 0 as Adversarial.
+var lobbies = map[string][2]string{"1": {"Earned in Blood", "0"}, "2": {"Earned in Blood Skirmish", "1"}}
+
+var lobbyIDs = []string{"1", "2"}
+
+var Info = game.Info{
+	Slug: "eib", Product: "BIAEIBPS2US", DisplayName: "Earned in Blood",
+	// Pointer table 0x0061df50: product (0x006642e8), SDK version
+	// (0x006642f8) and game version (0x00664308).
+	GameVersion: "1.0", SDKVersion: "BIAEIBPS2US1.0", DefaultPorts: [3]int{30050, 30051, 30052},
+	SupportsDiscovery: true, LobbyMembers: true, SupportsRooms: true, LobbyCreate: true,
+	NoOwnerGameStarted: true, NoGameStarted: true,
+	// JoinFriend (0x004f0e80) keeps Road to Hill 30's thresholds.
+	NegativeRoomIDs: true, FriendJoining: true, CreatorRoomListing: true, SelfMemberEvent: true,
+	// CNatService::CBRequestFinished (0x005d8610) prints the NAT address word
+	// byte 3 first: Road to Hill 30's order.
+	NATAddressBigEndian: true,
+	News: [2]string{"Welcome to Tubisoft, a community revival of the Brothers in Arms: Earned in Blood online service.",
+		"Earned in Blood online play on Tubisoft is still in development."},
+	ProxyServices:      []string{"ladderquery"},
+	RoomNoticeSubtypes: bia.RoomNoticeSubtypes,
+	// Reader 0x004bca20 also reads IRCIP%d and IRCPort%d; without them the
+	// Tick (0x004ed060) never connects to chat (retail runs 1-12).
+	BootstrapSection: "Servers", ChatPort: 30053,
+	BootstrapKeys: []string{"RouterIP0", "RouterPort0", "RouterLauncherPort0", "NATServerIP0", "NATServerPort0",
+		"IRCIP0", "IRCPort0"},
+}
+
+func Definition() game.Definition {
+	return game.Definition{Info: Info, New: func(o game.Options) (game.Profile, error) { return New(o) }}
+}
+
+// Profile embeds Road to Hill 30's and overrides what Earned in Blood changes.
+type Profile struct {
+	*bia.Profile
+	ladder *Ladder
+}
+
+// New builds the profile with its stored ladders when o.Store keeps them.
+func New(o game.Options) (*Profile, error) {
+	var ladder *Ladder
+	if o.Store != nil {
+		store, ok := o.Store.(storage.BIALadders)
+		if !ok {
+			return nil, errors.New("eib: the store does not keep Brothers in Arms ladders")
+		}
+		ladder = NewLadder(store)
+	}
+	return NewProfile(o.Info, ladder), nil
+}
+
+// NewProfile builds and binds a profile; ladder may be nil.
+func NewProfile(info game.Info, ladder *Ladder) *Profile {
+	p := &Profile{Profile: bia.NewProfile(info, nil), ladder: ladder}
+	p.Bind(p)
+	return p
+}
+
+func (p *Profile) LobbyIDs() []string { return append([]string(nil), lobbyIDs...) }
+
+// AccountFailure: GSFAIL with a four-byte reason (callback 0x004fc2c0): 1
+// the name exists, 3 the name is not allowed, 11 the password is not allowed
+// (retail run 15).
+func (p *Profile) AccountFailure(messageType int, reason string) []gs.Value {
+	codes := map[string]byte{"duplicate": 1, "username": 3, "password": 11}
+	code, ok := codes[reason]
+	if messageType != 1 || !ok {
+		return nil
+	}
+	return []gs.Value{gs.B([]byte{byte(messageType)}), gs.L(gs.B([]byte{code, 0, 0, 0}))}
+}
+
+// PlayerInfoID is the IRCID (LoginRcv_PlayerInfo 0x004fba00 copies 10
+// bytes): "p" and eight base-32 characters of the name's hash, the player's
+// IRC nick and an invitation's target.
+func (p *Profile) PlayerInfoID(name string) string {
+	return ChatID(name)
+}
+
+// ChatID is PlayerInfoID without a profile.
+func ChatID(name string) string {
+	digest := sha256.Sum256([]byte(storage.Fold(name)))
+	return "p" + strings.ToLower(base32.StdEncoding.EncodeToString(digest[:5]))
+}
+
+// GroupRefreshFlags echoes the request's 0x40 (the lobby's own record,
+// handler 0x004d0cc0) and 0x100 (its rooms); retail run 10.
+func (p *Profile) GroupRefreshFlags(values []gs.Value) (string, error) {
+	flags := uint64(0x100)
+	if len(values) > 1 {
+		n, err := bia.Decimal(values[1], 0xffffffff)
+		if err != nil {
+			return "", err
+		}
+		flags = n
+	}
+	if flags&0x140 == 0 {
+		return "256", nil
+	}
+	return strconv.FormatUint(flags&0x140, 10), nil
+}
+
+// LobbyRecord is Road to Hill 30's record with the lobby's name, ID and type.
+func (p *Profile) LobbyRecord(lobby string, players int) ([]gs.Value, error) {
+	meta, ok := lobbies[lobby]
+	if !ok {
+		return nil, fmt.Errorf("eib: unknown parent lobby")
+	}
+	record, err := p.ParentLobby(players)
+	if err != nil {
+		return nil, err
+	}
+	record[1], record[2], record[11] = gs.S(meta[0]), gs.S(lobby), gs.S(meta[1])
+	return record, nil
+}
+
+func (p *Profile) MatchLadder() game.Ladder {
+	if p.ladder == nil {
+		return nil
+	}
+	return p.ladder
+}
+
+func (p *Profile) LadderRankingTable(ctx context.Context, fields []gs.Value, username string) ([]gs.Value, error) {
+	if p.ladder == nil {
+		return p.RankingTable(fields, username)
+	}
+	return RankingTable(ctx, p, p.ladder, fields, username)
+}
+
+// Summarize validates operation 30 entries: Versus with eight values, or
+// Skirmish with eleven on one map. Another shape is unsupported (the router
+// logs it).
+func Summarize(entries []gs.Value) (string, []bia.Player, error) {
+	lengths := map[int]bool{}
+	for _, e := range entries {
+		if e.IsList() && len(e.Items) == 5 && e.Items[4].IsList() {
+			lengths[len(e.Items[4].Items)] = true
+		}
+	}
+	versus := len(bia.ResultLimits)
+	switch {
+	case len(lengths) == 0 || (len(lengths) == 1 && lengths[versus]):
+		players, err := bia.Summarize(entries, bia.ResultLimits)
+		return Versus, players, err
+	case len(lengths) == 1 && lengths[len(SkirmishLimits)]:
+		players, err := bia.Summarize(entries, SkirmishLimits)
+		if err != nil {
+			return Skirmish, nil, err
+		}
+		for _, player := range players {
+			if player.Values[1] != players[0].Values[1] {
+				return Skirmish, nil, errors.New("EiB skirmish results name more than one map")
+			}
+		}
+		return Skirmish, players, nil
+	}
+	return "", nil, game.Unsupported("eib", "match result shape")
+}
+
+// MatchResultsEvent: operation 71 (LobbyRcv_FinalMatchResults 0x00500440)
+// reads thirteen versus values per player when the game mode is 0, as in
+// Road to Hill 30, and twelve skirmish values otherwise.
+func (p *Profile) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.Value, changes any) ([]gs.Value, error) {
+	if _, err := bia.Decimal(gs.S(matchID), 0xffffffff); err != nil {
+		return nil, err
+	}
+	kind, players, err := Summarize(entries)
+	if err != nil {
+		return nil, err
+	}
+	if changes == nil {
+		return nil, nil
+	}
+	values, ok := changes.(map[string][]int64)
+	if !ok {
+		return nil, fmt.Errorf("eib: unexpected ladder changes %T", changes)
+	}
+	empty := bia.FinalValues(storage.BIACounters{})
+	if kind == Skirmish {
+		empty = make([]int64, len(SkirmishValues))
+	}
+	return bia.FinalResults(matchID, players, values, empty), nil
+}

@@ -28,10 +28,11 @@ primitives. It does not vendor the server's AGPL implementation.
 
 ## Reproduce GR2 input and code recovery
 
-Install the optional research dependency in a local development environment:
+The research tools are Python scripts outside the Go service. Install their
+dependencies in a local virtual environment:
 
 ```sh
-python -m pip install -e '.[research]'
+python -m pip install 'cryptography>=46,<51' 'unicorn>=2.1,<3'
 python tools/extract_gr2.py '/path/to/owned/Ghost Recon 2.iso'
 python tools/dnas_workbench.py disc-input '/path/to/owned/Ghost Recon 2.iso' \
   --sector 5000 --count 32 --output work/dnas/gr2-title-auth.raw

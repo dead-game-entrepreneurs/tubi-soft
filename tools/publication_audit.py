@@ -12,8 +12,8 @@ from pathlib import Path
 import re
 import subprocess
 
-PUBLIC_DIRS = ("src", "tests", "tools", "ghidra", "deploy", "docs", ".github", "cmd", "internal", "scripts")
-PUBLIC_FILES = ("README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "pyproject.toml", "compose.yaml",
+PUBLIC_DIRS = ("cmd", "internal", "scripts", "tools", "ghidra", "deploy", "docs", ".github")
+PUBLIC_FILES = ("README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "compose.yaml",
                 "Dockerfile", ".dockerignore", ".gitignore", ".env.example", "go.mod", "go.sum")
 PATTERNS = {
     "private-key material": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
@@ -24,7 +24,9 @@ PATTERNS = {
 }
 DOCUMENTATION_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in
                              ("0.0.0.0/32", "127.0.0.0/8", "192.0.2.0/24", "198.51.100.0/24",
-                              "203.0.113.0/24", "255.255.255.255/32"))
+                              "203.0.113.0/24", "255.255.255.255/32",
+                              # Multicast: rejected-address test cases, never infrastructure.
+                              "224.0.0.0/4"))
 FORBIDDEN_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".iso", ".ovl", ".umd", ".ps2", ".pcap", ".pcapng", ".log", ".raw", ".pyc", ".bin", ".irx", ".img", ".p2s", ".elf", ".soz", ".unpacked", ".lin", ".data")
 
 

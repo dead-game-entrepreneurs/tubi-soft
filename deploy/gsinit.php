@@ -1,5 +1,5 @@
 <?php
-// Optional Apache/PHP bridge to the canonical Python bootstrap dispatcher.
+// Optional Apache/PHP bridge to the service's bootstrap listener (internal/bootstrap).
 // Product formats and enabled titles live only in the application profiles.
 $product = $_GET['dp'] ?? '';
 if (!is_string($product) || !preg_match('/^[A-Z0-9]{1,64}$/D', $product)) {
