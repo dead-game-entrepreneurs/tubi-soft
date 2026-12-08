@@ -17,9 +17,10 @@ import (
 	"strconv"
 	"unicode/utf8"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/ladder"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/proxy"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/proxy"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
@@ -34,8 +35,6 @@ var Modes = [...]string{"", "assault", "sabotage", "onslaught", "team-survival"}
 
 const maxAliases = 100
 
-var _ proxy.StoreRanker = (*Profile)(nil)
-
 func knownColumn(name string) bool {
 	for _, c := range Columns {
 		if c[0] == name {
@@ -48,8 +47,8 @@ func knownColumn(name string) bool {
 // StoreRankingTable answers a ranking query from the native ranking store.
 // It reuses RankingTable's exact product/version/query validation, and
 // answers RankingTable's empty table for anything but named aliases.
-func (p *Profile) StoreRankingTable(ctx context.Context, fields []gs.Value, username string, store proxy.RankingStore) ([]gs.Value, error) {
-	empty, err := p.RankingTable(fields, username)
+func StoreRankingTable(ctx context.Context, info game.Info, fields []gs.Value, store proxy.RankingStore) ([]gs.Value, error) {
+	empty, err := RankingTable(info, fields)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +86,7 @@ func (p *Profile) StoreRankingTable(ctx context.Context, fields []gs.Value, user
 			continue
 		}
 		seen[key] = true
-		record, err := store.AccountStatistics(ctx, alias.Text, p.Meta.Product, mode)
+		record, err := store.AccountStatistics(ctx, alias.Text, info.Product, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -116,8 +115,8 @@ func (p *Profile) StoreRankingTable(ctx context.Context, fields []gs.Value, user
 	return []gs.Value{gs.S("1"), gs.L(query[0], gs.S(strconv.Itoa(len(rows))), gs.L(columns...), gs.L(rows...))}, nil
 }
 
-// Rankings adapts the shared ladder to proxy.RankingStore. Main passes it to
-// proxy.QueryReply only when TUBISOFT_NATIVE_RANKINGS=1.
+// Rankings adapts the shared ladder to proxy.RankingStore. Definition uses
+// it when native rankings are enabled (title.Env.Rankings).
 func Rankings(l *ladder.Ladder) proxy.RankingStore { return rankings{l} }
 
 type rankings struct{ ladder *ladder.Ladder }

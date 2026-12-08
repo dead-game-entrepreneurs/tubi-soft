@@ -1,7 +1,7 @@
-// Package eib is the Brothers in Arms: Earned in Blood (SLUS-21310) adapter:
-// Road to Hill 30's profile (internal/games/bia) plus two parent lobbies,
+// Package eib is the Brothers in Arms: Earned in Blood (SLUS-21310) title:
+// Road to Hill 30's composition (internal/games/bia) plus two parent lobbies,
 // skirmish results, its own ladder and chat IDs for the lobby-invitation chat
-// server (internal/irc). Addresses refer to MP.SOZ; see
+// service (internal/service/chat). Addresses refer to MP.SOZ; see
 // docs/games/eib/network.md.
 package eib
 
@@ -17,7 +17,9 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/match"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
 )
 
 // Result kinds.
@@ -69,17 +71,8 @@ var Info = game.Info{
 	// Pointer table 0x0061df50: product (0x006642e8), SDK version
 	// (0x006642f8) and game version (0x00664308).
 	GameVersion: "1.0", SDKVersion: "BIAEIBPS2US1.0", DefaultPorts: [3]int{30050, 30051, 30052},
-	SupportsDiscovery: true, LobbyMembers: true, SupportsRooms: true, LobbyCreate: true,
-	NoOwnerGameStarted: true, NoGameStarted: true,
-	// JoinFriend (0x004f0e80) keeps Road to Hill 30's thresholds.
-	NegativeRoomIDs: true, FriendJoining: true, CreatorRoomListing: true, SelfMemberEvent: true,
-	// CNatService::CBRequestFinished (0x005d8610) prints the NAT address word
-	// byte 3 first: Road to Hill 30's order.
-	NATAddressBigEndian: true,
 	News: [2]string{"Welcome to Tubisoft, a community revival of the Brothers in Arms: Earned in Blood online service.",
 		"Earned in Blood online play on Tubisoft is still in development."},
-	ProxyServices:      []string{"ladderquery"},
-	RoomNoticeSubtypes: bia.RoomNoticeSubtypes,
 	// Reader 0x004bca20 also reads IRCIP%d and IRCPort%d; without them the
 	// Tick (0x004ed060) never connects to chat (retail runs 1-12).
 	BootstrapSection: "Servers", ChatPort: 30053,
@@ -87,42 +80,61 @@ var Info = game.Info{
 		"IRCIP0", "IRCPort0"},
 }
 
-func Definition() game.Definition {
-	return game.Definition{Info: Info, New: func(o game.Options) (game.Profile, error) { return New(o) }}
-}
-
-// Profile embeds Road to Hill 30's and overrides what Earned in Blood changes.
-type Profile struct {
-	*bia.Profile
-	ladder *Ladder
-}
-
-// New builds the profile with its stored ladders when o.Store keeps them.
-func New(o game.Options) (*Profile, error) {
-	var ladder *Ladder
-	if o.Store != nil {
-		store, ok := o.Store.(storage.BIALadders)
-		if !ok {
-			return nil, errors.New("eib: the store does not keep Brothers in Arms ladders")
+// Definition is Road to Hill 30's composition (bia.Services) with Earned in
+// Blood's lobby and match codecs, its ladders, account refusals, IRCIDs as
+// player-info IDs and the chat server. JoinFriend (0x004f0e80) keeps Road to
+// Hill 30's thresholds, and CNatService::CBRequestFinished (0x005d8610)
+// prints the NAT address word byte 3 first, Road to Hill 30's order. A nil
+// env.Store runs without ladders; any other store must implement
+// storage.BIALadders.
+func Definition() title.Definition {
+	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
+		var ladder *Ladder
+		if env.Store != nil {
+			store, ok := env.Store.(storage.BIALadders)
+			if !ok {
+				return title.Services{}, errors.New("eib: the store does not keep Brothers in Arms ladders")
+			}
+			ladder = NewLadder(store)
 		}
-		ladder = NewLadder(store)
-	}
-	return NewProfile(o.Info, ladder), nil
+		var matchLadder match.Ladder
+		product := env.Info.Product
+		rankings := func(_ context.Context, fields []gs.Value, _ string) ([]gs.Value, error) {
+			return bia.DefaultRanking(product, fields)
+		}
+		if ladder != nil {
+			matchLadder = ladder
+			rankings = func(ctx context.Context, fields []gs.Value, _ string) ([]gs.Value, error) {
+				return RankingTable(ctx, product, ladder, fields)
+			}
+		}
+		svcs := bia.Services(env.Info, NewLobbyCodec(env.Info), MatchCodec{}, matchLadder, rankings)
+		svcs.Router.AccountFailure = AccountFailure
+		svcs.Friends.PlayerInfoID = ChatID
+		svcs.Chat = true
+		return svcs, nil
+	}}
 }
 
-// NewProfile builds and binds a profile; ladder may be nil.
-func NewProfile(info game.Info, ladder *Ladder) *Profile {
-	p := &Profile{Profile: bia.NewProfile(info, nil), ladder: ladder}
-	p.Bind(p)
-	return p
+// LobbyCodec embeds Road to Hill 30's and overrides what Earned in Blood
+// changes: two parent lobbies and the refresh flags.
+type LobbyCodec struct {
+	*bia.LobbyCodec
 }
 
-func (p *Profile) LobbyIDs() []string { return append([]string(nil), lobbyIDs...) }
+// NewLobbyCodec builds the codec and binds Road to Hill 30's hooks to it.
+func NewLobbyCodec(info game.Info) *LobbyCodec {
+	c := &LobbyCodec{bia.NewLobbyCodec(info)}
+	c.Bind(c)
+	return c
+}
+
+func (c *LobbyCodec) LobbyIDs() []string { return append([]string(nil), lobbyIDs...) }
 
 // AccountFailure: GSFAIL with a four-byte reason (callback 0x004fc2c0): 1
 // the name exists, 3 the name is not allowed, 11 the password is not allowed
 // (retail run 15).
-func (p *Profile) AccountFailure(messageType int, reason string) []gs.Value {
+func AccountFailure(messageType int, reason string) []gs.Value {
 	codes := map[string]byte{"duplicate": 1, "username": 3, "password": 11}
 	code, ok := codes[reason]
 	if messageType != 1 || !ok {
@@ -131,14 +143,9 @@ func (p *Profile) AccountFailure(messageType int, reason string) []gs.Value {
 	return []gs.Value{gs.B([]byte{byte(messageType)}), gs.L(gs.B([]byte{code, 0, 0, 0}))}
 }
 
-// PlayerInfoID is the IRCID (LoginRcv_PlayerInfo 0x004fba00 copies 10
-// bytes): "p" and eight base-32 characters of the name's hash, the player's
-// IRC nick and an invitation's target.
-func (p *Profile) PlayerInfoID(name string) string {
-	return ChatID(name)
-}
-
-// ChatID is PlayerInfoID without a profile.
+// ChatID is the IRCID, the player-info ID (LoginRcv_PlayerInfo 0x004fba00
+// copies 10 bytes): "p" and eight base-32 characters of the name's hash, the
+// player's IRC nick and an invitation's target.
 func ChatID(name string) string {
 	digest := sha256.Sum256([]byte(storage.Fold(name)))
 	return "p" + strings.ToLower(base32.StdEncoding.EncodeToString(digest[:5]))
@@ -146,7 +153,7 @@ func ChatID(name string) string {
 
 // GroupRefreshFlags echoes the request's 0x40 (the lobby's own record,
 // handler 0x004d0cc0) and 0x100 (its rooms); retail run 10.
-func (p *Profile) GroupRefreshFlags(values []gs.Value) (string, error) {
+func (c *LobbyCodec) GroupRefreshFlags(values []gs.Value) (string, error) {
 	flags := uint64(0x100)
 	if len(values) > 1 {
 		n, err := bia.Decimal(values[1], 0xffffffff)
@@ -162,12 +169,12 @@ func (p *Profile) GroupRefreshFlags(values []gs.Value) (string, error) {
 }
 
 // LobbyRecord is Road to Hill 30's record with the lobby's name, ID and type.
-func (p *Profile) LobbyRecord(lobby string, players int) ([]gs.Value, error) {
+func (c *LobbyCodec) LobbyRecord(lobby string, players int) ([]gs.Value, error) {
 	meta, ok := lobbies[lobby]
 	if !ok {
 		return nil, fmt.Errorf("eib: unknown parent lobby")
 	}
-	record, err := p.ParentLobby(players)
+	record, err := c.ParentLobby(players)
 	if err != nil {
 		return nil, err
 	}
@@ -175,23 +182,9 @@ func (p *Profile) LobbyRecord(lobby string, players int) ([]gs.Value, error) {
 	return record, nil
 }
 
-func (p *Profile) MatchLadder() game.Ladder {
-	if p.ladder == nil {
-		return nil
-	}
-	return p.ladder
-}
-
-func (p *Profile) LadderRankingTable(ctx context.Context, fields []gs.Value, username string) ([]gs.Value, error) {
-	if p.ladder == nil {
-		return p.RankingTable(fields, username)
-	}
-	return RankingTable(ctx, p, p.ladder, fields, username)
-}
-
 // Summarize validates operation 30 entries: Versus with eight values, or
-// Skirmish with eleven on one map. Another shape is unsupported (the router
-// logs it).
+// Skirmish with eleven on one map. Another shape is unsupported (the match
+// service logs it).
 func Summarize(entries []gs.Value) (string, []bia.Player, error) {
 	lengths := map[int]bool{}
 	for _, e := range entries {
@@ -219,10 +212,14 @@ func Summarize(entries []gs.Value) (string, []bia.Player, error) {
 	return "", nil, game.Unsupported("eib", "match result shape")
 }
 
+// MatchCodec is Road to Hill 30's match events with Earned in Blood's
+// results.
+type MatchCodec struct{ bia.MatchCodec }
+
 // MatchResultsEvent: operation 71 (LobbyRcv_FinalMatchResults 0x00500440)
 // reads thirteen versus values per player when the game mode is 0, as in
 // Road to Hill 30, and twelve skirmish values otherwise.
-func (p *Profile) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.Value, changes any) ([]gs.Value, error) {
+func (MatchCodec) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.Value, changes any) ([]gs.Value, error) {
 	if _, err := bia.Decimal(gs.S(matchID), 0xffffffff); err != nil {
 		return nil, err
 	}

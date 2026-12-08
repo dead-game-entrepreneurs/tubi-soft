@@ -17,8 +17,6 @@ import (
 	"time"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/app"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/bootstrap"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/eib"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/gr2"
@@ -27,28 +25,28 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/server"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/gsconnect"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
 )
 
 // definitions lists every title the binary ships, in catalog order.
-func definitions() []game.Definition {
-	return []game.Definition{xiii.Definition(), gr2.Definition(), r6.Definition(), bia.Definition(), rod.Definition(), eib.Definition()}
+func definitions() []title.Definition {
+	return []title.Definition{xiii.Definition(), gr2.Definition(), r6.Definition(), bia.Definition(), rod.Definition(), eib.Definition()}
 }
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "check the local bootstrap listener and exit")
 	flag.Parse()
 	if *healthcheck {
-		if err := bootstrap.Healthcheck(healthAddress(), 3*time.Second); err != nil {
+		if err := gsconnect.Healthcheck(healthAddress(), 3*time.Second); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
-	cfg, err := app.LoadConfig(os.LookupEnv, definitions())
-	if err == nil {
-		err = server.ValidateExtras(cfg)
-	}
+	titles, infos := server.Titles(definitions()...)
+	cfg, err := app.LoadConfig(os.LookupEnv, infos)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tubisoft: configuration:", err)
 		os.Exit(2)
@@ -78,7 +76,7 @@ func main() {
 		log.Error("router key is not a 512-bit RSA key", "err", err)
 		os.Exit(1)
 	}
-	err = server.Run(ctx, server.Options{Config: cfg, Store: store, Key: key, Log: log})
+	err = server.Run(ctx, server.Options{Config: cfg, Titles: titles, Store: store, Key: key, Log: log})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("exiting", "err", err)
 		os.Exit(1)

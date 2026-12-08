@@ -1,6 +1,6 @@
 # Shared raw-stat ladder and private result ingestion
 
-Accounts live in the service's PostgreSQL database. `internal/ladder` records
+Accounts live in the service's PostgreSQL database. `internal/service/ladder` records
 worker reports in two tables, `ladder_events` and `ladder_results`, created by
 migration `0002_ladder.sql` in `internal/storage/migrations`. Result rows
 reference `accounts(name_key)`; a null account is a guest. Existing scrypt
@@ -40,7 +40,7 @@ credit. Guest play is unaffected and no tester allowlist is introduced.
 
 ## Optional ingestion service
 
-`internal/results` serves the endpoint. It is disabled by default and starts
+`internal/service/results` serves the endpoint. It is disabled by default and starts
 only when both variables are set:
 
 ```sh
@@ -119,6 +119,6 @@ Do not enable it in production merely because the ledger tests pass.
 
 The GR2 repository's `tools/gr2_results_lab.py` exercises the real loopback ingest,
 duplicate/guest behavior, mode isolation and native codec roundtrip with
-synthetic accounts. Go tests in `internal/ladder`, `internal/results` and
+synthetic accounts. Go tests in `internal/service/ladder`, `internal/service/results` and
 `internal/storage` cover concurrent retries, atomic rollback, guest rounds,
 boards and the PostgreSQL tables (`scripts/test-postgres -race ./...`). No original game assets are needed.

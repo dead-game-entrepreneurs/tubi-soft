@@ -2,7 +2,8 @@ package rod_test
 
 // Ports tests/test_rod_rooms.py RodNatTests and tests/test_rod_relay.py
 // RodRelaySocketTests: the real NAT discovery service and relay over loopback
-// UDP, with the router in process.
+// UDP, with the assembled title in process. The relay is wired exactly as
+// internal/server does when TUBISOFT_ROD_RELAY_MODE=relay (newRelayHarness).
 
 import (
 	"context"
@@ -19,11 +20,12 @@ import (
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/nat"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/srp"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/srp"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/nat"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
 )
 
 const relayAddress = "203.0.113.9"
@@ -47,11 +49,12 @@ func loopbackUDP(t *testing.T) *net.UDPConn {
 
 func port(conn *net.UDPConn) int { return conn.LocalAddr().(*net.UDPAddr).Port }
 
-// serveNAT runs a discovery service on a loopback socket.
-func serveNAT(t *testing.T, mapper nat.Mapper) netip.AddrPort {
+// serveNAT runs the title's NAT discovery service on a loopback socket.
+func serveNAT(t *testing.T, h *titletest.Harness, mapper nat.Mapper) netip.AddrPort {
 	t.Helper()
 	conn := loopbackUDP(t)
-	d := nat.New([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, rod.Info.NATAddressBigEndian, mapper, quietLog())
+	d := nat.New(nat.Options{Allowed: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		BigEndian: h.Title.Services.NATBigEndian, Mapper: mapper}, quietLog())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -140,7 +143,7 @@ func natLookup(t *testing.T, server netip.AddrPort, control, gameSocket *net.UDP
 	packet, _ := mustRecvUDP(t, control)
 	reply := natFields(t, packet)
 	if !reply[0].Is("2") || !reply[1].Items[0].Is("7") || !reply[1].Items[2].Is(strconv.Itoa(int(server.Port()))) {
-		t.Fatalf("token reply %s", lobbytest.Show(reply))
+		t.Fatalf("token reply %s", servicetest.Show(reply))
 	}
 	// 0x0043dc30 applies htonl to this number and sends those four bytes.
 	word, err := strconv.ParseUint(reply[1].Items[1].Text, 10, 32)
@@ -156,18 +159,18 @@ func natLookup(t *testing.T, server netip.AddrPort, control, gameSocket *net.UDP
 	packet, _ = mustRecvUDP(t, control)
 	reply = natFields(t, packet)
 	if !reply[0].Is("3") || !reply[1].Items[0].Is("7") {
-		t.Fatalf("address reply %s", lobbytest.Show(reply))
+		t.Fatalf("address reply %s", servicetest.Show(reply))
 	}
 	address, err1 := strconv.ParseUint(reply[1].Items[1].Text, 10, 32)
 	mapped, err2 := strconv.Atoi(reply[1].Items[2].Text)
 	if err1 != nil || err2 != nil {
-		t.Fatalf("address reply %s", lobbytest.Show(reply))
+		t.Fatalf("address reply %s", servicetest.Show(reply))
 	}
 	return uint32(address), mapped
 }
 
 func TestNativeNATRequestTokenAndHostOrderAddress(t *testing.T) {
-	server := serveNAT(t, nil)
+	server := serveNAT(t, newRod(t), nil)
 	control, gameSocket := loopbackUDP(t), loopbackUDP(t)
 	address, mapped := natLookup(t, server, control, gameSocket, "Fixture")
 	if want := binary.BigEndian.Uint32([]byte{127, 0, 0, 1}); address != want || mapped != port(gameSocket) {
@@ -211,12 +214,16 @@ type relayPlayer struct {
 
 type relayHarness struct {
 	t     *testing.T
-	h     *lobbytest.Harness
+	h     *titletest.Harness
 	nat   netip.AddrPort
 	ports [2]int
-	relay *rod.Relay
+	relay *relay.Relay
 }
 
+// newRelayHarness enables 187's forced relay the way internal/server does:
+// load <Prefix>_* through relay.LoadConfig, create the relay on the title's
+// runtime and lobby with the title's codec, attach it to the lobby, start
+// its sockets, and serve NAT discovery with the relay as its Mapper.
 func newRelayHarness(t *testing.T) *relayHarness {
 	first := relayPorts(t)
 	values := map[string]string{
@@ -224,21 +231,36 @@ func newRelayHarness(t *testing.T) *relayHarness {
 		"TUBISOFT_ROD_RELAY_ADVERTISE_IP": relayAddress,
 		"TUBISOFT_ROD_RELAY_FIRST_PORT":   strconv.Itoa(first), "TUBISOFT_ROD_RELAY_LAST_PORT": strconv.Itoa(first + 1),
 	}
-	cfg, err := rod.LoadRelayConfig(lookup(values), "127.0.0.1", true, nil)
-	if err != nil {
+	h := newRod(t, titletest.WithEnv(values))
+	spec := h.Title.Services.Relay
+	if spec == nil {
+		t.Fatal("187 has no relay")
+	}
+	cfg, err := relay.LoadConfig(lookup(values), spec.Prefix, "127.0.0.1", true, nil)
+	if err != nil || cfg == nil {
+		t.Fatalf("relay config %+v %v", cfg, err)
+	}
+	r := &relayHarness{t: t, h: h, ports: [2]int{first, first + 1}}
+	r.relay = relay.New(h.RT, cfg, h.Title.Lobby, spec.Codec)
+	h.Locked(func() { h.Title.Lobby.AttachRelay(r.relay) })
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r.relay.Start(ctx); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	r := &relayHarness{t: t, ports: [2]int{first, first + 1}}
-	r.h = newRod(t, nil, func(c *lobby.Config) {
-		r.relay = rod.NewRelay(cfg, c.State, quietLog())
-		c.Relay = r.relay
+	t.Cleanup(func() {
+		cancel()
+		r.relay.Close()
 	})
-	if err := r.relay.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(r.relay.Close)
-	r.nat = serveNAT(t, r.relay.Observe)
+	r.nat = serveNAT(t, h, r.relay.Observe)
 	return r
+}
+
+func lookup(env map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		v, ok := env[name]
+		return v, ok
+	}
 }
 
 func (r *relayHarness) player(name string) *relayPlayer {
@@ -277,7 +299,7 @@ func TestAuthenticatedNATProofsRoomAdvertisementAndTwoWayUDP(t *testing.T) {
 		e := event(t, p.Client)
 		room := e[1].Items[3].Items[0].Items
 		if !gs.EqualValues(room[18:20], game.Strs(relayAddress, relayAddress)) {
-			t.Fatalf("advertised %s", lobbytest.Show(room[18:20]))
+			t.Fatalf("advertised %s", servicetest.Show(room[18:20]))
 		}
 		if got := binary.LittleEndian.Uint16(room[10].Bytes[32:]); int(got) != host.relayPort {
 			t.Fatalf("session port %d", got)
@@ -288,7 +310,7 @@ func TestAuthenticatedNATProofsRoomAdvertisementAndTwoWayUDP(t *testing.T) {
 	event(t, host.Client)
 	own := event(t, host.Client)
 	if !own[0].Is("50") || string(own[1].Items[5].Bytes) != string(playerInfo(clientIP, host.relayPort, true)) {
-		t.Fatalf("host self view %s", lobbytest.Show(own))
+		t.Fatalf("host self view %s", servicetest.Show(own))
 	}
 	event(t, host.Client)
 	// Knowing a protected room's advertisement grants no relay access.
@@ -300,12 +322,12 @@ func TestAuthenticatedNATProofsRoomAdvertisementAndTwoWayUDP(t *testing.T) {
 	event(t, guest.Client)
 	own = event(t, guest.Client)
 	if !own[0].Is("50") || string(own[1].Items[5].Bytes) != string(playerInfo(clientIP, guest.relayPort, true)) {
-		t.Fatalf("guest self view %s", lobbytest.Show(own))
+		t.Fatalf("guest self view %s", servicetest.Show(own))
 	}
 	event(t, guest.Client)
 	joined := event(t, host.Client)
 	if string(joined[1].Items[5].Bytes) != string(playerInfo(relayAddress, guest.relayPort, true)) {
-		t.Fatalf("guest seen by host %s", lobbytest.Show(joined))
+		t.Fatalf("guest seen by host %s", servicetest.Show(joined))
 	}
 	changed := append([]byte(nil), own[1].Items[5].Bytes...)
 	changed[0] = 2

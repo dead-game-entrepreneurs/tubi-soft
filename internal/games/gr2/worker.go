@@ -2,12 +2,12 @@ package gr2
 
 // Trusted GR2 worker advertisements, driven by fresh native-runtime health
 // (the Python service's gr2_worker.py). A local gameplay worker rewrites a
-// small JSON state file at least every MaxWorkerAge; the registry polls it
-// through rooms.Registry.WorkerProvider.
+// small JSON state file at least every MaxWorkerAge; the lobby reads it
+// through lobby.Options.Dedicated whenever it looks up rooms, and the server
+// polls it every second (lobby.Service.PollDedicated).
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -23,7 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/rooms"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
 )
 
 // WorkerSchema is the only accepted worker state schema.
@@ -112,15 +112,11 @@ func gameDescription(ip netip.Addr, port int, template []byte, mapID, mode strin
 
 var runIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
-// ReadWorker returns the worker advertised in the state file at path, or nil
-// when the file is missing, a symbolic link, oversized, malformed, stopped,
-// expired (updated more than MaxWorkerAge before now, or after now) or the
-// profile is not GR2 with rooms enabled.
-func ReadWorker(path string, profile game.Profile, now time.Time) *rooms.Worker {
-	info := profile.Info()
-	if info.Slug != "gr2" || !info.SupportsRooms {
-		return nil
-	}
+// ReadWorker returns the worker advertised in the state file at path as a
+// dedicated room of info's product, or nil when the file is missing, a
+// symbolic link, oversized, malformed, stopped or expired (updated more than
+// MaxWorkerAge before now, or after now).
+func ReadWorker(path string, info game.Info, now time.Time) *lobby.Dedicated {
 	raw, ok := readWorkerFile(path)
 	if !ok || !utf8.Valid(raw) {
 		return nil
@@ -180,13 +176,13 @@ func ReadWorker(path string, profile game.Profile, now time.Time) *rooms.Worker 
 		return nil
 	}
 	address := ip.String()
-	spec := game.RoomSpec{
+	spec := lobby.RoomSpec{
 		Name: "Tubisoft GR2 " + workerModes[mode].name, Product: info.Product, GroupType: "6", ParentID: "1",
 		Flags: "8", MaxPlayers: strconv.FormatInt(capacity, 10), MaxSpectators: "0",
 		Info: payload, AdditionalInfo: payload, GamePort: strconv.FormatInt(port, 10),
 		GameVersion: info.GameVersion, SDKVersion: info.SDKVersion, LocalIP: address,
 	}
-	return &rooms.Worker{Spec: spec, Address: address, RunID: runID, Profile: profile, Players: int(players)}
+	return &lobby.Dedicated{Spec: spec, Address: address, RunID: runID, Players: int(players)}
 }
 
 // readWorkerFile reads a regular, non-symlink file of at most maxWorkerFile
@@ -274,26 +270,8 @@ func hexDigit(c byte) (byte, bool) {
 	return 0, false
 }
 
-// WorkerProvider returns a rooms.Registry.WorkerProvider that reads the state
-// file at path against the wall clock.
-func WorkerProvider(path string, profile game.Profile) func() *rooms.Worker {
-	return func() *rooms.Worker { return ReadWorker(path, profile, time.Now()) }
-}
-
-// PollWorker re-reads the worker every interval (the Python service polled
-// every second) until ctx ends, so an expired or restarted worker's room is
-// removed and its members told even when no client asks.
-func PollWorker(ctx context.Context, state *rooms.State, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		state.Mu.Lock()
-		state.Registry.SyncWorker()
-		state.Mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+// WorkerProvider returns a lobby.Options.Dedicated provider that reads the
+// state file at path against the wall clock.
+func WorkerProvider(path string, info game.Info) func() *lobby.Dedicated {
+	return func() *lobby.Dedicated { return ReadWorker(path, info, time.Now()) }
 }

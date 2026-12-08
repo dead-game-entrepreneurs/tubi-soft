@@ -11,14 +11,14 @@ import (
 )
 
 // definitions mirrors the titles' default ports and registration order.
-func definitions() []game.Definition {
-	def := func(slug, product string, first int, news [2]string) game.Definition {
-		return game.Definition{Info: game.Info{Slug: slug, Product: product,
-			DefaultPorts: [3]int{first, first + 1, first + 2}, News: news}}
+func definitions() []game.Info {
+	def := func(slug, product string, first int, news [2]string) game.Info {
+		return game.Info{Slug: slug, Product: product,
+			DefaultPorts: [3]int{first, first + 1, first + 2}, News: news}
 	}
 	eib := def("eib", "BIAEIBPS2US", 30050, [2]string{"EiB news 1", "EiB news 2"})
-	eib.Info.ChatPort = 30053
-	return []game.Definition{
+	eib.ChatPort = 30053
+	return []game.Info{
 		def("xiii", "XIIIPS2US", 30000, [2]string{}),
 		def("gr2", "GHOSTRECON2PS2", 30010, [2]string{}),
 		def("r6", "RAINBOWSIX3PS2US", 30020, [2]string{"R6 news 1", "R6 news 2"}),
@@ -67,7 +67,7 @@ func mustLoad(t *testing.T, env map[string]string) Config {
 func slugs(c Config) []string {
 	var s []string
 	for _, b := range c.Games {
-		s = append(s, b.Definition.Info.Slug)
+		s = append(s, b.Info.Slug)
 	}
 	return s
 }
@@ -84,7 +84,7 @@ func TestPublicBetaDefaults(t *testing.T) {
 		AdvertiseIP:  netip.MustParseAddr("192.0.2.10"),
 		BindIP:       netip.MustParseAddr("0.0.0.0"),
 		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
-		Games:        []Binding{{Definition: definitions()[0], RouterPort: 30000, LauncherPort: 30001, NATPort: 30002}},
+		Games:        []Binding{{Info: definitions()[0], RouterPort: 30000, LauncherPort: 30001, NATPort: 30002}},
 		HTTPBind:     netip.MustParseAddr("127.0.0.1"),
 		HTTPPort:     8080,
 		ResultsPort:  8081,
@@ -93,7 +93,6 @@ func TestPublicBetaDefaults(t *testing.T) {
 	if c.Getenv == nil {
 		t.Fatal("Getenv is not exposed")
 	}
-	c.Games[0].Definition.New = nil
 	c.Getenv = nil
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("got %+v\nwant %+v", c, want)
@@ -213,14 +212,14 @@ func TestOptInPortsKeepDefaultsAndUseTheNextBlocks(t *testing.T) {
 	for i, b := range c.Games {
 		first := 30000 + 10*i
 		chat := 0
-		if b.Definition.Info.Slug == "eib" {
+		if b.Info.Slug == "eib" {
 			chat = 30053
 		}
 		if got := [4]int{b.RouterPort, b.LauncherPort, b.NATPort, b.ChatPort}; got != [4]int{first, first + 1, first + 2, chat} {
-			t.Errorf("%s ports %v", b.Definition.Info.Slug, got)
+			t.Errorf("%s ports %v", b.Info.Slug, got)
 		}
-		if !reflect.DeepEqual(b.Definition.Info, definitions()[i].Info) {
-			t.Errorf("%s info changed without overrides", b.Definition.Info.Slug)
+		if !reflect.DeepEqual(b.Info, definitions()[i]) {
+			t.Errorf("%s info changed without overrides", b.Info.Slug)
 		}
 	}
 	c = mustLoad(t, with(base(), "TUBISOFT_GAMES", "eib", "TUBISOFT_EIB_ROUTER_PORT", "31000",
@@ -238,7 +237,7 @@ func TestOptInPortsKeepDefaultsAndUseTheNextBlocks(t *testing.T) {
 func TestNewsOverrides(t *testing.T) {
 	news := func(env map[string]string) [2]string {
 		t.Helper()
-		return mustLoad(t, env).Games[0].Definition.Info.News
+		return mustLoad(t, env).Games[0].Info.News
 	}
 	r6 := with(base(), "TUBISOFT_GAMES", "r6")
 	for _, tc := range []struct {
@@ -270,7 +269,7 @@ func TestNewsOverrides(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 	// Overrides never reach the registered definitions.
-	if definitions()[2].Info.News[0] != "R6 news 1" {
+	if definitions()[2].News[0] != "R6 news 1" {
 		t.Fatal("definition mutated")
 	}
 }
@@ -304,24 +303,15 @@ func TestResultsAndRankings(t *testing.T) {
 	}
 }
 
-func TestGR2WorkerStateEnablesGR2Rooms(t *testing.T) {
+// The GR2 title enables dedicated rooms itself when this is set.
+func TestGR2WorkerState(t *testing.T) {
 	gr2 := with(base(), "TUBISOFT_GAMES", "xiii,gr2")
-	rooms := func(env map[string]string) []bool {
-		var r []bool
-		for _, b := range mustLoad(t, env).Games {
-			r = append(r, b.Definition.Info.SupportsRooms)
-		}
-		return r
-	}
-	if got := rooms(gr2); !slices.Equal(got, []bool{false, false}) {
-		t.Fatalf("got %v", got)
-	}
-	if got := rooms(with(gr2, "TUBISOFT_GR2_WORKER_STATE", "")); !slices.Equal(got, []bool{false, false}) {
-		t.Fatalf("empty path: got %v", got)
+	if c := mustLoad(t, with(gr2, "TUBISOFT_GR2_WORKER_STATE", "")); c.GR2WorkerState != "" {
+		t.Fatalf("empty path: got %q", c.GR2WorkerState)
 	}
 	c := mustLoad(t, with(gr2, "TUBISOFT_GR2_WORKER_STATE", "/run/gr2-worker/current.json"))
-	if c.GR2WorkerState != "/run/gr2-worker/current.json" || !c.Games[1].Definition.Info.SupportsRooms || c.Games[0].Definition.Info.SupportsRooms {
-		t.Fatalf("got %+v", c.Games)
+	if c.GR2WorkerState != "/run/gr2-worker/current.json" {
+		t.Fatalf("got %q", c.GR2WorkerState)
 	}
 	mustLoad(t, with(base(), "TUBISOFT_GR2_WORKER_STATE", "/run/gr2-worker/current.json"))
 }

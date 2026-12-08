@@ -278,7 +278,7 @@ them. Tubisoft's own rules, chosen by the project owner after retail runs
 ## IRC chat
 
 The chat client (`0x005dd000`-`0x005e1000`) speaks RFC 1459 lines inside
-GS packets. Tubisoft's service is `internal/irc`, on its own TCP port.
+GS packets. Tubisoft's service is `internal/service/chat`, on its own TCP port.
 
 - **Framing.** Each packet holds one line: a 2-byte big-endian length
   (`0x0043aaf0`), then a GS Blowfish payload (zero-padded to eight bytes,

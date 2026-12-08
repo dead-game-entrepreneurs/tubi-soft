@@ -1,8 +1,8 @@
 package r6_test
 
 // Ports R6SignInTests and R6ParentMemberTests of tests/test_r6_profile.py,
-// which drive the Python router over real sockets, onto the in-process
-// router harness with a memory store.
+// which drive the Python router over real sockets, onto the assembled title
+// (titletest) with a memory store.
 
 import (
 	"context"
@@ -15,11 +15,9 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/r6"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/proxy"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
 )
 
 // clientIP is every test client's address, as 127.0.0.1 was in Python.
@@ -27,24 +25,14 @@ const clientIP = "198.51.100.10"
 
 const password = "fixture-only"
 
-func harness(t *testing.T) (*lobbytest.Harness, *r6.Profile) {
+// harness assembles R6 exactly as the server does.
+func harness(t *testing.T) *titletest.Harness {
 	t.Helper()
-	store := storage.NewMemory()
-	p, err := r6.New(game.Options{Info: r6.Info, Store: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := lobbytest.New(t, p, store, func(cfg *lobby.Config) {
-		cfg.Handoffs = proxy.NewHandoffs()
-		cfg.NewDirectory = func() lobby.ProxyDirectory {
-			return proxy.NewDirectory(p, lobbytest.WaitHost, lobbytest.WaitPort)
-		}
-		cfg.QueryReply = func(ctx context.Context, fields []gs.Value, username string) ([]gs.Value, error) {
-			return proxy.QueryReply(ctx, p, fields, username, nil)
-		}
-	})
-	return h, p
+	return titletest.New(t, r6.Definition(), nil)
 }
+
+// ladder is the title's stored ladder (the match service's).
+func storedLadder(h *titletest.Harness) *r6.Ladder { return h.Title.Services.Match.Ladder.(*r6.Ladder) }
 
 func b(data ...byte) gs.Value { return gs.B(data) }
 
@@ -59,33 +47,33 @@ func le32(n int) gs.Value {
 func strs(texts ...string) gs.Value { return gs.L(game.Strs(texts...)...) }
 
 // recv returns the next frame's fields.
-func recv(c *lobbytest.Client) []gs.Value {
+func recv(c *servicetest.Client) []gs.Value {
 	c.T.Helper()
 	_, fields := c.Receive()
 	return fields
 }
 
 // expect checks the next frame's fields, whatever its type.
-func expect(c *lobbytest.Client, want ...gs.Value) {
+func expect(c *servicetest.Client, want ...gs.Value) {
 	c.T.Helper()
 	if got := recv(c); !gs.EqualValues(got, want) {
-		c.T.Fatalf("got %s, want %s", lobbytest.Show(got), lobbytest.Show(want))
+		c.T.Fatalf("got %s, want %s", servicetest.Show(got), servicetest.Show(want))
 	}
 }
 
 // expectPrefix checks fields[0] and the first n items of fields[1].
-func expectPrefix(c *lobbytest.Client, want ...string) []gs.Value {
+func expectPrefix(c *servicetest.Client, want ...string) []gs.Value {
 	c.T.Helper()
 	got := recv(c)
 	ok := len(got) == 2 && got[0].Is(want[0]) && got[1].IsList() && len(got[1].Items) >= len(want)-1 &&
 		gs.EqualValues(got[1].Items[:len(want)-1], game.Strs(want[1:]...))
 	if !ok {
-		c.T.Fatalf("got %s, want prefix %q", lobbytest.Show(got), want)
+		c.T.Fatalf("got %s, want prefix %q", servicetest.Show(got), want)
 	}
 	return got
 }
 
-func send(c *lobbytest.Client, subtype string, values ...gs.Value) {
+func send(c *servicetest.Client, subtype string, values ...gs.Value) {
 	c.Send(0xd1, gs.S(subtype), gs.L(values...))
 }
 
@@ -101,33 +89,33 @@ func r6Query(appID int) gs.Value {
 		gs.L(gs.S("2"), strs("SharedFixture")), gs.L(strs("ALIAS", "LEVEL"), gs.L(), gs.L())))
 }
 
-func parent(t *testing.T, p *r6.Profile, players int) gs.Value {
+func parent(t *testing.T, h *titletest.Harness, players int) gs.Value {
 	t.Helper()
-	record, err := p.ParentLobby(players)
+	record, err := h.Title.Lobby.Codec().ParentLobby(players)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return gs.L(record...)
 }
 
-func waitPort() gs.Value { return le32(lobbytest.WaitPort) }
+func waitPort() gs.Value { return le32(servicetest.WaitPort) }
 
 // routerLogin signs in on the router (0x66 with 0x00410220's three strings
 // plus a one-byte binary) and asks for the wait module.
-func routerLogin(h *lobbytest.Harness, user string) *lobbytest.Client {
+func routerLogin(h *titletest.Harness, user string) *servicetest.Client {
 	h.T.Helper()
-	c := h.Connect(clientIP, lobbytest.WaitPort)
+	c := h.Connect(clientIP, servicetest.WaitPort)
 	c.Handshake()
 	c.SendEncrypted(0x66, gs.S(user), gs.S(password), gs.S(r6.Info.SDKVersion), b(1))
 	c.Expect(0x26, b(0x66))
 	c.SendEmpty(0x5d)
-	c.Expect(0x26, b(0x5d), gs.L(gs.S(lobbytest.WaitHost), waitPort()))
+	c.Expect(0x26, b(0x5d), gs.L(gs.S(servicetest.WaitHost), waitPort()))
 	return c
 }
 
-func waitLogin(h *lobbytest.Harness, user string) *lobbytest.Client {
+func waitLogin(h *titletest.Harness, user string) *servicetest.Client {
 	h.T.Helper()
-	c := h.Connect(clientIP, lobbytest.WaitPort)
+	c := h.Connect(clientIP, servicetest.WaitPort)
 	c.Handshake()
 	c.Send(0x4d, gs.S(user))
 	c.Expect(0x26, b(0x4d))
@@ -135,13 +123,13 @@ func waitLogin(h *lobbytest.Harness, user string) *lobbytest.Client {
 }
 
 func lobbyAddress() gs.Value {
-	return gs.L(gs.S("38"), gs.L(gs.S("3"), strs("1", lobbytest.WaitHost, strconv.Itoa(lobbytest.WaitPort))))
+	return gs.L(gs.S("38"), gs.L(gs.S("3"), strs("1", servicetest.WaitHost, strconv.Itoa(servicetest.WaitPort))))
 }
 
 // lobbyLogin is 0x00428f30's five lobby-login fields (str, num, str, str, num).
-func lobbyLogin(h *lobbytest.Harness, user string) *lobbytest.Client {
+func lobbyLogin(h *titletest.Harness, user string) *servicetest.Client {
 	h.T.Helper()
-	c := h.Connect(clientIP, lobbytest.WaitPort)
+	c := h.Connect(clientIP, servicetest.WaitPort)
 	c.Handshake()
 	c.Send(0xd2, game.Strs(user, "1", "192.0.2.5", "0.0.0.0", "0")...)
 	expect(c, gs.S("210"), strs("1"))
@@ -149,7 +137,7 @@ func lobbyLogin(h *lobbytest.Harness, user string) *lobbytest.Client {
 }
 
 func TestStaticSignInSequenceReachesTheLobbyServer(t *testing.T) {
-	h, p := harness(t)
+	h := harness(t)
 	h.CreateAccount("SharedFixture", password)
 	routerLogin(h, "SharedFixture")
 	wait := waitLogin(h, "SharedFixture")
@@ -157,30 +145,30 @@ func TestStaticSignInSequenceReachesTheLobbyServer(t *testing.T) {
 	// language notices, ladder, then the lobby address.
 	send(wait, "21", gs.S(r6.Info.Product))
 	expect(wait, gs.S("38"), strs("21"))
-	expect(wait, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), strs("0"), gs.L(parent(t, p, 0))))
+	expect(wait, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), strs("0"), gs.L(parent(t, h, 0))))
 	wait.Send(0x4e, zero4(), zero4())
 	expect(wait, b(0x4e))
 	wait.SendEmpty(0x54)
 	expect(wait, b(0x54))
 	wait.Send(0x13, gs.S("SharedFixture"))
 	if got := recv(wait); len(got) == 0 || !got[0].Equal(b(0x13)) {
-		t.Fatalf("player info %s", lobbytest.Show(got))
+		t.Fatalf("player info %s", servicetest.Show(got))
 	}
 	wait.Send(0xde, gs.S("ge"))
 	wait.Expect(0x26, b(0xde), strs(r6.Info.News[0], r6.Info.News[1]))
 	wait.Send(0xcc, gs.S("1"), strs("ladderquery", "0", "0"))
 	expect(wait, gs.S("38"), gs.L(gs.S("1"), gs.L(gs.S("ladderquery"), gs.S("0"), gs.S("0"),
-		gs.L(strs("1", lobbytest.WaitHost, strconv.Itoa(lobbytest.WaitPort))))))
+		gs.L(strs("1", servicetest.WaitHost, strconv.Itoa(servicetest.WaitPort))))))
 	wait.Send(0xcc, gs.S("2"), strs("1"))
 	expect(wait, gs.S("38"), gs.L(gs.S("2"), strs("1")))
 
-	login := h.Connect(clientIP, lobbytest.WaitPort)
+	login := h.Connect(clientIP, servicetest.WaitPort)
 	login.Sender, login.Receiver = 8, 11
 	login.Send(0x66, gs.S("SharedFixture"), gs.S(r6.Info.SDKVersion))
 	login.Expect(0x26, b(0x66), gs.L())
 	login.SendEmpty(0x5d)
 	ticket := recv(login)[1].Items[0]
-	ranking := h.Connect(clientIP, lobbytest.WaitPort)
+	ranking := h.Connect(clientIP, servicetest.WaitPort)
 	ranking.Sender, ranking.Receiver = 8, 11
 	ranking.Send(0x4d, ticket)
 	expect(ranking, b(0x4d), gs.L())
@@ -190,22 +178,22 @@ func TestStaticSignInSequenceReachesTheLobbyServer(t *testing.T) {
 	// The stored ladder answers with every column, the requested ones first;
 	// an unplayed account has zeros.
 	if header.MessageType != 0xcc || !gs.EqualValues(fields[:2], game.Strs("1281", "7")) || !fields[2].Items[0].Is("38") {
-		t.Fatalf("ranking 0x%02x %s", header.MessageType, lobbytest.Show(fields))
+		t.Fatalf("ranking 0x%02x %s", header.MessageType, servicetest.Show(fields))
 	}
 	table := fields[2].Items[1].Items[1].Items
 	if !gs.EqualValues(table[:2], game.Strs("41", "1")) ||
 		!gs.EqualValues(table[2].Items[:2], []gs.Value{strs("ALIAS", "ALIAS"), strs("LEVEL", "LEVEL")}) ||
 		len(table[2].Items) != 15 {
-		t.Fatalf("table %s", lobbytest.Show(table))
+		t.Fatalf("table %s", servicetest.Show(table))
 	}
 	row := append(game.Strs("SharedFixture"), game.Strs(strings.Split(strings.Repeat("0", 14), "")...)...)
 	if !table[3].Equal(gs.L(gs.L(row...))) {
-		t.Fatalf("rows %s", lobbytest.Show(table[3].Items))
+		t.Fatalf("rows %s", servicetest.Show(table[3].Items))
 	}
 	// A ticket issued for R6 cannot be redeemed on XIII.
 	login.SendEmpty(0x5d)
-	other := lobbytest.New(t, xiii.New(xiii.Info), h.Store, func(cfg *lobby.Config) { cfg.Handoffs = proxy.NewHandoffs() })
-	wrong := other.Connect(clientIP, lobbytest.WaitPort)
+	other := titletest.New(t, xiii.Definition(), h.Store)
+	wrong := other.Connect(clientIP, servicetest.WaitPort)
 	wrong.Sender, wrong.Receiver = 8, 11
 	wrong.Send(0x4d, recv(login)[1].Items[0])
 	wrong.ExpectClosed()
@@ -221,7 +209,7 @@ func TestStaticSignInSequenceReachesTheLobbyServer(t *testing.T) {
 	lob.Expect(0xd1, gs.S("38"), gs.L(gs.S("23"), strs("1", "")))
 	// The parent record counts the players in the lobby (field 13), the
 	// joining player included.
-	expect(lob, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), parent(t, p, 1), gs.L()))
+	expect(lob, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), parent(t, h, 1), gs.L()))
 	record := make([]byte, 24)
 	for i := range record {
 		record[i] = byte(i)
@@ -229,19 +217,19 @@ func TestStaticSignInSequenceReachesTheLobbyServer(t *testing.T) {
 	send(lob, "42", gs.B(record))
 	lob.Expect(0xd1, gs.S("38"), strs("42"))
 	send(lob, "9", gs.S("1"))
-	expect(lob, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), parent(t, p, 1), gs.L()))
+	expect(lob, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), parent(t, h, 1), gs.L()))
 	// Create Game (0x00417dd0) through the lobby server.
 	send(lob, "12", create("8")...)
 	header, fields = lob.Receive()
 	if header.MessageType != 0xd1 || !fields[0].Is("38") || !fields[1].Items[0].Is("12") ||
 		len(fields[1].Items[1].Items) != 3 || !fields[1].Items[1].Items[2].Is("1") {
-		t.Fatalf("create 0x%02x %s", header.MessageType, lobbytest.Show(fields))
+		t.Fatalf("create 0x%02x %s", header.MessageType, servicetest.Show(fields))
 	}
 	roomID := fields[1].Items[1].Items[0].Text
 	send(lob, "9", game.Strs("1", "256")...)
 	children := recv(lob)[1].Items[3].Items
 	if len(children) != 1 || !children[0].Items[2].Is(roomID) || !children[0].Items[1].Is("Fixture room") {
-		t.Fatalf("children %s", lobbytest.Show(children))
+		t.Fatalf("children %s", servicetest.Show(children))
 	}
 	// The owner joins its room, publishes player data (no GAME_STARTED for the
 	// owner) and updates its address.
@@ -264,26 +252,26 @@ func TestStaticSignInSequenceReachesTheLobbyServer(t *testing.T) {
 	lob.Expect(0x3a)
 	send(lob, "9", game.Strs("1", "256")...)
 	if children := recv(lob)[1].Items[3].Items; len(children) != 1 || !children[0].Items[2].Is(roomID) {
-		t.Fatalf("children %s", lobbytest.Show(children))
+		t.Fatalf("children %s", servicetest.Show(children))
 	}
 	// Leaving removes the owner's room.
 	send(lob, "8", gs.S(roomID))
 	expect(lob, gs.S("38"), gs.L(gs.S("8"), strs(roomID)))
 	send(lob, "9", game.Strs("1", "256")...)
 	if children := recv(lob)[1].Items[3].Items; len(children) != 0 {
-		t.Fatalf("children %s", lobbytest.Show(children))
+		t.Fatalf("children %s", servicetest.Show(children))
 	}
 	send(lob, "24", joinRoom(roomID)...)
 	lob.ExpectClosed()
 }
 
 type member struct {
-	lobby, wait *lobbytest.Client
+	lobby, wait *servicetest.Client
 	players     int
 	children    []gs.Value
 }
 
-func lobbyMember(h *lobbytest.Harness, user string) member {
+func lobbyMember(h *titletest.Harness, user string) member {
 	h.T.Helper()
 	h.CreateAccount(user, password)
 	routerLogin(h, user)
@@ -295,7 +283,7 @@ func lobbyMember(h *lobbytest.Harness, user string) member {
 	expect(lob, gs.S("38"), gs.L(gs.S("23"), strs("1", "")))
 	fields := recv(lob)
 	if !fields[0].Is("53") {
-		h.T.Fatalf("parent %s", lobbytest.Show(fields))
+		h.T.Fatalf("parent %s", servicetest.Show(fields))
 	}
 	players, _ := strconv.Atoi(fields[1].Items[2].Items[13].Text)
 	return member{lob, wait, players, fields[1].Items[3].Items}
@@ -306,14 +294,14 @@ func memberEvent(name, group string, info []byte) []gs.Value {
 }
 
 func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
-	h, _ := harness(t)
+	h := harness(t)
 	hostInfo, guestInfo := make([]byte, 24), make([]byte, 24)
 	for i := range hostInfo {
 		hostInfo[i], guestInfo[i] = byte(i), byte(24+i)
 	}
 	host := lobbyMember(h, "HostFixture")
 	if len(host.children) != 0 {
-		t.Fatalf("children %s", lobbytest.Show(host.children))
+		t.Fatalf("children %s", servicetest.Show(host.children))
 	}
 	send(host.lobby, "42", gs.B(hostInfo))
 	expect(host.lobby, gs.S("38"), strs("42"))
@@ -325,7 +313,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	send(host.lobby, "24", joinRoom(roomID)...)
 	expect(host.lobby, gs.S("38"), gs.L(gs.S("24"), strs(roomID, "")))
 	if got := recv(host.lobby); !got[1].Items[2].Items[7].Is("HostFixture") {
-		t.Fatalf("room record %s", lobbytest.Show(got))
+		t.Fatalf("room record %s", servicetest.Show(got))
 	}
 
 	// The child record carries the owner's exact sign-in name, and the
@@ -336,7 +324,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	guest := lobbyMember(h, "GuestFixture")
 	if guest.players != 2 || len(guest.children) != 1 || !guest.children[0].Items[2].Is(roomID) ||
 		!guest.children[0].Items[7].Is("HostFixture") {
-		t.Fatalf("guest saw %d players, children %s", guest.players, lobbytest.Show(guest.children))
+		t.Fatalf("guest saw %d players, children %s", guest.players, servicetest.Show(guest.children))
 	}
 	expect(guest.lobby, memberEvent("HostFixture", roomID, hostInfo)...)
 	// The guest's player data reaches the owner (PERMIT PING).
@@ -373,20 +361,20 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	host.wait.Send(0x4e, zero4(), zero4())
 	host.wait.Expect(0x26, b(0x4e))
 	if header, fields := host.wait.Receive(); header.MessageType != 0x4a || !fields[0].Is("GuestFixture") || !fields[2].Is("group") {
-		t.Fatalf("friend 0x%02x %s", header.MessageType, lobbytest.Show(fields))
+		t.Fatalf("friend 0x%02x %s", header.MessageType, servicetest.Show(fields))
 	}
 	// Messages reach a recipient with a friends channel as 0x65.
 	guest.wait.Send(0x4e, zero4(), zero4())
 	guest.wait.Expect(0x26, b(0x4e))
 	// Watchers get a fresh 0x4a when a friend's presence changes.
 	if header, fields := host.wait.Receive(); header.MessageType != 0x4a || !gs.EqualValues(fields[:2], []gs.Value{gs.S("GuestFixture"), zero4()}) {
-		t.Fatalf("presence 0x%02x %s", header.MessageType, lobbytest.Show(fields))
+		t.Fatalf("presence 0x%02x %s", header.MessageType, servicetest.Show(fields))
 	}
 	host.wait.Send(0x58, strs("guestfixture"), gs.S("fixture text"))
 	host.wait.Expect(0x26, b(0x58), gs.S("guestfixture"))
 	header, fields := guest.wait.Receive()
 	if header.MessageType != 0x65 || !gs.EqualValues(fields[:2], game.Strs("HostFixture", "fixture text")) {
-		t.Fatalf("message 0x%02x %s", header.MessageType, lobbytest.Show(fields))
+		t.Fatalf("message 0x%02x %s", header.MessageType, servicetest.Show(fields))
 	}
 	// Time as parsed by 0x003fef10: YYY (year-1900) MM (month-1) DD hh mm ss.
 	if !regexp.MustCompile(`^1[0-9]{2}(0[0-9]|1[01])[0-3][0-9][0-2][0-9][0-5][0-9][0-5][0-9]$`).MatchString(fields[2].Text) {
@@ -418,14 +406,14 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 		t.Fatalf("message reply 0x%02x", header.MessageType)
 	}
 	if header, fields := host.wait.Receive(); header.MessageType != 0x65 || !gs.EqualValues(fields[:2], game.Strs("GuestFixture", "after unignore")) {
-		t.Fatalf("message 0x%02x %s", header.MessageType, lobbytest.Show(fields))
+		t.Fatalf("message 0x%02x %s", header.MessageType, servicetest.Show(fields))
 	}
 	// Personal-info updates store only the country (field 5); it comes back as
 	// field 4 of player info (0x13), own or other.
 	host.wait.SendEncrypted(0x62, game.Strs("", "a", "b", "c", "d", "CA")...)
 	host.wait.Expect(0x26, b(0x62))
 	for _, c := range []struct {
-		client *lobbytest.Client
+		client *servicetest.Client
 		name   string
 	}{{host.wait, "HostFixture"}, {guest.wait, "hostfixture"}} {
 		c.client.Send(0x13, gs.S(c.name))
@@ -436,7 +424,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	send(guest.lobby, "24", joinRoom(roomID)...)
 	expect(guest.lobby, gs.S("38"), gs.L(gs.S("24"), strs(roomID, "")))
 	if got := expectPrefix(guest.lobby, "53", roomID, "64"); !got[1].Items[2].Items[12].Is("8") {
-		t.Fatalf("room record %s", lobbytest.Show(got))
+		t.Fatalf("room record %s", servicetest.Show(got))
 	}
 	expect(guest.lobby, memberEvent("HostFixture", roomID, hostInfo)...)
 	expect(host.lobby, memberEvent("GuestFixture", roomID, guestInfo)...)
@@ -459,7 +447,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	for _, m := range []member{host, guest} {
 		got := recv(m.lobby)
 		if !got[0].Is("62") || !got[1].Items[0].Is(roomID) || !game.IsDecimal(got[1].Items[1].Text) {
-			t.Fatalf("match start %s", lobbytest.Show(got))
+			t.Fatalf("match start %s", servicetest.Show(got))
 		}
 		matchIDs[got[1].Items[1].Text] = true
 	}
@@ -520,7 +508,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	// room again with the listing.
 	send(guest.lobby, "9", game.Strs("1", "448")...)
 	if got := recv(guest.lobby); !got[0].Is("53") || len(got[1].Items[3].Items) != 1 || !got[1].Items[3].Items[0].Items[2].Is(roomID) {
-		t.Fatalf("refresh %s", lobbytest.Show(got))
+		t.Fatalf("refresh %s", servicetest.Show(got))
 	}
 	expect(guest.lobby, memberEvent("HostFixture", roomID, hostInfo)...)
 	// A guest disconnect is a departure from the parent.
@@ -536,7 +524,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	// is filed under it, and its removal.
 	watcher := lobbyMember(h, "WatcherFixture")
 	if len(watcher.children) != 0 {
-		t.Fatalf("children %s", lobbytest.Show(watcher.children))
+		t.Fatalf("children %s", servicetest.Show(watcher.children))
 	}
 	expectPrefix(watcher.lobby, "50", "HostFixture", "0", "1")
 	send(watcher.lobby, "42", gs.B(guestInfo))
@@ -549,7 +537,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	}
 	got := expectPrefix(watcher.lobby, "53", "1", "256")
 	if c := got[1].Items[3].Items; len(c) != 1 || !c[0].Items[0].Is("5") || !c[0].Items[2].Is(second) || !c[0].Items[12].Is("6") {
-		t.Fatalf("listing %s", lobbytest.Show(got))
+		t.Fatalf("listing %s", servicetest.Show(got))
 	}
 	expectPrefix(watcher.lobby, "50", "HostFixture", "0", second)
 	send(host.lobby, "24", joinRoom(second)...)
@@ -566,7 +554,7 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	send(host.lobby, "12", create("8")...)
 	third := recv(host.lobby)[1].Items[1].Items[0].Text
 	if c := recv(watcher.lobby)[1].Items[3].Items; len(c) != 1 || !c[0].Items[2].Is(third) {
-		t.Fatalf("listing %s", lobbytest.Show(c))
+		t.Fatalf("listing %s", servicetest.Show(c))
 	}
 	expectPrefix(watcher.lobby, "50", "HostFixture", "0", third)
 	send(host.lobby, "8", gs.S(third))
@@ -588,11 +576,11 @@ func TestGuestsLearnTheRoomOwnerAndTheOwnerLearnsGuests(t *testing.T) {
 	expect(watcher.lobby, gs.S("55"), strs(fourth))
 }
 
-// The ladder rates players through the router: two members finishing a
-// Sharpshooter round (mode 3) both get rating changes in operation 71 and
-// land on the stored ladder.
+// The ladder rates players through the lobby and match services: two
+// members finishing a Sharpshooter round (mode 3) both get rating changes in
+// operation 71 and land on the stored ladder.
 func TestFinishedRoundUpdatesTheStoredLadder(t *testing.T) {
-	h, p := harness(t)
+	h := harness(t)
 	host := lobbyMember(h, "HostFixture")
 	send(host.lobby, "42", gs.B(make([]byte, 24)))
 	expect(host.lobby, gs.S("38"), strs("42"))
@@ -631,7 +619,7 @@ func TestFinishedRoundUpdatesTheStoredLadder(t *testing.T) {
 		gs.L(gs.S("GuestFixture"), strs("0", "-16", "1", "1", "3", "0", "0", "1", "0", "0", "0", "60"))))}
 	expect(host.lobby, provisional...)
 	expect(guest.lobby, provisional...)
-	board, err := p.Ladder().Board(context.Background(), 3)
+	board, err := storedLadder(h).Board(context.Background(), 3)
 	if err != nil || len(board) != 0 {
 		t.Fatalf("provisional results stored: %v %v", board, err)
 	}
@@ -640,7 +628,7 @@ func TestFinishedRoundUpdatesTheStoredLadder(t *testing.T) {
 	expect(host.lobby, provisional...)
 	expect(guest.lobby, provisional...)
 	for _, ladder := range []int{3, 0} {
-		board, err := p.Ladder().Board(context.Background(), ladder)
+		board, err := storedLadder(h).Board(context.Background(), ladder)
 		if err != nil || len(board) != 2 || board[0].Name != "HostFixture" || board[0].Rating != 1016 ||
 			board[1].Name != "GuestFixture" || board[1].Rating != 984 {
 			t.Fatalf("ladder %d: %+v %v", ladder, board, err)

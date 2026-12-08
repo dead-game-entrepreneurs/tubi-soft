@@ -46,7 +46,7 @@ Private analysis inputs and results are under `work/gr2`; the recognized-instruc
 | Lobby | Five-field `0xd2` login and a 20-field group-record reader. | Shared GS schema is promising. GR2's create/register request, discovery filters, player data, and callbacks still need mapping. |
 | TCP liveness | Empty `0x3a` heartbeats and the same independent receive clock; constructors use 180 seconds. | Retain the return heartbeat fix on each authenticated connection. |
 | Reliable UDP | Twelve-byte framing, `0x3040` family, doubled receive-ring size, byte-identical checksum. | Reuse the transport principles, even-length finalization, and modulo-20 sequencing when advertising a ten-packet window. |
-| NAT service | `0xdd`, request subtype 1, port-ID/address parsers with u8/u32/u16 fields. | Strong reuse candidate for `internal/nat`; verify callback address conversion and real socket ports. |
+| NAT service | `0xdd`, request subtype 1, port-ID/address parsers with u8/u32/u16 fields. | Strong reuse candidate for `internal/service/nat`; verify callback address conversion and real socket ports. |
 | Gameplay | PS2-specific Unreal driver, configurable server/client ports, `SERVERPING` control-message handling; original PS2 multiplayer description specifies dedicated servers. | GS authentication/directory support does not implement the dedicated gameplay server. GR2 needs its own endpoint, room metadata and gameplay protocol. |
 | Extra services | Real chat-login code and ranking-result callbacks, plus friends/ignore/message UI hooks. | Additional feature work beyond XIII's tested path. Their presence does not prove each is required for basic hosting. |
 
@@ -169,7 +169,7 @@ two-text reply, completed NAT discovery, and requested `ladderquery` using
 ### Ranking proxy startup (`0xcc`)
 
 GR2 initializes ranking queries as part of sign-in. Shared proxy mechanics
-live in `internal/proxy`; GR2 selects its service name and empty table schema.
+live in `internal/service/proxy`; GR2 selects its service name and empty table schema.
 The existing per-title router port also accepts the proxy connections, keeping
 accounts shared and service state isolated between enabled games.
 

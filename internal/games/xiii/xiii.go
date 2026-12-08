@@ -11,23 +11,43 @@ import (
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/friends"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/hostchannel"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
 )
 
 var Info = game.Info{
 	Slug: "xiii", Product: "XIIIPS2US", DisplayName: "XIII", GameVersion: "1.0",
-	SDKVersion: "XIIIPS21.0", DefaultPorts: [3]int{30000, 30001, 30002}, SupportsRooms: true,
+	SDKVersion: "XIIIPS21.0", DefaultPorts: [3]int{30000, 30001, 30002},
 }
 
-func Definition() game.Definition {
-	return game.Definition{Info: Info, New: func(o game.Options) (game.Profile, error) { return New(o.Info), nil }}
+// Definition composes XIII: launcher-registered rooms on the lobby (no
+// lobby-created rooms or member announcements), the host's reliable UDP
+// channel and the default friends login.
+func Definition() title.Definition {
+	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
+		return title.Services{
+			// The shared router answered friends login and the empty ignore
+			// list for every title.
+			Friends:     &friends.Options{},
+			Lobby:       &lobby.Options{Codec: NewLobbyCodec(env.Info), Rooms: true},
+			HostChannel: HostCodec{},
+		}, nil
+	}}
 }
 
-type Profile struct{ game.Base }
+// LobbyCodec is XIII's lobby codec: the parent lobby, launcher groups and
+// registration, group flags and GAME_STARTED.
+type LobbyCodec struct {
+	lobby.Base
+	Info game.Info
+}
 
-func New(info game.Info) *Profile {
-	p := &Profile{Base: game.NewBase(info)}
-	p.Bind(p)
-	return p
+func NewLobbyCodec(info game.Info) *LobbyCodec {
+	c := &LobbyCodec{Base: lobby.Base{Slug: info.Slug}, Info: info}
+	c.Bind(c)
+	return c
 }
 
 // PlayerPort reads the native u32 port XIII sends as its player-info blob.
@@ -42,46 +62,46 @@ func PlayerPort(info []byte) (int, error) {
 	return int(port), nil
 }
 
-func (p *Profile) ParentLobby(int) ([]gs.Value, error) {
-	return []gs.Value{gs.S("0"), gs.S(p.Meta.DisplayName), gs.S("1"), gs.S("1"), gs.S("0"), gs.S("0"), gs.S("1"),
+func (c *LobbyCodec) ParentLobby(int) ([]gs.Value, error) {
+	return []gs.Value{gs.S("0"), gs.S(c.Info.DisplayName), gs.S("1"), gs.S("1"), gs.S("0"), gs.S("0"), gs.S("1"),
 		gs.S(""), gs.S(""), gs.S(""), gs.B(nil), gs.S("0"), gs.S("8"), gs.S("0")}, nil
 }
 
-func (p *Profile) LauncherGroups() ([]gs.Value, error) {
-	return []gs.Value{gs.L(game.Strs("1", "1", p.Meta.DisplayName, "0", "8")...)}, nil
+func (c *LobbyCodec) LauncherGroups() ([]gs.Value, error) {
+	return []gs.Value{gs.L(game.Strs("1", "1", c.Info.DisplayName, "0", "8")...)}, nil
 }
 
-func (p *Profile) Registration(fields []gs.Value, peerIP string) (game.RoomSpec, error) {
+func (c *LobbyCodec) Registration(fields []gs.Value, peerIP string) (lobby.RoomSpec, error) {
 	if len(fields) != 3 || !fields[0].Is("12") || !fields[1].Is("1") || !fields[2].IsList() || len(fields[2].Items) != 16 {
-		return game.RoomSpec{}, errors.New("unsupported registration structure")
+		return lobby.RoomSpec{}, errors.New("unsupported registration structure")
 	}
 	v := fields[2].Items
 	for i, value := range v {
 		binary := i == 7 || i == 8 || i == 15
 		if binary != value.IsBinary() || (!binary && !value.IsString()) {
-			return game.RoomSpec{}, errors.New("unsupported registration field types")
+			return lobby.RoomSpec{}, errors.New("unsupported registration field types")
 		}
 	}
-	if v[1].Text != "1" || v[3].Text != p.Meta.Product {
-		return game.RoomSpec{}, errors.New("unsupported registration parent or product")
+	if v[1].Text != "1" || v[3].Text != c.Info.Product {
+		return lobby.RoomSpec{}, errors.New("unsupported registration parent or product")
 	}
 	if v[9].Text != "" {
-		return game.RoomSpec{}, errors.New("password-protected room registration is not implemented")
+		return lobby.RoomSpec{}, errors.New("password-protected room registration is not implemented")
 	}
 	for _, i := range []int{4, 5, 6, 12, 14} {
 		if !game.IsDecimal(v[i].Text) {
-			return game.RoomSpec{}, errors.New("invalid registration numeric field")
+			return lobby.RoomSpec{}, errors.New("invalid registration numeric field")
 		}
 	}
 	if port, err := strconv.Atoi(v[14].Text); err != nil || port < 1 || port > 65535 {
-		return game.RoomSpec{}, errors.New("invalid registration game port")
+		return lobby.RoomSpec{}, errors.New("invalid registration game port")
 	}
 	for _, i := range []int{7, 8, 15} {
 		if len(v[i].Bytes) > 16384 {
-			return game.RoomSpec{}, errors.New("registration data exceeds local limit")
+			return lobby.RoomSpec{}, errors.New("registration data exceeds local limit")
 		}
 	}
-	return game.RoomSpec{
+	return lobby.RoomSpec{
 		Name: v[2].Text, Product: v[3].Text, GroupType: v[4].Text, ParentID: v[1].Text, Flags: v[12].Text,
 		MaxPlayers: v[5].Text, MaxSpectators: v[6].Text, Info: v[7].Bytes, AdditionalInfo: v[15].Bytes,
 		GamePort: v[14].Text, GameVersion: v[10].Text, SDKVersion: v[11].Text,
@@ -103,7 +123,7 @@ func UsableIPv4(text, fallback string) string {
 }
 
 // GroupFlags sets bit 0x08, which XIII's child-group callback requires.
-func (p *Profile) GroupFlags(flags string) (string, error) {
+func (c *LobbyCodec) GroupFlags(flags string) (string, error) {
 	n, err := strconv.Atoi(flags)
 	if err != nil {
 		return "", err
@@ -111,7 +131,7 @@ func (p *Profile) GroupFlags(flags string) (string, error) {
 	return strconv.Itoa(n | 0x08), nil
 }
 
-func (p *Profile) GameStartedFields(room *game.Room) ([]gs.Value, error) {
+func (c *LobbyCodec) GameStartedFields(room *lobby.Room) ([]gs.Value, error) {
 	// The callback ignores the binary field. Both addresses stay usable: it
 	// can choose the second when public addresses match.
 	local := room.LocalIP
@@ -121,9 +141,17 @@ func (p *Profile) GameStartedFields(room *game.Room) ([]gs.Value, error) {
 	return []gs.Value{gs.S("56"), gs.L(gs.S(room.IDString()), gs.B(nil), gs.S(room.GamePort), gs.S(room.PeerIP), gs.S(local))}, nil
 }
 
-func (p *Profile) PlayerPort(info []byte) (int, error) { return PlayerPort(info) }
+// HostCodec is XIII's host-channel codec.
+type HostCodec struct{}
 
-func (p *Profile) MemberEvents(room *game.Room, username, ip string, info []byte, isNew bool) ([][]gs.Value, error) {
+var (
+	_ lobby.Codec       = (*LobbyCodec)(nil)
+	_ hostchannel.Codec = HostCodec{}
+)
+
+func (HostCodec) PlayerPort(info []byte) (int, error) { return PlayerPort(info) }
+
+func (HostCodec) MemberEvents(room *lobby.Room, username, ip string, info []byte, isNew bool) ([][]gs.Value, error) {
 	var events [][]gs.Value
 	if isNew {
 		// 0x01d66be0 reads indices 0,1,3,4,5,6; index 2 is unused.
@@ -134,11 +162,11 @@ func (p *Profile) MemberEvents(room *game.Room, username, ip string, info []byte
 	return events, nil
 }
 
-func (p *Profile) MemberLeft(username string) ([]gs.Value, error) {
+func (HostCodec) MemberLeft(username string) ([]gs.Value, error) {
 	return []gs.Value{gs.S("51"), gs.L(gs.S(username))}, nil
 }
 
-func (p *Profile) HostOperation(room *game.Room, fields []gs.Value) ([]gs.Value, error) {
+func (HostCodec) HostOperation(room *lobby.Room, fields []gs.Value) ([]gs.Value, error) {
 	if !room.Active || len(fields) != 2 || !fields[0].IsString() || !fields[1].IsList() {
 		return nil, nil
 	}

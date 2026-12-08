@@ -25,6 +25,7 @@ import (
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/match"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
@@ -295,10 +296,10 @@ type Change struct{ Rating, Level int }
 // returned by Ladder.Provisional and Ladder.Record.
 type Changes map[string]Change
 
-// Ladder is the stored R6 ladder. It implements game.Ladder.
+// Ladder is the stored R6 ladder, the match service's ladder.
 type Ladder struct{ store storage.R6Ladders }
 
-var _ game.Ladder = (*Ladder)(nil)
+var _ match.Ladder = (*Ladder)(nil)
 
 func NewLadder(store storage.R6Ladders) *Ladder { return &Ladder{store: store} }
 
@@ -512,9 +513,9 @@ func count(v gs.Value) (int, bool) {
 }
 
 // RankingTable answers a ranking query (operation 1) from the stored ladders.
-// profile validates the query and supplies the empty forms.
-func (l *Ladder) RankingTable(ctx context.Context, profile game.Profile, fields []gs.Value, username string) ([]gs.Value, error) {
-	def, err := profile.RankingTable(fields, username)
+// DefaultRanking validates the query and supplies the empty forms.
+func (l *Ladder) RankingTable(ctx context.Context, product string, fields []gs.Value) ([]gs.Value, error) {
+	def, err := DefaultRanking(product, fields)
 	if err != nil {
 		return nil, err
 	}

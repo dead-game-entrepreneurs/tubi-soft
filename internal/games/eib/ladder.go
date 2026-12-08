@@ -10,6 +10,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/match"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
@@ -117,11 +118,14 @@ func SkirmishFinalValues(t storage.EIBSkirmishCounters) []int64 {
 		accuracy, t.DefKills}
 }
 
-// Ladder is Earned in Blood's stored ladder: versus totals and skirmish boards.
+// Ladder is Earned in Blood's stored ladder: versus totals and skirmish
+// boards. It is the match service's ladder.
 type Ladder struct {
 	Versus *bia.Ladder
 	Store  storage.BIALadders
 }
+
+var _ match.Ladder = (*Ladder)(nil)
 
 func NewLadder(store storage.BIALadders) *Ladder {
 	return &Ladder{Versus: bia.NewLadder(store, storage.EIBLadder), Store: store}
@@ -242,10 +246,10 @@ func (l *Ladder) SkirmishBoard(ctx context.Context, mapID int) ([]Row, error) {
 	return board, nil
 }
 
-// RankingTable answers a ranking query (operation 1) from the stored boards;
-// profile.RankingTable validates it and gives the empty default.
-func RankingTable(ctx context.Context, profile game.Profile, ladder *Ladder, fields []gs.Value, username string) ([]gs.Value, error) {
-	empty, err := profile.RankingTable(fields, username)
+// RankingTable answers a ranking query (operation 1) for product from the
+// stored boards; bia.DefaultRanking validates it and gives the empty default.
+func RankingTable(ctx context.Context, product string, ladder *Ladder, fields []gs.Value) ([]gs.Value, error) {
+	empty, err := bia.DefaultRanking(product, fields)
 	if err != nil {
 		return nil, err
 	}

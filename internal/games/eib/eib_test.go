@@ -3,6 +3,7 @@ package eib_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -11,11 +12,13 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/eib"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/rooms"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/gsconnect"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
 )
 
 var session = func() []byte {
@@ -69,96 +72,121 @@ func skirmish(name string, values ...int) gs.Value { return entry(name, "10", "1
 func expect(t *testing.T, what string, got, want []gs.Value) {
 	t.Helper()
 	if !gs.EqualValues(got, want) {
-		t.Fatalf("%s = %s, want %s", what, lobbytest.Show(got), lobbytest.Show(want))
+		t.Fatalf("%s = %s, want %s", what, servicetest.Show(got), servicetest.Show(want))
 	}
 }
 
-func newProfile(t *testing.T) (*eib.Profile, *storage.Memory) {
+// newTitle assembles Earned in Blood on a fresh memory store.
+func newTitle(t *testing.T) (*titletest.Harness, *storage.Memory) {
 	t.Helper()
 	store := storage.NewMemory()
-	p, err := eib.New(game.Options{Info: eib.Info, Store: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p, store
+	return titletest.New(t, eib.Definition(), store), store
 }
 
-func biaProfile(t *testing.T) *bia.Profile {
+// biaTitle assembles Road to Hill 30 for comparisons.
+func biaTitle(t *testing.T) *titletest.Harness {
 	t.Helper()
-	p, err := bia.New(game.Options{Info: bia.Info, Store: storage.NewMemory()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return titletest.New(t, bia.Definition(), nil)
 }
+
+func codec(h *titletest.Harness) *eib.LobbyCodec { return h.Title.Lobby.Codec().(*eib.LobbyCodec) }
+
+func matchCodec(h *titletest.Harness) eib.MatchCodec {
+	return h.Title.Services.Match.Codec.(eib.MatchCodec)
+}
+
+func rankings(h *titletest.Harness) func(context.Context, []gs.Value, string) ([]gs.Value, error) {
+	return h.Title.Services.Proxy.Rankings
+}
+
+func TestDefinitionNeedsLadderStorage(t *testing.T) {
+	d := eib.Definition()
+	if _, err := d.Build(title.Env{Info: d.Info, Store: accountsOnly{storage.NewMemory()}}); err == nil {
+		t.Fatal("store without ladders accepted")
+	}
+	svcs, err := d.Build(title.Env{Info: d.Info})
+	if err != nil || svcs.Match.Ladder != nil || !svcs.Chat {
+		t.Fatalf("no store: %+v %v", svcs.Match, err)
+	}
+	h, _ := newTitle(t)
+	if _, ok := h.Title.Services.Match.Ladder.(*eib.Ladder); !ok {
+		t.Fatalf("ladder %T", h.Title.Services.Match.Ladder)
+	}
+}
+
+type accountsOnly struct{ storage.Store }
 
 func TestIdentityAndSectionedBootstrap(t *testing.T) {
-	p, _ := newProfile(t)
-	i := p.Info()
+	i := eib.Definition().Info
 	if i.Slug != "eib" || i.Product != "BIAEIBPS2US" || i.SDKVersion != "BIAEIBPS2US1.0" || i.GameVersion != "1.0" ||
 		i.DisplayName != "Earned in Blood" {
 		t.Fatalf("identity %+v", i)
 	}
-	body := p.Bootstrap("192.0.2.1", 30050, 30051, "192.0.2.1", 30052, 30053)
+	body := gsconnect.Body(&i, "192.0.2.1", 30050, 30051, "192.0.2.1", 30052, 30053)
 	want := "[Servers]\r\nRouterIP0=192.0.2.1\r\nRouterPort0=30050\r\nRouterLauncherPort0=30051\r\n" +
 		"NATServerIP0=192.0.2.1\r\nNATServerPort0=30052\r\nIRCIP0=192.0.2.1\r\nIRCPort0=30053\r\n"
 	if string(body) != want {
 		t.Fatalf("bootstrap %q", body)
 	}
 	// Without a chat port the IRC keys are left out.
-	if body := p.Bootstrap("192.0.2.1", 30050, 30051, "192.0.2.1", 30052, 0); regexp.MustCompile("IRC").Match(body) {
+	if body := gsconnect.Body(&i, "192.0.2.1", 30050, 30051, "192.0.2.1", 30052, 0); regexp.MustCompile("IRC").Match(body) {
 		t.Fatalf("bootstrap %q", body)
 	}
 }
 
 func TestCapabilitiesMatchRoadToHill30(t *testing.T) {
-	p, _ := newProfile(t)
-	b := biaProfile(t)
-	e, r := *p.Info(), *b.Info()
-	same := e.SupportsDiscovery == r.SupportsDiscovery && e.LobbyMembers == r.LobbyMembers &&
-		e.SupportsRooms == r.SupportsRooms && e.LobbyCreate == r.LobbyCreate &&
-		e.NoOwnerGameStarted == r.NoOwnerGameStarted && e.NoGameStarted == r.NoGameStarted &&
-		e.NegativeRoomIDs == r.NegativeRoomIDs && e.FriendJoining == r.FriendJoining &&
-		e.CreatorRoomListing == r.CreatorRoomListing && e.SelfMemberEvent == r.SelfMemberEvent &&
-		e.NATAddressBigEndian == r.NATAddressBigEndian && slices.Equal(e.ProxyServices, r.ProxyServices) &&
-		e.BootstrapSection == r.BootstrapSection && e.ProfileCountryUpdate == r.ProfileCountryUpdate &&
-		slices.Equal(e.RoomNoticeSubtypes, r.RoomNoticeSubtypes)
+	h, _ := newTitle(t)
+	bh := biaTitle(t)
+	e, r := h.Title.Services, bh.Title.Services
+	p, b := codec(h), bh.Title.Lobby.Codec().(*bia.LobbyCodec)
+	// Every lobby option is Road to Hill 30's; only the codec differs.
+	eo, ro := *e.Lobby, *r.Lobby
+	eo.Codec, ro.Codec = nil, nil
+	if !reflect.DeepEqual(eo, ro) {
+		t.Fatalf("lobby options differ:\n%+v\n%+v", eo, ro)
+	}
+	same := e.NATBigEndian && r.NATBigEndian && p.BigEndianAddresses && b.BigEndianAddresses &&
+		p.NoRefreshMemberResend == b.NoRefreshMemberResend && slices.Equal(e.Proxy.Services, r.Proxy.Services) &&
+		e.Friends.Full && r.Friends.Full && e.Friends.ProfileCountryUpdate == r.Friends.ProfileCountryUpdate &&
+		eib.Info.BootstrapSection == bia.Info.BootstrapSection && e.Match.Ladder != nil && r.Match.Ladder != nil
 	if !same {
 		t.Fatalf("capabilities differ:\n%+v\n%+v", e, r)
 	}
-	if !slices.Equal(e.BootstrapKeys, append(append([]string{}, r.BootstrapKeys...), "IRCIP0", "IRCPort0")) {
-		t.Fatalf("bootstrap keys %v", e.BootstrapKeys)
+	if e.Proxy.SDKVersion != eib.Info.SDKVersion {
+		t.Fatalf("proxy SDK version %q", e.Proxy.SDKVersion)
 	}
-	// Account refusals (callback 0x004fc2c0) come from the profile.
+	if !slices.Equal(eib.Info.BootstrapKeys, append(append([]string{}, bia.Info.BootstrapKeys...), "IRCIP0", "IRCPort0")) {
+		t.Fatalf("bootstrap keys %v", eib.Info.BootstrapKeys)
+	}
+	// Account refusals (callback 0x004fc2c0) come from the router options.
 	for reason, code := range map[string]byte{"duplicate": 1, "username": 3, "password": 11} {
-		expect(t, reason, p.AccountFailure(1, reason), []gs.Value{gs.B([]byte{1}), gs.L(gs.B([]byte{code, 0, 0, 0}))})
+		expect(t, reason, e.Router.AccountFailure(1, reason), []gs.Value{gs.B([]byte{1}), gs.L(gs.B([]byte{code, 0, 0, 0}))})
 	}
-	if p.AccountFailure(0x66, "password") != nil || b.AccountFailure(1, "duplicate") != nil ||
-		xiii.New(xiii.Info).AccountFailure(1, "duplicate") != nil {
+	if e.Router.AccountFailure(0x66, "password") != nil || r.Router.AccountFailure != nil {
 		t.Fatal("unexpected account failure")
 	}
-	if r.ChatPort != 0 || e.ChatPort != 30053 {
-		t.Fatalf("chat ports %d %d", r.ChatPort, e.ChatPort)
+	if bia.Info.ChatPort != 0 || eib.Info.ChatPort != 30053 || !e.Chat || r.Chat {
+		t.Fatalf("chat ports %d %d", bia.Info.ChatPort, eib.Info.ChatPort)
 	}
 	// Chat IDs: short, stable, case-insensitive; other titles keep the name.
-	if b.PlayerInfoID("SharedFixture") != "SharedFixture" {
+	if r.Friends.PlayerInfoID != nil || bh.Title.Friends.PlayerInfoID("SharedFixture") != "SharedFixture" {
 		t.Fatal("BiA player info ID")
 	}
-	chatID := p.PlayerInfoID("SharedFixture")
-	if !regexp.MustCompile(`^p[a-z2-7]{8}$`).MatchString(chatID) || chatID != p.PlayerInfoID("sharedfixture") ||
-		chatID == p.PlayerInfoID("OtherFixture") {
+	chatID := h.Title.Friends.PlayerInfoID("SharedFixture")
+	if !regexp.MustCompile(`^p[a-z2-7]{8}$`).MatchString(chatID) || chatID != eib.ChatID("sharedfixture") ||
+		chatID == eib.ChatID("OtherFixture") {
 		t.Fatalf("chat ID %q", chatID)
 	}
-	if status, product := p.FriendPresence(false); status != 8 || product != eib.Info.Product {
+	if status, product := e.Friends.Presence(false); status != 8 || product != eib.Info.Product {
 		t.Fatal("lobby presence")
 	}
-	if status, product := p.FriendPresence(true); status != 9 || product != eib.Info.Product {
+	if status, product := e.Friends.Presence(true); status != 9 || product != eib.Info.Product {
 		t.Fatal("room presence")
 	}
 	folder, _ := p.ParentLobby(2)
 	if len(folder) != 14 || !folder[1].Is("Earned in Blood") || !folder[9].Is(eib.Info.Product) || !folder[11].Is("0") ||
 		!folder[13].Is("2") {
-		t.Fatalf("folder %s", lobbytest.Show(folder))
+		t.Fatalf("folder %s", servicetest.Show(folder))
 	}
 	// Two parent lobbies, told apart by the type in field 11: type 0 is
 	// listed as Adversarial (retail run 2).
@@ -171,12 +199,12 @@ func TestCapabilitiesMatchRoadToHill30(t *testing.T) {
 	skirmishLobby, _ := p.LobbyRecord("2", 1)
 	if len(skirmishLobby) != 14 || !skirmishLobby[1].Is("Earned in Blood Skirmish") || !skirmishLobby[2].Is("2") ||
 		!skirmishLobby[3].Is("1") || !skirmishLobby[11].Is("1") || !skirmishLobby[13].Is("1") || len(skirmishLobby[1].Text) >= 33 {
-		t.Fatalf("skirmish lobby %s", lobbytest.Show(skirmishLobby))
+		t.Fatalf("skirmish lobby %s", servicetest.Show(skirmishLobby))
 	}
 	if _, err := p.LobbyRecord("3", 0); err == nil {
 		t.Fatal("unknown lobby")
 	}
-	// The bound profile's lobbies apply to Road to Hill 30's join.
+	// The bound codec's lobbies apply to Road to Hill 30's join.
 	joined, err := p.JoinParentLobby(game.Strs("2", "", "256"))
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +221,7 @@ func TestCapabilitiesMatchRoadToHill30(t *testing.T) {
 	if refreshFlags(p, game.Strs("1")) != "256" || refreshFlags(b, game.Strs("1", "64")) != "256" {
 		t.Fatal("default refresh flags")
 	}
-	member := &game.LobbyMember{Name: "Fixture", Product: eib.Info.Product, Address: "192.0.2.1", Group: "2", Lobby: "2"}
+	member := &lobby.LobbyMember{Name: "Fixture", Product: eib.Info.Product, Address: "192.0.2.1", Group: "2", Lobby: "2"}
 	got, _ := p.FriendLocation(member)
 	expect(t, "lobby location", got, []gs.Value{gs.L(game.Strs("1", "2")...)})
 	member.Group = "-1000"
@@ -205,21 +233,45 @@ func TestCapabilitiesMatchRoadToHill30(t *testing.T) {
 	if err := p.DiscoveryLogin(game.Strs(bia.Info.Product)); err == nil {
 		t.Fatal("BiA product accepted")
 	}
-	for _, item := range e.News {
+	for _, item := range eib.Info.News {
 		if len(item) > 512 {
 			t.Fatalf("news %q", item)
 		}
 	}
 }
 
-func TestRoomsCarryTheEarnedInBloodProduct(t *testing.T) {
-	p, _ := newProfile(t)
-	b := biaProfile(t)
-	registry := rooms.NewRegistry(nil)
-	room, err := registry.Register("shared", "192.0.2.2", eibCreate("1", "pw", "", ""), p)
+// register creates and activates a room through h's lobby registry.
+func register(t *testing.T, h *titletest.Harness, owner, ip string, fields []gs.Value) *lobby.Room {
+	t.Helper()
+	var room *lobby.Room
+	var err error
+	h.Locked(func() {
+		if room, err = h.Title.Lobby.Register(owner, ip, fields); err == nil {
+			h.Title.Lobby.Activate(room.ID, owner, ip)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return room
+}
+
+func children(t *testing.T, h *titletest.Harness, parent string) []gs.Value {
+	t.Helper()
+	var out []gs.Value
+	var err error
+	h.Locked(func() { out, err = h.Title.Lobby.Children(parent) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestRoomsCarryTheEarnedInBloodProduct(t *testing.T) {
+	h, _ := newTitle(t)
+	bh := biaTitle(t)
+	p, b := codec(h), bh.Title.Lobby.Codec()
+	room := register(t, h, "shared", "192.0.2.2", eibCreate("1", "pw", "", ""))
 	if room.ID >= 0 || room.Product != eib.Info.Product || string(room.Info) != string(session) || room.Password != "pw" {
 		t.Fatalf("room %+v", room.RoomSpec)
 	}
@@ -229,23 +281,21 @@ func TestRoomsCarryTheEarnedInBloodProduct(t *testing.T) {
 	if _, err := b.Registration(eibCreate("1", "", "", ""), "192.0.2.2"); err == nil {
 		t.Fatal("BiA accepted an EiB room")
 	}
-	// Room listings are per product.
-	if registry.Activate(room.ID, "shared", "192.0.2.2", eib.Info.Product) != room ||
-		registry.ActiveRoom(room.ID, eib.Info.Product) != room || registry.ActiveRoom(room.ID, bia.Info.Product) != nil {
-		t.Fatal("product isolation")
+	// Room listings are per title runtime.
+	var active, biaActive *lobby.Room
+	h.Locked(func() { active = h.Title.Lobby.ActiveRoom(room.ID) })
+	bh.Locked(func() { biaActive = bh.Title.Lobby.ActiveRoom(room.ID) })
+	if active != room || biaActive != nil {
+		t.Fatal("title isolation")
 	}
-	if children, _ := registry.Children(bia.Info.Product, ""); len(children) != 0 {
+	if len(children(t, bh, "")) != 0 {
 		t.Fatal("BiA children")
 	}
-	other, err := registry.Register("other", "192.0.2.3", eibCreate("2", "", "", ""), p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry.Activate(other.ID, "other", "192.0.2.3", eib.Info.Product)
-	for parent, want := range map[string]*game.Room{"2": other, "1": room} {
-		children, _ := registry.Children(eib.Info.Product, parent)
-		if len(children) != 1 || !children[0].Items[2].Is(want.IDString()) {
-			t.Fatalf("children of %s: %s", parent, lobbytest.Show(children))
+	other := register(t, h, "other", "192.0.2.3", eibCreate("2", "", "", ""))
+	for parent, want := range map[string]*lobby.Room{"2": other, "1": room} {
+		c := children(t, h, parent)
+		if len(c) != 1 || !c[0].Items[2].Is(want.IDString()) {
+			t.Fatalf("children of %s: %s", parent, servicetest.Show(c))
 		}
 	}
 	if _, err := p.Registration(eibCreate("3", "", "", ""), "192.0.2.2"); err == nil {
@@ -258,7 +308,8 @@ func TestRoomsCarryTheEarnedInBloodProduct(t *testing.T) {
 }
 
 func TestVersusAndSkirmishResultsAreValidated(t *testing.T) {
-	p, _ := newProfile(t)
+	h, _ := newTitle(t)
+	p := matchCodec(h)
 	fight := []gs.Value{versus("Winner", 1, 0, 5, 35, 2, 600, 1, 1), versus("Loser", -1, 1, 5, 27, 3, 600, 0, 1)}
 	if kind, _, err := eib.Summarize(fight); err != nil || kind != eib.Versus {
 		t.Fatalf("versus %s %v", kind, err)
@@ -295,7 +346,7 @@ func TestVersusAndSkirmishResultsAreValidated(t *testing.T) {
 			t.Fatalf("bad results %d: %v", i, err)
 		}
 	}
-	// A shape neither branch sends is unsupported, so the router logs it.
+	// A shape neither branch sends is unsupported, so the match service logs it.
 	twelve := gs.L(timed[0].Items[0], timed[0].Items[1], timed[0].Items[2], timed[0].Items[3],
 		gs.L(game.Strs("1", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1")...))
 	for i, odd := range [][]gs.Value{{fight[0], timed[0]}, {twelve}} {
@@ -306,7 +357,8 @@ func TestVersusAndSkirmishResultsAreValidated(t *testing.T) {
 }
 
 func TestFinalStatisticsFollowTheMode(t *testing.T) {
-	p, _ := newProfile(t)
+	h, _ := newTitle(t)
+	p := matchCodec(h)
 	fight := []gs.Value{versus("Winner", 1, 0, 5, 35, 2, 600, 1, 1)}
 	zeros := func(n int) []gs.Value {
 		out := make([]gs.Value, n)
@@ -330,30 +382,37 @@ func TestFinalStatisticsFollowTheMode(t *testing.T) {
 }
 
 func TestRankingQueriesAreValidated(t *testing.T) {
-	p, _ := newProfile(t)
+	h, _ := newTitle(t)
+	ctx := context.Background()
 	empty := []gs.Value{gs.S("1"), gs.L(gs.S("5"), gs.S("0"), gs.L(), gs.L())}
 	for _, query := range [][]gs.Value{eibQuery("5", "0", "0", "3", nil), eibQuery("5", "1", "12", "3", nil)} {
-		table, err := p.RankingTable(query, "x")
+		table, err := rankings(h)(ctx, query, "x")
 		if err != nil {
 			t.Fatal(err)
 		}
 		expect(t, "table", table, empty)
+		// Without stored results the default answers the same.
+		table, err = bia.DefaultRanking(eib.Info.Product, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expect(t, "default table", table, empty)
 	}
-	if _, err := biaProfile(t).RankingTable(eibQuery("5", "0", "0", "3", nil), "x"); err == nil {
+	if _, err := rankings(biaTitle(t))(ctx, eibQuery("5", "0", "0", "3", nil), "x"); err == nil {
 		t.Fatal("BiA accepted an EiB query")
 	}
 }
 
-// ladder fixtures: three accounts and the profile's ladder.
-func ladder(t *testing.T) (*eib.Profile, *eib.Ladder) {
+// ladder fixtures: three accounts, the assembled title and its ladder.
+func ladder(t *testing.T) (*titletest.Harness, *eib.Ladder) {
 	t.Helper()
-	p, store := newProfile(t)
+	h, store := newTitle(t)
 	for _, name := range []string{"Able", "Baker", "Charlie"} {
 		if ok, err := store.CreateAccount(context.Background(), name, "fixture-only"); err != nil || !ok {
 			t.Fatal(err)
 		}
 	}
-	return p, p.MatchLadder().(*eib.Ladder)
+	return h, h.Title.Services.Match.Ladder.(*eib.Ladder)
 }
 
 func record(t *testing.T, l *eib.Ladder, mode string, entries ...gs.Value) map[string][]int64 {
@@ -385,9 +444,9 @@ func names(rows []eib.Row) []string {
 	return out
 }
 
-func rankingRows(t *testing.T, p *eib.Profile, query []gs.Value) ([]string, []map[string]string) {
+func rankingRows(t *testing.T, h *titletest.Harness, query []gs.Value) ([]string, []map[string]string) {
 	t.Helper()
-	table, err := p.LadderRankingTable(context.Background(), query, "x")
+	table, err := rankings(h)(context.Background(), query, "x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +497,7 @@ func TestSkirmishIncrementsByMissionType(t *testing.T) {
 
 func TestVersusUsesItsOwnTable(t *testing.T) {
 	ctx := context.Background()
-	p, l := ladder(t)
+	h, l := ladder(t)
 	entries := []gs.Value{versus("Able", 1, 3, 1, 20, 10, 300, 1, 1), versus("Baker", -1, 1, 3, 10, 2, 300, 0, 1),
 		versus("NoAccount", 0, 0, 0, 0, 0, 300, 0, 1)}
 	if changes, err := l.Provisional(ctx, entries, gs.Value{}); err != nil || changes != nil {
@@ -456,15 +515,15 @@ func TestVersusUsesItsOwnTable(t *testing.T) {
 	if rows, err := l.Store.BIAVersusBoard(ctx, storage.BIALadder); err != nil || len(rows) != 0 {
 		t.Fatalf("bia board %v %v", rows, err)
 	}
-	table, err := p.LadderRankingTable(ctx, eibQuery("5", "0", "0", "3", nil), "x")
+	table, err := rankings(h)(ctx, eibQuery("5", "0", "0", "3", nil), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !table[1].Items[0].Is("5") || !table[1].Items[1].Is("2") {
-		t.Fatalf("top %s", lobbytest.Show(table))
+		t.Fatalf("top %s", servicetest.Show(table))
 	}
 	// Every column, versus and skirmish, the requested ones first.
-	header, rows := rankingRows(t, p, eibQuery("5", "0", "0", "3", nil))
+	header, rows := rankingRows(t, h, eibQuery("5", "0", "0", "3", nil))
 	var want []string
 	want = append(want, "GLOBAL_RANK", "ALIAS", "SCORE")
 	for _, c := range eib.AllColumns {
@@ -488,23 +547,23 @@ func TestVersusUsesItsOwnTable(t *testing.T) {
 	}
 	// Skirmish columns are on the versus board too (zeros here); an unknown
 	// column gets the empty table.
-	_, rows = rankingRows(t, p, eibQuery("6", "0", "0", "3", nil, "ALIAS", "WINS"))
+	_, rows = rankingRows(t, h, eibQuery("6", "0", "0", "3", nil, "ALIAS", "WINS"))
 	if len(rows) != 2 || rows[0]["WINS"] != "0" || rows[1]["ALIAS"] != "Baker" {
 		t.Fatalf("wins %v", rows)
 	}
-	unknown, _ := p.LadderRankingTable(ctx, eibQuery("6", "0", "0", "3", nil, "ALIAS", "NOPE"), "x")
+	unknown, _ := rankings(h)(ctx, eibQuery("6", "0", "0", "3", nil, "ALIAS", "NOPE"), "x")
 	expect(t, "unknown column", unknown, []gs.Value{gs.S("1"), gs.L(gs.S("6"), gs.S("0"), gs.L(), gs.L())})
 }
 
 func TestAdversarialMyRankAsksForTheOverallSkirmishBoard(t *testing.T) {
-	p, l := ladder(t)
+	h, l := ladder(t)
 	// Retail run 11: the Adversarial My Rank asks for (1, 0) around the
 	// player and reads SCORE and the ranked columns by name.
 	record(t, l, "", versus("Baker", 1, 3, 1, 20, 10, 300, 1, 1), versus("Able", -1, 1, 3, 10, 2, 300, 0, 1))
 	record(t, l, "11", skirmish("Able", 1, 1, 0, 0, 0, 0, 100, 0, 0, 0, 0))
 	record(t, l, "11", skirmish("Charlie", 1, 1, 0, 0, 0, 0, 50, 0, 0, 0, 0), skirmish("Able", 1, 1, 0, 0, 0, 0, 60, 0, 0, 0, 0))
 	columns := []string{"QUERY_RANK", "GLOBAL_RANK", "ALIAS", "COUNTRY", "COUNTRY_ID", "WINS", "PLAYED", "W_RATIO", "P_ALLIES", "P_AXIS"}
-	_, rows := rankingRows(t, p, eibQuery("4", "1", "0", "1", []string{"able", "20"}, columns...))
+	_, rows := rankingRows(t, h, eibQuery("4", "1", "0", "1", []string{"able", "20"}, columns...))
 	var got [][]string
 	for _, r := range rows {
 		got = append(got, []string{r["GLOBAL_RANK"], r["ALIAS"], r["SCORE"], r["RANKED_WINS"], r["RANKED_RNDS"], r["PLAYED"], r["WINS"]})
@@ -513,7 +572,7 @@ func TestAdversarialMyRankAsksForTheOverallSkirmishBoard(t *testing.T) {
 	if !slices.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("around me %v", got)
 	}
-	_, rows = rankingRows(t, p, eibQuery("5", "1", "0", "3", nil, columns...))
+	_, rows = rankingRows(t, h, eibQuery("5", "1", "0", "3", nil, columns...))
 	if len(rows) != 2 || rows[0]["ALIAS"] != "Able" || rows[1]["ALIAS"] != "Charlie" {
 		t.Fatalf("top %v", rows)
 	}
@@ -521,7 +580,7 @@ func TestAdversarialMyRankAsksForTheOverallSkirmishBoard(t *testing.T) {
 
 func TestRetailRun7ReportsAreRecorded(t *testing.T) {
 	ctx := context.Background()
-	p, l := ladder(t)
+	h, l := ladder(t)
 	// Two Ladder Objective matches on map 1: the host reports OBJECTIVES -1.
 	var changes map[string][]int64
 	for _, round := range [][2][]int{
@@ -533,13 +592,13 @@ func TestRetailRun7ReportsAreRecorded(t *testing.T) {
 			t.Fatalf("provisional %v %v", c, err)
 		}
 		changes = record(t, l, "", entries...)
-		event, err := p.MatchResultsEvent("5", entries, gs.Value{}, changes)
+		event, err := matchCodec(h).MatchResultsEvent("5", entries, gs.Value{}, changes)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, r := range event[1].Items[2].Items {
 			if len(r.Items[1].Items) != 12 {
-				t.Fatalf("event %s", lobbytest.Show(event))
+				t.Fatalf("event %s", servicetest.Show(event))
 			}
 		}
 	}
@@ -551,7 +610,7 @@ func TestRetailRun7ReportsAreRecorded(t *testing.T) {
 	if err != nil || !slices.Equal(names(board), []string{"1:Able", "2:Baker"}) {
 		t.Fatalf("board %v %v", names(board), err)
 	}
-	_, rows := rankingRows(t, p, eibQuery("3", "1", "0", "3", nil, "QUERY_RANK", "GLOBAL_RANK", "ALIAS", "COUNTRY",
+	_, rows := rankingRows(t, h, eibQuery("3", "1", "0", "3", nil, "QUERY_RANK", "GLOBAL_RANK", "ALIAS", "COUNTRY",
 		"COUNTRY_ID", "WINS", "PLAYED", "W_RATIO", "P_ALLIES", "P_AXIS"))
 	if len(rows) != 2 {
 		t.Fatalf("rows %v", rows)
@@ -607,7 +666,7 @@ func TestSkirmishResultsGoToTheGameModeBoard(t *testing.T) {
 
 func TestSkirmishBoardsPerMapAndOverall(t *testing.T) {
 	ctx := context.Background()
-	p, l := ladder(t)
+	h, l := ladder(t)
 	record(t, l, "15", skirmish("Able", 1, 1, 0, 0, 0, 0, 500, 0, 0, 0, 0), skirmish("Baker", 1, 1, 1, 0, 0, 0, 500, 0, 0, 0, 0))
 	shorter := record(t, l, "15", skirmish("Able", 1, 1, 0, 0, 0, 0, 431, 0, 0, 0, 0))
 	if named(eib.SkirmishValues, shorter["able"])["TIME"] != 500 {
@@ -638,23 +697,23 @@ func TestSkirmishBoardsPerMapAndOverall(t *testing.T) {
 		t.Fatalf("able overall %v", overall[0].Values)
 	}
 	columns := []string{"QUERY_RANK", "GLOBAL_RANK", "ALIAS", "COUNTRY", "COUNTRY_ID", "WINS", "PLAYED", "W_RATIO", "P_ALLIES", "P_AXIS", "TIME"}
-	mission, err := p.LadderRankingTable(ctx, eibQuery("7", "1", "15", "3", nil, columns...), "x")
+	mission, err := rankings(h)(ctx, eibQuery("7", "1", "15", "3", nil, columns...), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := mission[1].Items[3].Items[0].Items
 	expect(t, "mission row", first[:11], game.Strs("1", "1", "Able", "0", "0", "0", "3", "0", "3", "0", "900"))
-	_, rows := rankingRows(t, p, eibQuery("7", "1", "15", "3", nil, columns...))
+	_, rows := rankingRows(t, h, eibQuery("7", "1", "15", "3", nil, columns...))
 	if len(rows[0]) != len(eib.AllColumns) || rows[0]["SCORE"] != "0" || rows[0]["DEF_KILLS"] != "0" {
 		t.Fatalf("able row %v", rows[0])
 	}
-	_, rows = rankingRows(t, p, eibQuery("8", "1", "0", "1", []string{"baker", "1"}, "ALIAS", "WINS"))
+	_, rows = rankingRows(t, h, eibQuery("8", "1", "0", "1", []string{"baker", "1"}, "ALIAS", "WINS"))
 	if len(rows) != 1 || rows[0]["ALIAS"] != "Baker" || rows[0]["WINS"] != "0" {
 		t.Fatalf("around baker %v", rows)
 	}
 	empty := []gs.Value{gs.S("1"), gs.L(gs.S("9"), gs.S("0"), gs.L(), gs.L())}
 	for _, query := range [][]gs.Value{eibQuery("9", "1", "41", "3", nil), eibQuery("9", "2", "0", "3", nil)} {
-		table, err := p.LadderRankingTable(ctx, query, "x")
+		table, err := rankings(h)(ctx, query, "x")
 		if err != nil {
 			t.Fatal(err)
 		}

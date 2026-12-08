@@ -5,13 +5,14 @@ import (
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/eib"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
 )
 
-func record14(t *testing.T, p *eib.Profile, lobby string, players int) gs.Value {
+func record14(t *testing.T, h *titletest.Harness, lobby string, players int) gs.Value {
 	t.Helper()
-	fields, err := p.LobbyRecord(lobby, players)
+	fields, err := h.Title.Lobby.Codec().LobbyRecord(lobby, players)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,11 +20,10 @@ func record14(t *testing.T, p *eib.Profile, lobby string, players int) gs.Value 
 }
 
 func TestStaticSignInSequenceReachesTheParentLobby(t *testing.T) {
-	p, store := newProfile(t)
-	h := lobbytest.New(t, p, store, nil)
+	h, _ := newTitle(t)
 	const ip, user = "192.0.2.5", "SharedFixture"
 	sdk := eib.Info.SDKVersion
-	creator := h.Connect(ip, lobbytest.WaitPort)
+	creator := h.Connect(ip, servicetest.WaitPort)
 	creator.Handshake()
 	creator.SendEncrypted(1, game.Strs(sdk, user, "fixture-only", "", "", "", "")...)
 	creator.Expect(0x26, gs.B([]byte{1}))
@@ -34,55 +34,55 @@ func TestStaticSignInSequenceReachesTheParentLobby(t *testing.T) {
 		user, password string
 		reason         byte
 	}{{"sharedfixture", "other-fixture", 1}, {"xxxxxxxxxxxxxxxxx", "fixture-only", 3}, {"OtherFixture", "", 11}} {
-		creator := h.Connect(ip, lobbytest.WaitPort)
+		creator := h.Connect(ip, servicetest.WaitPort)
 		creator.Handshake()
 		creator.SendEncrypted(1, game.Strs(sdk, c.user, c.password, "", "", "", "")...)
 		creator.Expect(0x27, gs.B([]byte{1}), gs.L(gs.B([]byte{c.reason, 0, 0, 0})))
 	}
-	login := h.Connect(ip, lobbytest.WaitPort)
+	login := h.Connect(ip, servicetest.WaitPort)
 	login.Handshake()
 	login.SendEncrypted(0x66, gs.S(user), gs.S("fixture-only"), gs.S(sdk), gs.B([]byte{1}))
 	login.Expect(0x26, gs.B([]byte{0x66}))
 	login.SendEmpty(0x5d)
 	login.Receive()
-	wait := h.Connect(ip, lobbytest.WaitPort)
+	wait := h.Connect(ip, servicetest.WaitPort)
 	wait.Handshake()
 	wait.Send(0x4d, gs.S(user))
 	wait.Expect(0x26, gs.B([]byte{0x4d}))
 	wait.Send(0xd1, gs.S("21"), gs.L(gs.S(eib.Info.Product)))
 	wait.Expect(0xd1, gs.S("38"), gs.L(gs.S("21")))
 	wait.Expect(0xd1, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), gs.L(gs.S("0")),
-		gs.L(record14(t, p, "1", 0), record14(t, p, "2", 0))))
+		gs.L(record14(t, h, "1", 0), record14(t, h, "2", 0))))
 	// Player info: field 0 is the IRCID (LoginRcv_PlayerInfo 0x004fba00
 	// copies 10 bytes) and field 1 the alias.
 	wait.Send(0x13, gs.S(user))
 	_, fields := wait.Receive()
 	if !fields[0].Equal(gs.B([]byte{0x13})) || len(fields[1].Items) != 7 ||
 		!gs.EqualValues(fields[1].Items[:2], game.Strs(eib.ChatID(user), user)) {
-		t.Fatalf("player info %s", lobbytest.Show(fields))
+		t.Fatalf("player info %s", servicetest.Show(fields))
 	}
 	wait.Send(0xde, gs.S("en"))
 	wait.Expect(0x26, gs.B([]byte{0xde}), gs.L(game.Strs(eib.Info.News[0], eib.Info.News[1])...))
 	wait.Send(0xd1, gs.S("3"), gs.L(gs.S("1")))
-	wait.Expect(0xd1, gs.S("38"), gs.L(gs.S("3"), gs.L(game.Strs("1", lobbytest.WaitHost, "30000")...)))
-	c := h.Connect(ip, lobbytest.WaitPort)
+	wait.Expect(0xd1, gs.S("38"), gs.L(gs.S("3"), gs.L(game.Strs("1", servicetest.WaitHost, "30000")...)))
+	c := h.Connect(ip, servicetest.WaitPort)
 	c.Handshake()
 	c.Send(0xd2, game.Strs(user, "1", "192.0.2.5", "0.0.0.0", "0")...)
 	c.Expect(0x26, gs.S("210"), gs.L(gs.S("1")))
 	c.Send(0xd1, gs.S("23"), gs.L(game.Strs("1", "", "256")...))
 	c.Expect(0xd1, gs.S("38"), gs.L(gs.S("23"), gs.L(game.Strs("1", "")...)))
-	parent, _ := p.ParentLobby(1)
+	parent, _ := codec(h).ParentLobby(1)
 	c.Expect(0xd1, gs.S("53"), gs.L(gs.S("1"), gs.S("256"), gs.L(parent...), gs.L()))
 	c.Expect(0xd1, gs.S("50"), gs.L(gs.S(user), gs.S("0"), gs.S("1"), gs.S(ip), gs.S(ip), gs.B(nil), gs.S("0")))
 }
 
-func member(t *testing.T, h *lobbytest.Harness, ip, user, lobbyID string) *lobbytest.Client {
+func member(t *testing.T, h *titletest.Harness, ip, user, lobbyID string) *servicetest.Client {
 	t.Helper()
 	h.CreateAccount(user, "fixture-only")
 	wait := h.WaitLogin(ip, user)
 	wait.Send(0xd1, gs.S("3"), gs.L(gs.S("1")))
 	wait.Receive()
-	c := h.Connect(ip, lobbytest.WaitPort)
+	c := h.Connect(ip, servicetest.WaitPort)
 	c.Handshake()
 	c.Send(0xd2, game.Strs(user, "1", "192.0.2.5", "0.0.0.0", "0")...)
 	c.Expect(0x26, gs.S("210"), gs.L(gs.S("1")))
@@ -90,20 +90,19 @@ func member(t *testing.T, h *lobbytest.Harness, ip, user, lobbyID string) *lobby
 	c.Expect(0xd1, gs.S("38"), gs.L(gs.S("23"), gs.L(game.Strs(lobbyID, "")...)))
 	_, fields := c.Receive()
 	if !fields[0].Is("53") || !fields[1].Items[0].Is(lobbyID) {
-		t.Fatalf("parent record %s", lobbytest.Show(fields))
+		t.Fatalf("parent record %s", servicetest.Show(fields))
 	}
 	return c
 }
 
 // playerData is operation 42, which follows the player's own member event.
-func playerData(c *lobbytest.Client) {
+func playerData(c *servicetest.Client) {
 	c.Send(0xd1, gs.S("42"), gs.L(gs.B(make([]byte, 12))))
 	c.Expect(0xd1, gs.S("38"), gs.L(gs.S("42")))
 }
 
 func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
-	p, store := newProfile(t)
-	h := lobbytest.New(t, p, store, nil)
+	h, _ := newTitle(t)
 	sdk := eib.Info.SDKVersion
 	// A player in the Adversarial lobby sees nothing of the Skirmish lobby's
 	// members or rooms.
@@ -112,7 +111,7 @@ func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
 	playerData(adversary)
 	first := member(t, h, "192.0.2.10", "FirstFixture", "2")
 	if _, fields := first.Receive(); !gs.EqualValues(fields[1].Items[:3], game.Strs("FirstFixture", "0", "2")) {
-		t.Fatalf("own event %s", lobbytest.Show(fields))
+		t.Fatalf("own event %s", servicetest.Show(fields))
 	}
 	playerData(first)
 	second := member(t, h, "192.0.2.11", "SecondFixture", "2")
@@ -126,9 +125,9 @@ func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
 	roomID := fields[1].Items[1].Items[0].Text
 	// Lobby server 1: CreateRoomReply joins the room through it.
 	expect(t, "create reply", fields, []gs.Value{gs.S("38"), gs.L(gs.S("12"), gs.L(game.Strs(roomID, "", "1")...))})
-	for _, c := range []*lobbytest.Client{first, second} {
+	for _, c := range []*servicetest.Client{first, second} {
 		if _, fields := c.Receive(); !fields[0].Is("53") {
-			t.Fatalf("listing %s", lobbytest.Show(fields))
+			t.Fatalf("listing %s", servicetest.Show(fields))
 		}
 	}
 	second.Receive() // the owner moved into the room
@@ -137,16 +136,16 @@ func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
 	first.Receive()
 	second.Send(0xd1, gs.S("24"), gs.L(game.Strs(roomID, "", "0", "128", sdk)...))
 	second.Expect(0xd1, gs.S("38"), gs.L(gs.S("24"), gs.L(game.Strs(roomID, "")...)))
-	for _, c := range []*lobbytest.Client{second, second, first} {
+	for _, c := range []*servicetest.Client{second, second, first} {
 		c.Receive()
 	}
 	first.Send(0xd1, gs.S("17"), gs.L(game.Strs(roomID, "1")...))
 	first.Expect(0xd1, gs.S("38"), gs.L(gs.S("17"), gs.L(gs.S(roomID))))
 	var matchID string
-	for _, c := range []*lobbytest.Client{first, second} {
+	for _, c := range []*servicetest.Client{first, second} {
 		_, fields := c.Receive()
 		if !fields[0].Is("62") {
-			t.Fatalf("match start %s", lobbytest.Show(fields))
+			t.Fatalf("match start %s", servicetest.Show(fields))
 		}
 		matchID = fields[1].Items[1].Text
 	}
@@ -161,7 +160,7 @@ func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
 	first.Expect(0xd1, gs.S("38"), gs.L(gs.S("30"), gs.L(gs.S(matchID))))
 	first.Send(0xd1, gs.S("45"), gs.L(gs.S(roomID)))
 	first.Expect(0xd1, gs.S("38"), gs.L(gs.S("45"), gs.L(game.Strs(roomID, "1")...)))
-	for _, c := range []*lobbytest.Client{first, second} {
+	for _, c := range []*servicetest.Client{first, second} {
 		c.Expect(0xd1, gs.S("71"), gs.L(gs.S(matchID), gs.S("38"), gs.L(
 			gs.L(gs.S("FirstFixture"), gs.L(game.Strs("0", "1", "0", "1", "0", "0", "0", "0", "10", "40", "25", "3")...)),
 			gs.L(gs.S("SecondFixture"), gs.L(game.Strs("0", "1", "0", "1", "0", "0", "0", "0", "5", "20", "25", "1")...)))))
@@ -170,20 +169,20 @@ func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
 	// has two players and the room. Refresh replies echo the request's 0x40
 	// and 0x100.
 	adversary.Send(0xd1, gs.S("9"), gs.L(game.Strs("1", "448")...))
-	adversary.Expect(0xd1, gs.S("53"), gs.L(gs.S("1"), gs.S("320"), record14(t, p, "1", 1), gs.L()))
+	adversary.Expect(0xd1, gs.S("53"), gs.L(gs.S("1"), gs.S("320"), record14(t, h, "1", 1), gs.L()))
 	second.Send(0xd1, gs.S("9"), gs.L(game.Strs("2", "64")...))
-	second.Expect(0xd1, gs.S("53"), gs.L(gs.S("2"), gs.S("64"), record14(t, p, "2", 2), gs.L()))
+	second.Expect(0xd1, gs.S("53"), gs.L(gs.S("2"), gs.S("64"), record14(t, h, "2", 2), gs.L()))
 	second.Send(0xd1, gs.S("9"), gs.L(game.Strs("2", "448")...))
 	if _, fields := second.Receive(); len(fields[1].Items[3].Items) != 1 || !fields[1].Items[3].Items[0].Items[2].Is(roomID) {
-		t.Fatalf("rooms %s", lobbytest.Show(fields))
+		t.Fatalf("rooms %s", servicetest.Show(fields))
 	}
 	// Retail run 10: the lobby list kept counting a player who had left. A
 	// player in the other lobby sees the count drop.
 	adversary.Send(0xd1, gs.S("9"), gs.L(game.Strs("2", "64")...))
 	if _, fields := adversary.Receive(); !fields[1].Items[2].Items[13].Is("2") {
-		t.Fatalf("count %s", lobbytest.Show(fields))
+		t.Fatalf("count %s", servicetest.Show(fields))
 	}
 	second.Close()
 	adversary.Send(0xd1, gs.S("9"), gs.L(game.Strs("2", "64")...))
-	adversary.Expect(0xd1, gs.S("53"), gs.L(gs.S("2"), gs.S("64"), record14(t, p, "2", 1), gs.L()))
+	adversary.Expect(0xd1, gs.S("53"), gs.L(gs.S("2"), gs.S("64"), record14(t, h, "2", 1), gs.L()))
 }

@@ -119,7 +119,7 @@ acceptance recorded separately from service tests.
 ## Match results
 
 A worker can submit each finished round to the private results API
-(`internal/results`), described in [the shared ladder notes](../../shared-ladder.md).
+(`internal/service/results`), described in [the shared ladder notes](../../shared-ladder.md).
 It is off unless `TUBISOFT_RESULTS_PORT` and `TUBISOFT_RESULTS_KEYRING` are set
 in a private overlay; the keyring format is the one the Python service used.
 The listener binds the host's loopback (`127.0.0.1`), so a worker on another

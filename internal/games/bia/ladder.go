@@ -8,6 +8,7 @@ import (
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/match"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
@@ -137,11 +138,14 @@ func FinalValues(t storage.BIACounters) []int64 {
 }
 
 // Ladder is a stored versus ladder: Road to Hill 30's bia_ladder, or Earned in
-// Blood's eib_ladder (the same totals in their own table).
+// Blood's eib_ladder (the same totals in their own table). It is the match
+// service's ladder.
 type Ladder struct {
 	Store storage.BIALadders
 	Table storage.BIATable
 }
+
+var _ match.Ladder = (*Ladder)(nil)
 
 func NewLadder(store storage.BIALadders, table storage.BIATable) *Ladder {
 	return &Ladder{Store: store, Table: table}
@@ -274,10 +278,10 @@ func Cells(columns []string, numbers map[string]int64, alias string) []gs.Value 
 	return out
 }
 
-// RankingTable answers a ranking query (operation 1) from the stored ladder;
-// profile.RankingTable validates it and gives the empty default.
-func RankingTable(ctx context.Context, profile game.Profile, ladder *Ladder, fields []gs.Value, username string) ([]gs.Value, error) {
-	empty, err := profile.RankingTable(fields, username)
+// RankingTable answers a ranking query (operation 1) for product from the
+// stored ladder; DefaultRanking validates it and gives the empty default.
+func RankingTable(ctx context.Context, product string, ladder *Ladder, fields []gs.Value) ([]gs.Value, error) {
+	empty, err := DefaultRanking(product, fields)
 	if err != nil {
 		return nil, err
 	}

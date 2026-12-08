@@ -19,9 +19,8 @@ import (
 // Binding is an enabled title and its listener ports (GameBinding in the
 // Python service's games/registry.py).
 type Binding struct {
-	// Definition carries the title's Info after configuration overrides: news
-	// items, and SupportsRooms when a GR2 worker directory is configured.
-	Definition                        game.Definition
+	// Info is the title's identity after configuration overrides (news).
+	Info                              game.Info
 	RouterPort, LauncherPort, NATPort int
 	// ChatPort is 0 for titles without a chat server.
 	ChatPort int
@@ -79,10 +78,10 @@ func (c *Config) ReservedPorts() []int {
 	return slices.Compact(ports)
 }
 
-// LoadConfig reads and validates the configuration. defs are the registered
+// LoadConfig reads and validates the configuration. titles are the registered
 // titles; TUBISOFT_GAMES selects among them by slug. A nil getenv reads the
 // process environment.
-func LoadConfig(getenv func(string) (string, bool), defs []game.Definition) (Config, error) {
+func LoadConfig(getenv func(string) (string, bool), titles []game.Info) (Config, error) {
 	if getenv == nil {
 		getenv = os.LookupEnv
 	}
@@ -135,20 +134,13 @@ func LoadConfig(getenv func(string) (string, bool), defs []game.Definition) (Con
 	}
 	c.NativeRankings = lookup("TUBISOFT_NATIVE_RANKINGS", "0") == "1"
 	c.GR2WorkerState = truthy("TUBISOFT_GR2_WORKER_STATE")
-	if c.Games, err = bindings(lookup, truthy, defs, c.HTTPPort); err != nil {
+	if c.Games, err = bindings(lookup, truthy, titles, c.HTTPPort); err != nil {
 		return c, err
 	}
 	if c.ResultsEnabled() {
 		for _, b := range c.Games {
 			if slices.Contains(b.Ports(), c.ResultsPort) {
-				return c, fmt.Errorf("TUBISOFT_RESULTS_PORT %d is also a %s game port", c.ResultsPort, b.Definition.Info.Slug)
-			}
-		}
-	}
-	if c.GR2WorkerState != "" {
-		for i := range c.Games {
-			if c.Games[i].Definition.Info.Slug == "gr2" {
-				c.Games[i].Definition.Info.SupportsRooms = true
+				return c, fmt.Errorf("TUBISOFT_RESULTS_PORT %d is also a %s game port", c.ResultsPort, b.Info.Slug)
 			}
 		}
 	}
@@ -172,10 +164,10 @@ func LoadConfig(getenv func(string) (string, bool), defs []game.Definition) (Con
 
 // bindings ports games/registry.py: legacy un-prefixed port variables for
 // XIII, TUBISOFT_<SLUG>_* for every other title.
-func bindings(lookup func(name, def string) string, truthy func(string) string, defs []game.Definition, httpPort int) ([]Binding, error) {
-	known := make(map[string]game.Definition, len(defs))
-	for _, d := range defs {
-		known[d.Info.Slug] = d
+func bindings(lookup func(name, def string) string, truthy func(string) string, titles []game.Info, httpPort int) ([]Binding, error) {
+	known := make(map[string]game.Info, len(titles))
+	for _, info := range titles {
+		known[info.Slug] = info
 	}
 	var slugs []string
 	for _, s := range strings.Split(lookup("TUBISOFT_GAMES", "xiii"), ",") {
@@ -191,7 +183,7 @@ func bindings(lookup func(name, def string) string, truthy func(string) string, 
 	used := map[int]string{}
 	var result []Binding
 	for _, slug := range slugs {
-		def := known[slug]
+		info := known[slug]
 		prefix := "TUBISOFT_"
 		if slug != "xiii" {
 			prefix += strings.ToUpper(slug) + "_"
@@ -212,24 +204,24 @@ func bindings(lookup func(name, def string) string, truthy func(string) string, 
 			used[port] = name
 			return port, nil
 		}
-		b := Binding{Definition: def}
+		b := Binding{Info: info}
 		var err error
-		if b.RouterPort, err = claim("ROUTER", def.Info.DefaultPorts[0]); err != nil {
+		if b.RouterPort, err = claim("ROUTER", info.DefaultPorts[0]); err != nil {
 			return nil, err
 		}
-		if b.LauncherPort, err = claim("LAUNCHER", def.Info.DefaultPorts[1]); err != nil {
+		if b.LauncherPort, err = claim("LAUNCHER", info.DefaultPorts[1]); err != nil {
 			return nil, err
 		}
-		if b.NATPort, err = claim("NAT", def.Info.DefaultPorts[2]); err != nil {
+		if b.NATPort, err = claim("NAT", info.DefaultPorts[2]); err != nil {
 			return nil, err
 		}
-		if def.Info.ChatPort != 0 {
-			if b.ChatPort, err = claim("CHAT", def.Info.ChatPort); err != nil {
+		if info.ChatPort != 0 {
+			if b.ChatPort, err = claim("CHAT", info.ChatPort); err != nil {
 				return nil, err
 			}
 		}
 		// An unset or empty item keeps the title's text; a single space blanks it.
-		for i := range b.Definition.Info.News {
+		for i := range b.Info.News {
 			name := prefix + "NEWS_" + strconv.Itoa(i+1)
 			item := truthy(name)
 			if item == "" {
@@ -240,7 +232,7 @@ func bindings(lookup func(name, def string) string, truthy func(string) string, 
 			if len(item) > 512 || strings.ContainsFunc(item, func(r rune) bool { return r < ' ' || r > '~' }) {
 				return nil, fmt.Errorf("%s must be printable ASCII of at most 512 characters", name)
 			}
-			b.Definition.Info.News[i] = item
+			b.Info.News[i] = item
 		}
 		result = append(result, b)
 	}

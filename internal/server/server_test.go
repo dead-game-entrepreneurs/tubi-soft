@@ -20,9 +20,9 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/gr2"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/server"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
@@ -72,10 +72,11 @@ func TestOneStoreAuthenticatesBothGamesButHandoffsDoNotCrossTitles(t *testing.T)
 		env["TUBISOFT_"+role+"_PORT"] = strconv.Itoa(ports[i])
 		env["TUBISOFT_GR2_"+role+"_PORT"] = strconv.Itoa(ports[3+i])
 	}
+	titles, infos := server.Titles(xiii.Definition(), gr2.Definition())
 	cfg, err := app.LoadConfig(func(name string) (string, bool) {
 		v, ok := env[name]
 		return v, ok
-	}, []game.Definition{xiii.Definition(), gr2.Definition()})
+	}, infos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func TestOneStoreAuthenticatesBothGamesButHandoffsDoNotCrossTitles(t *testing.T)
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- server.Run(ctx, server.Options{Config: cfg, Store: store, Key: lobbytest.Key(t),
+		done <- server.Run(ctx, server.Options{Config: cfg, Titles: titles, Store: store, Key: servicetest.Key(t),
 			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Ready: func() { close(ready) }})
 	}()
 	t.Cleanup(func() {
@@ -114,23 +115,23 @@ func TestOneStoreAuthenticatesBothGamesButHandoffsDoNotCrossTitles(t *testing.T)
 		t.Fatalf("healthz %d", health.StatusCode)
 	}
 
-	dial := func(port int) *lobbytest.Client {
+	dial := func(port int) *servicetest.Client {
 		t.Helper()
 		conn, err := net.DialTimeout("tcp4", "127.0.0.1:"+strconv.Itoa(port), 2*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { conn.Close() })
-		return &lobbytest.Client{T: t, Conn: conn, Key: []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+		return &servicetest.Client{T: t, Conn: conn, Key: []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
 			Sender: 1, Receiver: 2}
 	}
-	connect := func(port int) *lobbytest.Client {
+	connect := func(port int) *servicetest.Client {
 		t.Helper()
 		c := dial(port)
 		c.Handshake()
 		return c
 	}
-	proxyClient := func(port int) *lobbytest.Client {
+	proxyClient := func(port int) *servicetest.Client {
 		t.Helper()
 		c := dial(port)
 		c.Sender, c.Receiver = 8, 11
@@ -144,7 +145,7 @@ func TestOneStoreAuthenticatesBothGamesButHandoffsDoNotCrossTitles(t *testing.T)
 	}
 	xiiiPort, gr2Port := ports[0], ports[3]
 	gr2Address := game.Strs("127.0.0.1", strconv.Itoa(gr2Port))
-	parent, err := gr2.New(gr2.Info).ParentLobby(0)
+	parent, err := gr2.NewLobbyCodec(gr2.Info, false).ParentLobby(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestOneStoreAuthenticatesBothGamesButHandoffsDoNotCrossTitles(t *testing.T)
 	header, fields := login.Receive()
 	if header.MessageType != 0x26 || len(fields) != 2 || !fields[0].Equal(gs.B([]byte{0x5d})) ||
 		!fields[1].IsList() || len(fields[1].Items) != 3 || !gs.EqualValues(fields[1].Items[1:], gr2Address) {
-		t.Fatalf("redirect 0x%02x %s", header.MessageType, lobbytest.Show(fields))
+		t.Fatalf("redirect 0x%02x %s", header.MessageType, servicetest.Show(fields))
 	}
 	ticket := fields[1].Items[0].Text
 	if len(ticket) > 15 {

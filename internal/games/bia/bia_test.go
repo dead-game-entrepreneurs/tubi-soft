@@ -3,16 +3,25 @@ package bia_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/rooms"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/gsconnect"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
+)
+
+// Other titles' products, for cross-product checks.
+const (
+	r6Product   = "RAINBOWSIX3PS2US"
+	xiiiProduct = "XIIIPS2US"
 )
 
 var session = func() []byte {
@@ -71,39 +80,55 @@ func biaQuery(appID, selection string, values []string, columns ...string) []gs.
 		gs.L(gs.L(game.Strs(columns...)...), gs.L(gs.S("GLOBAL_RANK")), gs.L()))}
 }
 
-func profile(t *testing.T) (*bia.Profile, *storage.Memory) {
+// newTitle assembles Road to Hill 30 on a fresh memory store.
+func newTitle(t *testing.T) (*titletest.Harness, *storage.Memory) {
 	t.Helper()
 	store := storage.NewMemory()
-	p, err := bia.New(game.Options{Info: bia.Info, Store: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p, store
+	return titletest.New(t, bia.Definition(), store), store
+}
+
+func codec(h *titletest.Harness) *bia.LobbyCodec { return h.Title.Lobby.Codec().(*bia.LobbyCodec) }
+
+func matchCodec(h *titletest.Harness) bia.MatchCodec {
+	return h.Title.Services.Match.Codec.(bia.MatchCodec)
 }
 
 func expect(t *testing.T, what string, got, want []gs.Value) {
 	t.Helper()
 	if !gs.EqualValues(got, want) {
-		t.Fatalf("%s = %s, want %s", what, lobbytest.Show(got), lobbytest.Show(want))
+		t.Fatalf("%s = %s, want %s", what, servicetest.Show(got), servicetest.Show(want))
 	}
 }
 
-func register(t *testing.T, p game.Profile, fields []gs.Value) *game.Room {
+// register creates a room through the title's lobby registry.
+func register(t *testing.T, h *titletest.Harness, fields []gs.Value) *lobby.Room {
 	t.Helper()
-	room, err := rooms.NewRegistry(nil).Register("shared", "192.0.2.2", fields, p)
+	var room *lobby.Room
+	var err error
+	h.Locked(func() { room, err = h.Title.Lobby.Register("shared", "192.0.2.2", fields) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	return room
 }
 
+func groupFields(t *testing.T, h *titletest.Harness, room *lobby.Room) []gs.Value {
+	t.Helper()
+	var fields []gs.Value
+	var err error
+	h.Locked(func() { fields, err = h.Title.Lobby.GroupFields(room) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
 func TestIdentityAndSectionedBootstrap(t *testing.T) {
-	p, _ := profile(t)
-	i := p.Info()
+	i := bia.Definition().Info
 	if i.Slug != "bia" || i.Product != "BROTHERSINARMSPS2US" || i.SDKVersion != "BIAPS2US1.0" || i.GameVersion != "1.0" {
 		t.Fatalf("identity %+v", i)
 	}
-	body := p.Bootstrap("192.0.2.1", 30030, 30031, "192.0.2.1", 30032, 0)
+	body := gsconnect.Body(&i, "192.0.2.1", 30030, 30031, "192.0.2.1", 30032, 0)
 	want := "[Servers]\r\nRouterIP0=192.0.2.1\r\nRouterPort0=30030\r\nRouterLauncherPort0=30031\r\n" +
 		"NATServerIP0=192.0.2.1\r\nNATServerPort0=30032\r\n"
 	if string(body) != want {
@@ -112,24 +137,37 @@ func TestIdentityAndSectionedBootstrap(t *testing.T) {
 }
 
 func TestCapabilities(t *testing.T) {
-	p, _ := profile(t)
-	i := p.Info()
-	if !i.SupportsDiscovery || !i.LobbyMembers || !i.SupportsRooms || !i.LobbyCreate || !i.CreatorRoomListing {
-		t.Fatalf("capabilities %+v", i)
+	h, _ := newTitle(t)
+	s := h.Title.Services
+	o := s.Lobby
+	if !o.Discovery || !o.Members || !o.Rooms || !o.LobbyCreate || !o.CreatorRoomListing {
+		t.Fatalf("capabilities %+v", o)
 	}
-	if i.ProfileCountryUpdate || !i.NoGameStarted || !i.NoOwnerGameStarted {
-		t.Fatalf("game started flags %+v", i)
+	if s.Friends.ProfileCountryUpdate || !o.NoGameStarted || !o.NoOwnerGameStarted {
+		t.Fatalf("game started flags %+v %+v", o, s.Friends)
 	}
-	if !i.NegativeRoomIDs || !i.FriendJoining || !i.NATAddressBigEndian || !i.SelfMemberEvent {
-		t.Fatalf("flags %+v", i)
+	if !o.NegativeRoomIDs || !o.FriendJoining || !s.NATBigEndian || !codec(h).BigEndianAddresses || !o.SelfMemberEvent {
+		t.Fatalf("flags %+v", o)
 	}
-	if xiii.Info.FriendJoining || xiii.Info.NATAddressBigEndian || i.ChatPort != 0 {
-		t.Fatal("XIII flags or chat port")
+	if o.SelfRoomMemberEvent || o.NoRoomJoinMemberResend || o.ProductRoomCatalog || codec(h).NoRefreshMemberResend {
+		t.Fatalf("defaults %+v", o)
 	}
-	if len(i.ProxyServices) != 1 || i.ProxyServices[0] != "ladderquery" {
-		t.Fatalf("proxy services %v", i.ProxyServices)
+	if s.Chat || bia.Info.ChatPort != 0 || s.HostChannel != nil || s.Relay != nil {
+		t.Fatal("chat, host channel or relay")
 	}
-	if p.RoomJoinFailure(&game.Room{}, "full") != nil {
+	if !s.Friends.Full || s.Friends.PlayerInfoID != nil || s.Router.AccountFailure != nil || s.Router.Notices == nil {
+		t.Fatalf("friends %+v", s.Friends)
+	}
+	if h.Title.Proxy == nil || !slices.Equal(s.Proxy.Services, []string{"ladderquery"}) || s.Proxy.SDKVersion != "BIAPS2US1.0" {
+		t.Fatalf("proxy %+v", s.Proxy)
+	}
+	if h.Title.Match == nil {
+		t.Fatal("match service")
+	}
+	if _, ok := s.Match.Ladder.(*bia.Ladder); !ok {
+		t.Fatalf("ladder %T", s.Match.Ladder)
+	}
+	if codec(h).RoomJoinFailure(&lobby.Room{}, "full") != nil {
 		t.Fatal("full room failure")
 	}
 }
@@ -139,7 +177,8 @@ func versus(name string, values ...string) gs.Value {
 }
 
 func TestMatchResultsAreValidatedAndAcknowledged(t *testing.T) {
-	p, _ := profile(t)
+	h, _ := newTitle(t)
+	p := matchCodec(h)
 	// Retail run 8's shape: [match, 0, entries].
 	entries := []gs.Value{versus("Winner", "1", "0", "5", "35", "2", "600", "1", "0"),
 		versus("Loser", "-1", "1", "5", "27", "3", "600", "0", "0")}
@@ -168,25 +207,27 @@ func TestMatchResultsAreValidatedAndAcknowledged(t *testing.T) {
 	if _, err := p.MatchResultsEvent("x", entries, gs.Value{}, nil); err == nil {
 		t.Fatal("bad match ID accepted")
 	}
-	room := register(t, p, biaCreate(create{}))
-	expect(t, "notice reply", p.RoomNoticeReply(room, 45), []gs.Value{gs.S("38"), gs.L(gs.S("45"), gs.L(gs.S(room.IDString()), gs.S("1")))})
-	if p.RoomNoticeReply(room, 44) != nil {
+	room := register(t, h, biaCreate(create{}))
+	c := codec(h)
+	expect(t, "notice reply", c.RoomNoticeReply(room, 45), []gs.Value{gs.S("38"), gs.L(gs.S("45"), gs.L(gs.S(room.IDString()), gs.S("1")))})
+	if c.RoomNoticeReply(room, 44) != nil {
 		t.Fatal("44 completed")
 	}
 }
 
 func TestRoomCreationNeeds80BytesOfSessionInfo(t *testing.T) {
-	p, _ := profile(t)
-	room := register(t, p, biaCreate(create{password: "pw"}))
+	h, _ := newTitle(t)
+	p := codec(h)
+	room := register(t, h, biaCreate(create{password: "pw"}))
 	if room.ID >= 0 {
 		t.Fatalf("room ID %d", room.ID)
 	}
 	if room.GroupType != "5" || room.MaxPlayers != "4" || string(room.Info) != string(session) || room.Password != "pw" {
 		t.Fatalf("room %+v", room.RoomSpec)
 	}
-	fields, err := room.GroupFields()
-	if err != nil || len(fields) != 20 || string(fields[10].Bytes) != string(session) || !fields[12].Is("4") {
-		t.Fatalf("group fields %s %v", lobbytest.Show(fields), err)
+	fields := groupFields(t, h, room)
+	if len(fields) != 20 || string(fields[10].Bytes) != string(session) || !fields[12].Is("4") {
+		t.Fatalf("group fields %s", servicetest.Show(fields))
 	}
 	result, _ := p.LobbyCreateResult(room)
 	expect(t, "create result", result, game.Strs(room.IDString(), "", "1"))
@@ -195,9 +236,6 @@ func TestRoomCreationNeeds80BytesOfSessionInfo(t *testing.T) {
 	room.Info = info
 	if got := p.HostEndpoint(room, "198.51.100.7"); got != "peer:7777" {
 		t.Fatalf("host endpoint %q", got)
-	}
-	if got := xiii.New(xiii.Info).HostEndpoint(room, "198.51.100.7"); got != "unknown" {
-		t.Fatalf("XIII host endpoint %q", got)
 	}
 	joined, _ := p.RoomJoinResult(room)
 	expect(t, "join result", joined, game.Strs(room.IDString(), ""))
@@ -208,7 +246,7 @@ func TestRoomCreationNeeds80BytesOfSessionInfo(t *testing.T) {
 	for i, fields := range [][]gs.Value{
 		biaCreate(create{info: []byte{}}), biaCreate(create{info: make([]byte, 81)}), biaCreate(create{players: "5"}),
 		biaCreate(create{players: "1"}), biaCreate(create{name: "\x01"}), biaCreate(create{password: strings.Repeat("x", 33)}),
-		biaCreate(create{product: "RAINBOWSIX3PS2US"}), biaCreate(create{})[:10],
+		biaCreate(create{product: r6Product}), biaCreate(create{})[:10],
 		append([]gs.Value{gs.S("2")}, biaCreate(create{})[1:]...),
 	} {
 		if _, err := p.Registration(fields, "192.0.2.2"); err == nil {
@@ -223,8 +261,9 @@ func TestRoomCreationNeeds80BytesOfSessionInfo(t *testing.T) {
 }
 
 func TestOwnerRoomUpdatesAndReports(t *testing.T) {
-	p, _ := profile(t)
-	room := register(t, p, biaCreate(create{}))
+	h, _ := newTitle(t)
+	p := codec(h)
+	room := register(t, h, biaCreate(create{}))
 	rid := gs.S(room.IDString())
 	update := func(subtype int, values ...gs.Value) ([]gs.Value, error) { return p.RoomUpdate(room, subtype, values) }
 	for _, c := range []struct {
@@ -275,13 +314,8 @@ func TestOwnerRoomUpdatesAndReports(t *testing.T) {
 			t.Fatalf("update %d accepted", c.subtype)
 		}
 	}
-	if len(p.Info().RoomNoticeSubtypes) != 5 {
-		t.Fatalf("notice subtypes %v", p.Info().RoomNoticeSubtypes)
-	}
-	for i, s := range []int{34, 35, 44, 45, 70} {
-		if p.Info().RoomNoticeSubtypes[i] != s {
-			t.Fatalf("notice subtypes %v", p.Info().RoomNoticeSubtypes)
-		}
+	if notices := h.Title.Services.Lobby.RoomNoticeSubtypes; !slices.Equal(notices, []int{34, 35, 44, 45, 70}) {
+		t.Fatalf("notice subtypes %v", notices)
 	}
 	if err := p.RoomNotice(room, 34, []gs.Value{rid}); err != nil {
 		t.Fatal(err)
@@ -289,39 +323,41 @@ func TestOwnerRoomUpdatesAndReports(t *testing.T) {
 	if err := p.RoomNotice(room, 34, game.Strs("999")); err == nil {
 		t.Fatal("other room's notice accepted")
 	}
-	started, _ := p.MatchStartedEvent(room, 7)
+	started, _ := matchCodec(h).MatchStartedEvent(room, 7)
 	expect(t, "match started", started, []gs.Value{gs.S("62"), gs.L(rid, gs.S("7"))})
 }
 
 func TestDiscoveryUsesItsOwnProductAndFourteenFieldFolder(t *testing.T) {
-	p, _ := profile(t)
+	h, _ := newTitle(t)
+	p := codec(h)
 	if err := p.DiscoveryLogin(game.Strs(bia.Info.Product)); err != nil {
 		t.Fatal(err)
 	}
-	for _, fields := range [][]gs.Value{nil, game.Strs("RAINBOWSIX3PS2US"), game.Strs(xiii.Info.Product), game.Strs(bia.Info.Product, "extra")} {
+	for _, fields := range [][]gs.Value{nil, game.Strs(r6Product), game.Strs(xiiiProduct), game.Strs(bia.Info.Product, "extra")} {
 		if err := p.DiscoveryLogin(fields); err == nil {
-			t.Fatalf("discovery %s accepted", lobbytest.Show(fields))
+			t.Fatalf("discovery %s accepted", servicetest.Show(fields))
 		}
 	}
 	folder, _ := p.ParentLobby(3)
 	if len(folder) != 14 || !folder[1].Is("Brothers in Arms") || !folder[9].Is(bia.Info.Product) ||
 		len(folder[10].Bytes) != 0 || !folder[12].Is("100") || !folder[13].Is("3") || len(folder[1].Text) >= 33 {
-		t.Fatalf("folder %s", lobbytest.Show(folder))
+		t.Fatalf("folder %s", servicetest.Show(folder))
 	}
 }
 
 func TestMOTDLanguagesAndOverrides(t *testing.T) {
-	p, _ := profile(t)
+	h, _ := newTitle(t)
+	notices := h.Title.Services.Router.Notices
 	for _, language := range []string{"en", "fr", "de", "it", "es"} {
-		notices, err := p.LoginNotices(game.Strs(language))
+		got, err := notices(game.Strs(language))
 		if err != nil {
 			t.Fatal(err)
 		}
-		expect(t, "notices", notices, game.Strs(bia.Info.News[0], bia.Info.News[1]))
+		expect(t, "notices", got, game.Strs(bia.Info.News[0], bia.Info.News[1]))
 	}
 	for _, fields := range [][]gs.Value{nil, game.Strs("ge"), game.Strs("en", "extra"), {gs.B([]byte("en"))}} {
-		if _, err := p.LoginNotices(fields); err == nil {
-			t.Fatalf("notices %s accepted", lobbytest.Show(fields))
+		if _, err := notices(fields); err == nil {
+			t.Fatalf("notices %s accepted", servicetest.Show(fields))
 		}
 	}
 	for _, item := range bia.Info.News {
@@ -329,19 +365,17 @@ func TestMOTDLanguagesAndOverrides(t *testing.T) {
 			t.Fatalf("news %q", item)
 		}
 	}
-	// TUBISOFT_BIA_NEWS_2 reaches the factory through Options.Info.
-	info := bia.Info
-	info.News[1] = "Maintenance tonight."
-	overridden, err := bia.New(game.Options{Info: info})
-	if err != nil {
-		t.Fatal(err)
-	}
-	notices, _ := overridden.LoginNotices(game.Strs("en"))
-	expect(t, "overridden notices", notices, game.Strs(bia.Info.News[0], "Maintenance tonight."))
+	// TUBISOFT_BIA_NEWS_2 reaches Build through Env.Info.
+	d := bia.Definition()
+	d.Info.News[1] = "Maintenance tonight."
+	overridden := titletest.New(t, d, nil)
+	got, _ := overridden.Title.Services.Router.Notices(game.Strs("en"))
+	expect(t, "overridden notices", got, game.Strs(bia.Info.News[0], "Maintenance tonight."))
 }
 
 func TestParentJoinAndIts12BytePlayerRecord(t *testing.T) {
-	p, _ := profile(t)
+	h, _ := newTitle(t)
+	p := codec(h)
 	result, err := p.JoinParentLobby(game.Strs("1", "", "0"))
 	if err != nil {
 		t.Fatal(err)
@@ -349,7 +383,7 @@ func TestParentJoinAndIts12BytePlayerRecord(t *testing.T) {
 	expect(t, "join", result, game.Strs("1", ""))
 	for _, fields := range [][]gs.Value{nil, game.Strs("2", "", "0"), game.Strs("1", "secret", "0"), {gs.S("1"), gs.S(""), gs.B([]byte("0"))}} {
 		if _, err := p.JoinParentLobby(fields); err == nil {
-			t.Fatalf("join %s accepted", lobbytest.Show(fields))
+			t.Fatalf("join %s accepted", servicetest.Show(fields))
 		}
 	}
 	record := span(0, 12)
@@ -381,19 +415,20 @@ func TestPlayerDataEndpointIsLoggedWithoutTheAddress(t *testing.T) {
 		{append([]byte{198, 51, 100, 7}, port...), "198.51.100.7", true, "other:7777"},
 	}
 	for _, c := range cases {
-		if got := game.EndpointShape(c.record, c.peer, c.big); got != c.want {
+		if got := lobby.EndpointShape(c.record, c.peer, c.big); got != c.want {
 			t.Fatalf("endpoint %v = %q, want %q", c.record, got, c.want)
 		}
 	}
-	p, _ := profile(t)
-	if got := p.PlayerEndpoint(append([]byte{7, 100, 51, 198}, port...), "198.51.100.7"); got != "peer:7777" {
+	h, _ := newTitle(t)
+	if got := codec(h).PlayerEndpoint(append([]byte{7, 100, 51, 198}, port...), "198.51.100.7"); got != "peer:7777" {
 		t.Fatalf("player endpoint %q", got)
 	}
 }
 
 func TestRoomDataChangeAnnouncesTheRoom(t *testing.T) {
-	p, _ := profile(t)
-	room := register(t, p, biaCreate(create{}))
+	h, _ := newTitle(t)
+	p := codec(h)
+	room := register(t, h, biaCreate(create{}))
 	rid := gs.S(room.IDString())
 	if _, err := p.RoomUpdate(room, 31, []gs.Value{rid, gs.S("64"), gs.B(span(1, 81))}); err != nil {
 		t.Fatal(err)
@@ -402,8 +437,8 @@ func TestRoomDataChangeAnnouncesTheRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields, _ := room.GroupFields()
-	expect(t, "room event", event, []gs.Value{gs.S("53"), gs.L(rid, gs.S("64"), gs.L(fields...))})
+	// The record is the one the lobby lists.
+	expect(t, "room event", event, []gs.Value{gs.S("53"), gs.L(rid, gs.S("64"), gs.L(groupFields(t, h, room)...))})
 	for _, subtype := range []int{15, 17, 33} {
 		if event, _ := p.RoomUpdateEvent(room, subtype); event != nil {
 			t.Fatalf("event for %d", subtype)
@@ -412,18 +447,20 @@ func TestRoomDataChangeAnnouncesTheRoom(t *testing.T) {
 }
 
 func TestFriendPresenceAllowsJoining(t *testing.T) {
-	p, _ := profile(t)
+	h, _ := newTitle(t)
+	presence := h.Title.Services.Friends.Presence
 	// GS 8 maps to BiA 5 (lobby joinable), 9 to 7 (game joinable).
-	if status, product := p.FriendPresence(false); status != 8 || product != bia.Info.Product {
+	if status, product := presence(false); status != 8 || product != bia.Info.Product {
 		t.Fatal("lobby presence")
 	}
-	if status, product := p.FriendPresence(true); status != 9 || product != bia.Info.Product {
+	if status, product := presence(true); status != 9 || product != bia.Info.Product {
 		t.Fatal("room presence")
 	}
 }
 
 func TestGroupRefreshAndFriendLocations(t *testing.T) {
-	p, _ := profile(t)
+	h, _ := newTitle(t)
+	p := codec(h)
 	// Tick's timed refresh gets the lobby record only; JoinLobbyReply's
 	// refresh (0x1c0) gets the rooms followed by the members.
 	if children, resend, _ := p.GroupRefresh(game.Strs("1", "64")); children || resend {
@@ -435,20 +472,21 @@ func TestGroupRefreshAndFriendLocations(t *testing.T) {
 	if refreshFlags(p, game.Strs("1", "64")) != "256" {
 		t.Fatal("refresh flags")
 	}
-	inLobby := &game.LobbyMember{Name: "Fixture", Product: bia.Info.Product, Address: "192.0.2.1", Group: "1", Lobby: "1"}
-	inRoom := &game.LobbyMember{Name: "Fixture", Product: bia.Info.Product, Address: "192.0.2.1", Group: "-1000", Lobby: "1"}
+	inLobby := &lobby.LobbyMember{Name: "Fixture", Product: bia.Info.Product, Address: "192.0.2.1", Group: "1", Lobby: "1"}
+	inRoom := &lobby.LobbyMember{Name: "Fixture", Product: bia.Info.Product, Address: "192.0.2.1", Group: "-1000", Lobby: "1"}
 	got, _ := p.FriendLocation(inLobby)
 	expect(t, "lobby location", got, []gs.Value{gs.L(gs.S("1"), gs.S("1"))})
 	got, _ = p.FriendLocation(inRoom)
 	expect(t, "room location", got, []gs.Value{gs.L(gs.S("1"), gs.S("1")), gs.L(gs.S("1"), gs.S("-1000"))})
-	if _, err := xiii.New(xiii.Info).FriendLocation(inLobby); !errors.Is(err, game.ErrUnsupported) {
-		t.Fatal("XIII friend location")
+	if _, err := p.LauncherGroups(); !errors.Is(err, game.ErrUnsupported) {
+		t.Fatal("launcher groups")
 	}
 }
 
 func TestMemberEventsMatchTheReaders(t *testing.T) {
-	p, _ := profile(t)
-	member := &game.LobbyMember{Name: "Fixture", Product: bia.Info.Product, Address: "192.0.2.5", Group: "1", Lobby: "1",
+	h, _ := newTitle(t)
+	p := codec(h)
+	member := &lobby.LobbyMember{Name: "Fixture", Product: bia.Info.Product, Address: "192.0.2.5", Group: "1", Lobby: "1",
 		Info: make([]byte, 12)}
 	event, _ := p.LobbyMemberEvent(member)
 	expect(t, "member event", event, []gs.Value{gs.S("50"), gs.L(gs.S("Fixture"), gs.S("0"), gs.S("1"), gs.S("192.0.2.5"),
@@ -461,24 +499,24 @@ func TestMemberEventsMatchTheReaders(t *testing.T) {
 }
 
 func TestRankingQueriesGetTheEmptyTable(t *testing.T) {
-	p, _ := profile(t)
-	table, err := p.RankingTable(biaQuery("5", "3", nil), "x")
+	ranking := func(fields []gs.Value) ([]gs.Value, error) { return bia.DefaultRanking(bia.Info.Product, fields) }
+	table, err := ranking(biaQuery("5", "3", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	expect(t, "table", table, []gs.Value{gs.S("1"), gs.L(gs.S("5"), gs.S("0"), gs.L(), gs.L())})
-	around, err := p.RankingTable(biaQuery("6", "1", nil, "GLOBAL_RANK", "ALIAS", "SCORE", "ACCURACY"), "x")
+	around, err := ranking(biaQuery("6", "1", nil, "GLOBAL_RANK", "ALIAS", "SCORE", "ACCURACY"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	expect(t, "around", around, []gs.Value{gs.S("1"), gs.L(gs.S("6"), gs.S("0"), gs.L(), gs.L())})
 	otherProduct := biaQuery("1", "3", nil)
-	otherProduct[1].Items[1] = gs.S("RAINBOWSIX3PS2US")
+	otherProduct[1].Items[1] = gs.S(r6Product)
 	short := biaQuery("1", "3", nil)
 	short[1].Items = short[1].Items[:5]
 	for i, fields := range [][]gs.Value{otherProduct, biaQuery("1", "4", nil),
 		{gs.S("2"), biaQuery("1", "3", nil)[1]}, short, game.Strs("1", "x")} {
-		if _, err := p.RankingTable(fields, "x"); err == nil {
+		if _, err := ranking(fields); err == nil {
 			t.Fatalf("query %d accepted", i)
 		}
 	}
@@ -506,13 +544,14 @@ func TestIncrementsFollowTypeTeamAndStatus(t *testing.T) {
 
 func TestMatchesAccumulateAndRankByScore(t *testing.T) {
 	ctx := context.Background()
-	p, store := profile(t)
+	h, store := newTitle(t)
 	for _, name := range []string{"Able", "Baker"} {
 		if ok, err := store.CreateAccount(ctx, name, "fixture-only"); err != nil || !ok {
 			t.Fatal(err)
 		}
 	}
-	ladder := p.MatchLadder()
+	ladder := h.Title.Services.Match.Ladder
+	rankings := h.Title.Services.Proxy.Rankings
 	entries := []gs.Value{versus("Able", "1", "3", "1", "20", "10", "300", "1", "1"),
 		versus("Baker", "-1", "1", "3", "10", "2", "300", "0", "1"),
 		versus("NoAccount", "0", "0", "0", "0", "0", "300", "0", "1")}
@@ -535,23 +574,23 @@ func TestMatchesAccumulateAndRankByScore(t *testing.T) {
 	if able[0] != 6 || able[1] != 6 || able[6] != 2 || able[7] != 2 || able[5] != 50 || able[12] != 600 {
 		t.Fatalf("able %v", able)
 	}
-	board, err := p.Ladder().Board(ctx)
+	board, err := ladder.(*bia.Ladder).Board(ctx)
 	if err != nil || len(board) != 2 || board[0].Name != "Able" || board[1].Name != "Baker" {
 		t.Fatalf("board %+v %v", board, err)
 	}
 	// Top list (type 3) and around-me (type 1) answer with every column, the
 	// requested ones first; an unranked player keeps the empty table.
-	top, err := p.LadderRankingTable(ctx, biaQuery("5", "3", nil), "x")
+	top, err := rankings(ctx, biaQuery("5", "3", nil), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reply := top[1].Items
 	if !reply[0].Is("5") || !reply[1].Is("2") {
-		t.Fatalf("top %s", lobbytest.Show(top))
+		t.Fatalf("top %s", servicetest.Show(top))
 	}
 	header := reply[2].Items
 	if len(header) != len(bia.Columns) {
-		t.Fatalf("header %s", lobbytest.Show(header))
+		t.Fatalf("header %s", servicetest.Show(header))
 	}
 	expect(t, "header", header[:3], []gs.Value{gs.L(game.Strs("GLOBAL_RANK", "GLOBAL_RANK")...),
 		gs.L(game.Strs("ALIAS", "ALIAS")...), gs.L(game.Strs("SCORE", "SCORE")...)})
@@ -565,31 +604,39 @@ func TestMatchesAccumulateAndRankByScore(t *testing.T) {
 			}
 		}
 	}
-	mine, err := p.LadderRankingTable(ctx, biaQuery("6", "1", []string{"able", "1"}), "x")
+	mine, err := rankings(ctx, biaQuery("6", "1", []string{"able", "1"}), "x")
 	if err != nil || len(mine[1].Items[3].Items) != 1 {
-		t.Fatalf("mine %s %v", lobbytest.Show(mine), err)
+		t.Fatalf("mine %s %v", servicetest.Show(mine), err)
 	}
 	expect(t, "my row", mine[1].Items[3].Items[0].Items[:3], game.Strs("1", "Able", "6"))
-	unranked, err := p.LadderRankingTable(ctx, biaQuery("7", "1", []string{"Nobody", "1"}), "x")
+	unranked, err := rankings(ctx, biaQuery("7", "1", []string{"Nobody", "1"}), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	expect(t, "unranked", unranked, []gs.Value{gs.S("1"), gs.L(gs.S("7"), gs.S("0"), gs.L(), gs.L())})
-	unknown, _ := p.LadderRankingTable(ctx, biaQuery("8", "3", nil, "ALIAS", "NOPE"), "x")
+	unknown, _ := rankings(ctx, biaQuery("8", "3", nil, "ALIAS", "NOPE"), "x")
 	expect(t, "unknown column", unknown, []gs.Value{gs.S("1"), gs.L(gs.S("8"), gs.S("0"), gs.L(), gs.L())})
 }
 
 func TestStoreWithoutLaddersIsRefused(t *testing.T) {
-	if _, err := bia.New(game.Options{Info: bia.Info, Store: accountsOnly{storage.NewMemory()}}); err == nil {
+	d := bia.Definition()
+	if _, err := d.Build(title.Env{Info: d.Info, Store: accountsOnly{storage.NewMemory()}}); err == nil {
 		t.Fatal("store without ladders accepted")
 	}
-	p, err := bia.New(game.Options{Info: bia.Info})
-	if err != nil || p.MatchLadder() != nil {
-		t.Fatalf("no store: %v", err)
+	// Without a store there is no ladder: results are relayed, not kept, and
+	// ranking queries get the empty table.
+	svcs, err := d.Build(title.Env{Info: d.Info})
+	if err != nil || svcs.Match == nil || svcs.Match.Ladder != nil {
+		t.Fatalf("no store: %+v %v", svcs.Match, err)
 	}
+	table, err := svcs.Proxy.Rankings(context.Background(), biaQuery("5", "3", nil), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "table", table, []gs.Value{gs.S("1"), gs.L(gs.S("5"), gs.S("0"), gs.L(), gs.L())})
 }
 
-type accountsOnly struct{ storage.Accounts }
+type accountsOnly struct{ storage.Store }
 
 func refreshFlags(p interface {
 	GroupRefreshFlags([]gs.Value) (string, error)

@@ -2,7 +2,7 @@
 
 ## ubi-gs
 
-The experimental GS reliable-datagram handshake in `internal/srp`
+The experimental GS reliable-datagram handshake in `internal/service/hostchannel` and `internal/protocol/srp`
 was developed with reference to [ubi-gs](https://github.com/michal-kapala/ubi-gs),
 which is distributed under the following license:
 

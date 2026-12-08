@@ -1,0 +1,134 @@
+package lobby
+
+import (
+	"context"
+	"strconv"
+
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+)
+
+// fields decodes a plain message with a body; an empty body is not ours.
+func fields(m *service.Message) ([]gs.Value, bool, error) {
+	if m.Empty() {
+		return nil, false, nil
+	}
+	f, err := m.Fields()
+	if err != nil {
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+// handleLogin is 0xd2, the lobby-server login: [user, room] logs in a
+// room's host, [user, lobby, ...] a discovery client. Either redeems the
+// router's handoff for this IP and account.
+func (l *Service) handleLogin(_ context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
+	f, ok, err := fields(m)
+	if err != nil {
+		return service.Close, err
+	}
+	if !ok || len(f) < 2 || !f[0].IsString() || !(f[1].IsString() || f[1].IsBinary()) {
+		return service.Pass, nil
+	}
+	h := m.Header
+	if len(f) == 2 {
+		err = l.requireRooms()
+	} else {
+		err = l.requireDiscovery()
+	}
+	if err != nil {
+		return service.Close, err
+	}
+	if !l.handoffs.Take(s.Peer, f[0].Text) {
+		s.Log.Info("lobby server login rejected: no pending handoff", "peer", s.PeerAddr)
+		return service.Close, nil
+	}
+	st := state(s)
+	if len(f) == 2 {
+		if !f[1].IsString() || !isDecimal(f[1].Text) {
+			s.Log.Info("host lobby login rejected: invalid room id", "peer", s.PeerAddr)
+			return service.Close, nil
+		}
+		id, err := strconv.Atoi(f[1].Text)
+		if err != nil {
+			return service.Close, nil
+		}
+		owner := storage.Fold(f[0].Text)
+		candidate := l.Activate(id, owner, s.Peer)
+		if candidate == nil {
+			s.Log.Info("host lobby login rejected: room ownership mismatch", "peer", s.PeerAddr)
+			return service.Close, nil
+		}
+		if st.hostRoom != nil && st.hostRoom != candidate {
+			l.UnbindHost(st.hostRoom, s)
+		}
+		st.hostRoom = candidate
+		l.BindHost(candidate, owner, s.Peer, s)
+	}
+	if err := s.Reply(h, service.Success, gs.S("210"), gs.L(f[1])); err != nil {
+		return service.Close, err
+	}
+	s.User = f[0].Text
+	s.Log.Info("lobby server login accepted", "peer", s.PeerAddr)
+	st.lobbyLoggedIn = true
+	st.joinedParent = false
+	st.parentInfo = nil
+	return service.Keep, nil
+}
+
+// handleGroups is the launcher's 0xd9: parent group records, followed by an
+// implicit end.
+func (l *Service) handleGroups(_ context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
+	if !s.OnLauncher() || s.Account == "" {
+		return service.Pass, nil
+	}
+	f, ok, err := fields(m)
+	if err != nil {
+		return service.Close, err
+	}
+	if !ok || len(f) != 2 || !allStrings(f) {
+		return service.Pass, nil
+	}
+	groups, err := l.opts.Codec.LauncherGroups()
+	if err != nil {
+		return service.Close, err
+	}
+	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0xd9}), gs.L(groups...)); err != nil {
+		return service.Close, err
+	}
+	s.Log.Info("experimental launcher parent list sent", "peer", s.PeerAddr)
+	return service.Keep, nil
+}
+
+// handleRegistration is the launcher's 0xd5 room registration: the room
+// waits for its host's lobby or host-channel login, which the granted
+// handoff allows.
+func (l *Service) handleRegistration(_ context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
+	if !s.OnLauncher() || s.Account == "" {
+		return service.Pass, nil
+	}
+	f, ok, err := fields(m)
+	if err != nil {
+		return service.Close, err
+	}
+	if !ok {
+		return service.Pass, nil
+	}
+	if len(f) == 3 && f[2].IsList() {
+		s.Log.Info("registration structure", "peer", s.PeerAddr, "field_types", kinds(f[2].Items))
+	}
+	room, err := l.Register(s.Account, s.Peer, f)
+	if err != nil {
+		s.Log.Info("registration rejected", "peer", s.PeerAddr, "reason", err.Error())
+		return service.Close, nil
+	}
+	l.handoffs.Grant(s.Peer, s.Account, room.PendingUntil)
+	if err := s.Reply(m.Header, service.Success, gs.B([]byte{0xd5}), gs.L(gs.S(l.rt.WaitHost),
+		gs.S(strconv.Itoa(l.rt.WaitPort)), gs.S(room.IDString()), gs.S(""))); err != nil {
+		return service.Close, err
+	}
+	s.Log.Info("local room registered; awaiting host login", "peer", s.PeerAddr, "id", room.ID)
+	return service.Keep, nil
+}

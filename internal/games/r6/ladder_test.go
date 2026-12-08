@@ -18,8 +18,9 @@ import (
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/proxy"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/proxy"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
 )
 
 type entryOpts struct {
@@ -203,18 +204,21 @@ func eachStore(t *testing.T, run func(*testing.T, ladderStore)) {
 	t.Run("Postgres", func(t *testing.T) { run(t, testPostgres(t)) })
 }
 
-func storedLadder(t *testing.T, store ladderStore) (*Profile, *Ladder) {
+// storedLadder assembles R6 on store and returns it with its match ladder.
+func storedLadder(t *testing.T, store ladderStore) (*titletest.Harness, *Ladder) {
 	t.Helper()
 	for _, name := range []string{"LadderOne", "LadderTwo"} {
 		if ok, err := store.CreateAccount(context.Background(), name, "fixture-only"); err != nil || !ok {
 			t.Fatalf("create %s: %v", name, err)
 		}
 	}
-	p, err := New(game.Options{Info: Info, Store: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p, p.Ladder()
+	h := titletest.New(t, Definition(), store)
+	return h, h.Title.Services.Match.Ladder.(*Ladder)
+}
+
+// rankings is the title's proxy ranking hook.
+func rankings(h *titletest.Harness) func(context.Context, []gs.Value, string) ([]gs.Value, error) {
+	return h.Title.Services.Proxy.Rankings
 }
 
 type row struct {
@@ -324,9 +328,9 @@ func setFilters(fields []gs.Value, filters ...gs.Value) []gs.Value {
 	return fields
 }
 
-func table(t *testing.T, p *Profile, fields []gs.Value) []gs.Value {
+func table(t *testing.T, h *titletest.Harness, fields []gs.Value) []gs.Value {
 	t.Helper()
-	result, err := p.LadderRankingTable(context.Background(), fields, "x")
+	result, err := rankings(h)(context.Background(), fields, "x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +363,7 @@ func checkTable(t *testing.T, got []gs.Value, want ...gs.Value) {
 func TestRankingQueriesReadTheStoredLadder(t *testing.T) {
 	eachStore(t, func(t *testing.T, store ladderStore) {
 		ctx := context.Background()
-		p, l := storedLadder(t, store)
+		h, l := storedLadder(t, store)
 		if _, err := l.Record(ctx, []gs.Value{entry("LadderOne", 5, entryOpts{kills: 3, deaths: 2}), entry("LadderTwo", 6, entryOpts{kills: 1})}, gs.S("3")); err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +371,7 @@ func TestRankingQueriesReadTheStoredLadder(t *testing.T) {
 		fields := setSelection(setLadder(r6Query(5, "2", columns...), "3"), "laddertwo", "Unplayed")
 		// Requested columns come first; the rest follow (top-list parser
 		// 0x00485410 also reads COUNTRY_ID, which it does not request).
-		tab, err := p.LadderRankingTable(ctx, fields, "laddertwo")
+		tab, err := rankings(h)(ctx, fields, "laddertwo")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,7 +390,7 @@ func TestRankingQueriesReadTheStoredLadder(t *testing.T) {
 			t.Fatalf("self rows %v", got)
 		}
 		top := setLadder(r6Query(6, "3", "ALIAS", "GLOBAL_RANK", "RATING"), "3")
-		tab = table(t, p, top)
+		tab = table(t, h, top)
 		found := false
 		for _, c := range tab[1].Items[2].Items {
 			found = found || gs.L(gs.S("COUNTRY_ID"), gs.S("COUNTRY_ID")).Equal(c)
@@ -398,12 +402,12 @@ func TestRankingQueriesReadTheStoredLadder(t *testing.T) {
 			t.Fatalf("top rows %v", got)
 		}
 		around := setSelection(setLadder(r6Query(7, "1", "ALIAS", "GLOBAL_RANK"), "0"), "laddertwo", "1")
-		if got := rowPrefixes(table(t, p, around), 2); !reflect.DeepEqual(got, [][]string{{"LadderTwo", "2"}}) {
+		if got := rowPrefixes(table(t, h, around), 2); !reflect.DeepEqual(got, [][]string{{"LadderTwo", "2"}}) {
 			t.Fatalf("around rows %v", got)
 		}
 		// My Rank and the ladder screens send no columns: all are returned.
 		mine := setSelection(setLadder(r6Query(9, "1"), "3"), "ladderone", "1")
-		tab = table(t, p, mine)
+		tab = table(t, h, mine)
 		var names []string
 		for _, c := range tab[1].Items[2].Items {
 			names = append(names, c.Items[0].Text)
@@ -424,45 +428,45 @@ func TestRankingQueriesReadTheStoredLadder(t *testing.T) {
 			}
 		}
 		browse := setLadder(r6Query(10, "3"), "0")
-		if n := len(table(t, p, browse)[1].Items[3].Items); n != 2 {
+		if n := len(table(t, h, browse)[1].Items[3].Items); n != 2 {
 			t.Fatalf("browse rows %d", n)
 		}
 		// Empty ladders and unranked players keep the empty form.
 		empty := r6Query(8, "3", "ALIAS", "GLOBAL_RANK", "RATING")
-		checkTable(t, table(t, p, empty), gs.S("1"), gs.L(gs.S("8"), gs.S("0"), gs.L(), gs.L()))
+		checkTable(t, table(t, h, empty), gs.S("1"), gs.L(gs.S("8"), gs.S("0"), gs.L(), gs.L()))
 		// COUNTRY_ID is the numeric ID of the stored profile code.
 		for name, code := range map[string]string{"LadderOne": "ca", "LadderTwo": "us"} {
 			if ok, err := store.SetCountry(ctx, name, code); err != nil || !ok {
 				t.Fatalf("set country: %v", err)
 			}
 		}
-		if cell := table(t, p, mine)[1].Items[3].Items[0].Items[14]; !cell.Is("153") {
+		if cell := table(t, h, mine)[1].Items[3].Items[0].Items[14]; !cell.Is("153") {
 			t.Fatalf("country %v", cell)
 		}
 		// A COUNTRY_ID filter keeps that country's rows and global ranks.
 		us := setFilters(setLadder(r6Query(11, "3", "ALIAS", "GLOBAL_RANK", "COUNTRY_ID"), "3"), countryFilter(309, 0))
-		if got := rowPrefixes(table(t, p, us), 3); !reflect.DeepEqual(got, [][]string{{"LadderTwo", "2", "309"}}) {
+		if got := rowPrefixes(table(t, h, us), 3); !reflect.DeepEqual(got, [][]string{{"LadderTwo", "2", "309"}}) {
 			t.Fatalf("filtered %v", got)
 		}
 		around = setFilters(setSelection(setLadder(r6Query(12, "1", "ALIAS", "GLOBAL_RANK"), "3"), "laddertwo", "1"), countryFilter(309, 0))
-		if got := rowPrefixes(table(t, p, around), 2); !reflect.DeepEqual(got, [][]string{{"LadderTwo", "2"}}) {
+		if got := rowPrefixes(table(t, h, around), 2); !reflect.DeepEqual(got, [][]string{{"LadderTwo", "2"}}) {
 			t.Fatalf("filtered around %v", got)
 		}
 		around = setSelection(around, "ladderone", "1")
-		checkTable(t, table(t, p, around), gs.S("1"), gs.L(gs.S("12"), gs.S("0"), gs.L(), gs.L()))
+		checkTable(t, table(t, h, around), gs.S("1"), gs.L(gs.S("12"), gs.S("0"), gs.L(), gs.L()))
 		us = setFilters(us, countryFilter(0, 0))
-		if n := len(table(t, p, us)[1].Items[3].Items); n != 2 {
+		if n := len(table(t, h, us)[1].Items[3].Items); n != 2 {
 			t.Fatalf("No Limit rows %d", n)
 		}
 		us = setFilters(us, gs.B([]byte("COUNTRY_ID")))
-		checkTable(t, table(t, p, us), gs.S("1"), gs.L(gs.S("11"), gs.S("0"), gs.L(), gs.L()))
+		checkTable(t, table(t, h, us), gs.S("1"), gs.L(gs.S("11"), gs.S("0"), gs.L(), gs.L()))
 		// The proxy answers R6 queries from the stored ladder.
-		reply, err := proxy.QueryReply(ctx, p, []gs.Value{gs.S("1281"), gs.S("4"), gs.L(top...)}, "x", nil)
+		reply, err := proxy.QueryReply(ctx, []gs.Value{gs.S("1281"), gs.S("4"), gs.L(top...)}, "x", rankings(h))
 		if err != nil || !gs.EqualValues(reply[2].Items[1].Items[1].Items[3].Items[0].Items[:3], game.Strs("LadderOne", "1", "1016")) {
 			t.Fatalf("proxy reply %v %v", reply, err)
 		}
 		// Invalid queries are still rejected by the title's validation.
-		if _, err := p.LadderRankingTable(ctx, query(1, "GHOSTRECON2PS2", "2", "ALIAS"), "x"); err == nil {
+		if _, err := rankings(h)(ctx, query(1, "GHOSTRECON2PS2", "2", "ALIAS"), "x"); err == nil {
 			t.Fatal("foreign product answered")
 		}
 	})

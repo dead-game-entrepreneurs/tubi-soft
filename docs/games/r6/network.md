@@ -797,7 +797,7 @@ that choose between them are **Pending**.
 
 The retail client did not use this launcher path. It creates games with
 lobby operation 12 and joins them with operation 24 (see Creating a game and
-Player counts and joining), so `SupportsRooms` is now true for R6. XIII's
+Player counts and joining), so R6 composes the lobby with `Rooms` and `LobbyCreate` enabled. XIII's
 group flag `0x08`, four-byte player port and member-event layout are not
 reused.
 
@@ -836,7 +836,7 @@ curl --noproxy '*' 'http://127.0.0.1:18080/gsinit.php?dp=RAINBOWSIX3PS2US'
 ```
 
 `internal/games/r6/r6_test.go` covers the static shapes. `lobby_test.go`
-runs the sequence above through `internal/lobby/lobbytest` (real key
+runs the sequence above through `internal/title/titletest` (real key
 exchange and GS framing over in-memory connections): shared XIII/R6 account, discovery, notices with
 `ge`, proxy ranking query and lobby login. A second test covers
 a guest joining, the room's member records, player data, match start and

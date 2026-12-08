@@ -2,44 +2,19 @@ package gr2_test
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/gr2"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/ladder"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/proxy"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/proxy"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
 // Ported from tests/test_gr2_ladder.py. Its configuration test (results port
 // and keyring configured together, native rankings off by default) is
 // internal/app's TestResultsAndRankings.
-
-func strs(texts ...string) []gs.Value {
-	out := make([]gs.Value, len(texts))
-	for i, t := range texts {
-		out[i] = gs.S(t)
-	}
-	return out
-}
-
-// show renders values compactly for failure messages.
-func show(values []gs.Value) string {
-	parts := make([]string, len(values))
-	for i, v := range values {
-		switch v.Kind {
-		case gs.String:
-			parts[i] = strconv.Quote(v.Text)
-		case gs.Binary:
-			parts[i] = "b" + strconv.Quote(string(v.Bytes))
-		case gs.List:
-			parts[i] = show(v.Items)
-		}
-	}
-	return "[" + strings.Join(parts, ", ") + "]"
-}
 
 func matchReport(mode string, round int64, product string) ladder.Report {
 	r := ladder.Report{Schema: ladder.Schema, Product: product, Mode: mode, Worker: "fixture-worker",
@@ -54,7 +29,6 @@ func matchReport(mode string, round int64, product string) ladder.Report {
 type rankingFixture struct {
 	t        *testing.T
 	ladder   *ladder.Ladder
-	profile  *gr2.Profile
 	rankings proxy.RankingStore
 }
 
@@ -65,7 +39,7 @@ func newRankingFixture(t *testing.T) *rankingFixture {
 			t.Fatal(err)
 		}
 	}
-	f := &rankingFixture{t: t, ladder: ladder.New(memory), profile: gr2.New(gr2.Info)}
+	f := &rankingFixture{t: t, ladder: ladder.New(memory)}
 	f.rankings = gr2.Rankings(f.ladder)
 	f.record(matchReport("assault", 1, gr2.Info.Product))
 	return f
@@ -88,9 +62,21 @@ func request(ladderNumber string, aliases ...string) []gs.Value {
 		gs.L(gs.S("4"), gs.L(strs(aliases...)...)), gs.L(gs.L(), gs.L(), gs.L())))}
 }
 
+// query is proxy.QueryReply over GR2's tables: the native store's when
+// rankings is not nil, else the empty table.
+func query(fields []gs.Value, rankings proxy.RankingStore) ([]gs.Value, error) {
+	return proxy.QueryReply(context.Background(), fields, "First",
+		func(ctx context.Context, fields []gs.Value, _ string) ([]gs.Value, error) {
+			if rankings == nil {
+				return gr2.RankingTable(gr2.Info, fields)
+			}
+			return gr2.StoreRankingTable(ctx, gr2.Info, fields, rankings)
+		})
+}
+
 func (f *rankingFixture) reply(fields []gs.Value, rankings proxy.RankingStore) []gs.Value {
 	f.t.Helper()
-	reply, err := proxy.QueryReply(context.Background(), f.profile, fields, "First", rankings)
+	reply, err := query(fields, rankings)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -181,11 +167,11 @@ func TestUnknownSelectionSortOrColumnKeepsEmptySuccess(t *testing.T) {
 	for i := range many {
 		many[i] = "First"
 	}
-	if _, err := proxy.QueryReply(context.Background(), f.profile, request("1", many...), "First", f.rankings); err == nil {
+	if _, err := query(request("1", many...), f.rankings); err == nil {
 		t.Fatal("101 aliases accepted")
 	}
 	for _, bad := range [][]string{{""}, {strings.Repeat("é", 129)}} {
-		if _, err := proxy.QueryReply(context.Background(), f.profile, request("1", bad...), "First", f.rankings); err == nil {
+		if _, err := query(request("1", bad...), f.rankings); err == nil {
 			t.Fatalf("alias %q accepted", bad)
 		}
 	}
@@ -200,7 +186,7 @@ func TestUnknownSelectionSortOrColumnKeepsEmptySuccess(t *testing.T) {
 	}
 	// RankingTable's validation still applies first.
 	fields = request("5")
-	if _, err := proxy.QueryReply(context.Background(), f.profile, fields, "First", f.rankings); err == nil {
+	if _, err := query(fields, f.rankings); err == nil {
 		t.Fatal("ladder 5 accepted")
 	}
 }

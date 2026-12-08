@@ -16,19 +16,18 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/gr2"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/rooms"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
 )
 
 // Ported from tests/test_gr2_worker.py: dedicated GR2 discovery/join and
-// worker expiry, using synthetic local state.
+// worker expiry, using synthetic local state, on the GR2 title composed with
+// a worker directory.
 
-func roomsProfile() *gr2.Profile {
-	info := gr2.Info
-	info.SupportsRooms = true
-	return gr2.New(info)
-}
+func roomsCodec() *gr2.LobbyCodec { return gr2.NewLobbyCodec(gr2.Info, true) }
 
 func workerRecord(now float64, changes map[string]any) map[string]any {
 	value := map[string]any{"schema": gr2.WorkerSchema, "run_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "updated": now,
@@ -61,50 +60,76 @@ func at(seconds float64) time.Time { return time.Unix(0, int64(seconds*1e9)) }
 
 func workerPath(t *testing.T) string { return filepath.Join(t.TempDir(), "worker.json") }
 
-// registry polls the worker file with a fixed clock.
-func registry(path string, profile game.Profile, now *float64) *rooms.Registry {
-	r := rooms.NewRegistry(nil)
-	r.WorkerProvider = func() *rooms.Worker { return gr2.ReadWorker(path, profile, at(*now)) }
-	return r
+// newHarness composes GR2 with the worker directory at path.
+func newHarness(t *testing.T, path string) *titletest.Harness {
+	return titletest.New(t, gr2.Definition(), nil, titletest.WithEnv(map[string]string{gr2.WorkerStateSetting: path}))
 }
 
-func children(t *testing.T, r *rooms.Registry, product string) []gs.Value {
+// registry is GR2's lobby reading the worker file with a fixed clock; the
+// tests call the lobby's registry API directly under its lock.
+func registry(t *testing.T, path string, now *float64) *titletest.Harness {
+	h := newHarness(t, path)
+	h.Locked(func() {
+		h.Title.Lobby.Options().Dedicated = func() *lobby.Dedicated { return gr2.ReadWorker(path, gr2.Info, at(*now)) }
+	})
+	return h
+}
+
+func children(t *testing.T, h *titletest.Harness) []gs.Value {
 	t.Helper()
-	list, err := r.Children(product, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	var list []gs.Value
+	h.Locked(func() {
+		var err error
+		if list, err = h.Title.Lobby.Children(""); err != nil {
+			t.Fatal(err)
+		}
+	})
 	return list
+}
+
+func activeRoom(h *titletest.Harness, id int) *lobby.Room {
+	var room *lobby.Room
+	h.Locked(func() { room = h.Title.Lobby.ActiveRoom(id) })
+	return room
+}
+
+// removals records removed room IDs.
+func removals(h *titletest.Harness) *[]int {
+	var removed []int
+	h.Locked(func() {
+		service.Subscribe(h.RT, lobby.RoomRemoved, func(r *lobby.Room) { removed = append(removed, r.ID) })
+	})
+	return &removed
 }
 
 func u32(b []byte, offset int) uint32 { return binary.LittleEndian.Uint32(b[offset:]) }
 
 func TestRoundReportIsScopedToGR2AndTheJoinedDedicatedRoom(t *testing.T) {
-	profile := roomsProfile()
 	path := workerPath(t)
 	writeRecord(t, path, workerRecord(100, nil))
 	now := 100.0
-	reg := registry(path, profile, &now)
-	roomID, _ := strconv.Atoi(children(t, reg, gr2.Info.Product)[0].Items[2].Text)
-	room := reg.ActiveRoom(roomID, gr2.Info.Product)
+	h := registry(t, path, &now)
+	roomID, _ := strconv.Atoi(children(t, h)[0].Items[2].Text)
+	room := activeRoom(h, roomID)
 	id := strconv.Itoa(roomID)
-	if err := profile.GameTransition(room, []gs.Value{gs.S(id)}); err != nil {
+	c := roomsCodec()
+	if err := c.GameTransition(room, []gs.Value{gs.S(id)}); err != nil {
 		t.Fatal(err)
 	}
 	for _, fields := range [][]gs.Value{nil, {gs.S("1")}, {gs.L(gs.S(id))}, {gs.S(id), gs.S("extra")}, {gs.B([]byte("1000"))}} {
-		if err := profile.GameTransition(room, fields); err == nil {
+		if err := c.GameTransition(room, fields); err == nil {
 			t.Fatalf("fields %s accepted", show(fields))
 		}
 	}
-	if err := gr2.New(gr2.Info).GameTransition(room, []gs.Value{gs.S(id)}); err == nil {
+	if err := gr2.NewLobbyCodec(gr2.Info, false).GameTransition(room, []gs.Value{gs.S(id)}); err == nil {
 		t.Fatal("rooms-disabled GR2 accepted the transition")
 	}
 	hosted := *room
 	hosted.Dedicated = false
-	if err := profile.GameTransition(&hosted, []gs.Value{gs.S(id)}); err == nil {
+	if err := c.GameTransition(&hosted, []gs.Value{gs.S(id)}); err == nil {
 		t.Fatal("hosted room accepted")
 	}
-	if err := xiii.New(xiii.Info).GameTransition(room, []gs.Value{gs.S(id)}); !errors.Is(err, game.ErrUnsupported) {
+	if err := xiii.NewLobbyCodec(xiii.Info).GameTransition(room, []gs.Value{gs.S(id)}); !errors.Is(err, game.ErrUnsupported) {
 		t.Fatalf("XIII transition: %v", err)
 	}
 }
@@ -163,25 +188,23 @@ func TestAllOriginalMapSelectorsEncodeWithoutChangingModeOrEndpoint(t *testing.T
 }
 
 func TestMapChangeRefreshesDescriptionInPlaceWithoutDroppingMembers(t *testing.T) {
-	profile := roomsProfile()
 	path := workerPath(t)
 	writeRecord(t, path, workerRecord(100, nil))
 	now := 100.0
-	reg := registry(path, profile, &now)
-	first := children(t, reg, gr2.Info.Product)[0].Items
+	h := registry(t, path, &now)
+	first := children(t, h)[0].Items
 	roomID, _ := strconv.Atoi(first[2].Text)
-	room := reg.ActiveRoom(roomID, gr2.Info.Product)
-	member := game.Member{IP: "192.0.2.2", User: "synthetic-member"}
-	room.Members[member] = struct{}{}
-	var removed []int
-	reg.AddRemoveListener(func(r *game.Room) { removed = append(removed, r.ID) })
+	room := activeRoom(h, roomID)
+	member := lobby.Member{IP: "192.0.2.2", User: "synthetic-member"}
+	h.Locked(func() { room.Members[member] = struct{}{} })
+	removed := removals(h)
 	for index := range 10 {
 		mode := "assault"
 		if index == 9 {
 			mode = "team-survival"
 		}
 		writeRecord(t, path, workerRecord(100, map[string]any{"map": gr2.MapIDs[index], "mode": mode}))
-		refreshed := children(t, reg, gr2.Info.Product)[0].Items
+		refreshed := children(t, h)[0].Items
 		if refreshed[2].Text != first[2].Text {
 			t.Fatalf("room ID changed: %s", refreshed[2].Text)
 		}
@@ -192,8 +215,8 @@ func TestMapChangeRefreshesDescriptionInPlaceWithoutDroppingMembers(t *testing.T
 			t.Fatalf("map %d: info % x", index, room.Info)
 		}
 	}
-	if len(removed) != 0 {
-		t.Fatalf("removed %v", removed)
+	if len(*removed) != 0 {
+		t.Fatalf("removed %v", *removed)
 	}
 }
 
@@ -229,37 +252,35 @@ func TestOnslaughtAndSurvivalOnlySandboxFollowOriginalSelectors(t *testing.T) {
 			t.Fatalf("st10 %s accepted", unsupported)
 		}
 	}
-	profile := roomsProfile()
 	path := workerPath(t)
 	for _, mode := range []string{"assault", "onslaught"} {
 		writeRecord(t, path, workerRecord(100, map[string]any{"map": "st10_map", "mode": mode}))
-		if gr2.ReadWorker(path, profile, at(100)) != nil {
+		if gr2.ReadWorker(path, gr2.Info, at(100)) != nil {
 			t.Fatalf("st10 %s advertised", mode)
 		}
 	}
 	writeRecord(t, path, workerRecord(100, map[string]any{"map": "st10_map", "mode": "team-survival"}))
-	if gr2.ReadWorker(path, profile, at(100)) == nil {
+	if gr2.ReadWorker(path, gr2.Info, at(100)) == nil {
 		t.Fatal("st10 survival not advertised")
 	}
 }
 
 func TestModeChangeUpdatesNameAndEnumWithoutDroppingDirectoryMembers(t *testing.T) {
-	profile := roomsProfile()
 	path := workerPath(t)
 	writeRecord(t, path, workerRecord(100, nil))
 	now := 100.0
-	reg := registry(path, profile, &now)
-	first := children(t, reg, gr2.Info.Product)[0].Items
+	h := registry(t, path, &now)
+	first := children(t, h)[0].Items
 	roomID, _ := strconv.Atoi(first[2].Text)
-	room := reg.ActiveRoom(roomID, gr2.Info.Product)
-	member := game.Member{IP: "192.0.2.2", User: "synthetic-member"}
-	room.Members[member] = struct{}{}
+	room := activeRoom(h, roomID)
+	member := lobby.Member{IP: "192.0.2.2", User: "synthetic-member"}
+	h.Locked(func() { room.Members[member] = struct{}{} })
 	for _, c := range []struct {
 		mode, name string
 		enum       uint32
 	}{{"team-survival", "Tubisoft GR2 Team Survival", 4}, {"onslaught", "Tubisoft GR2 Onslaught", 3}} {
 		writeRecord(t, path, workerRecord(100, map[string]any{"mode": c.mode}))
-		updated := children(t, reg, gr2.Info.Product)[0].Items
+		updated := children(t, h)[0].Items
 		if updated[2].Text != first[2].Text || !updated[1].Is(c.name) || room.Name != c.name || u32(room.Info, 0x2c) != c.enum {
 			t.Fatalf("%s: %s", c.mode, show(updated))
 		}
@@ -268,13 +289,12 @@ func TestModeChangeUpdatesNameAndEnumWithoutDroppingDirectoryMembers(t *testing.
 		}
 	}
 	writeRecord(t, path, workerRecord(100, map[string]any{"mode": "sabotage"}))
-	if list := children(t, reg, gr2.Info.Product); len(list) != 0 {
+	if list := children(t, h); len(list) != 0 {
 		t.Fatalf("sabotage advertised: %s", show(list))
 	}
 }
 
-func TestStaleStoppedInvalidAndDefaultDisabledWorkersAreAbsent(t *testing.T) {
-	profile := roomsProfile()
+func TestStaleStoppedAndInvalidWorkersAreAbsent(t *testing.T) {
 	path := workerPath(t)
 	for _, changes := range []map[string]any{
 		{"updated": 94}, {"updated": 100.5}, {"updated": "100"}, {"updated": true}, {"ready": false}, {"ready": 1},
@@ -285,133 +305,117 @@ func TestStaleStoppedInvalidAndDefaultDisabledWorkersAreAbsent(t *testing.T) {
 		{"address": true}, {"schema": "other"}, {"run_id": nil},
 	} {
 		writeRecord(t, path, workerRecord(100, changes))
-		if gr2.ReadWorker(path, profile, at(100)) != nil {
+		if gr2.ReadWorker(path, gr2.Info, at(100)) != nil {
 			t.Fatalf("%v advertised", changes)
 		}
 	}
 	for _, raw := range []string{`[]`, `null`, `{"schema":`, string(make([]byte, 4097))} {
 		os.WriteFile(path, []byte(raw), 0o600)
-		if gr2.ReadWorker(path, profile, at(100)) != nil {
+		if gr2.ReadWorker(path, gr2.Info, at(100)) != nil {
 			t.Fatalf("%.20q advertised", raw)
 		}
 	}
 	writeRecord(t, path, workerRecord(100, nil))
-	if gr2.ReadWorker(path, gr2.New(gr2.Info), at(100)) != nil {
-		t.Fatal("rooms-disabled profile advertised")
-	}
-	if gr2.ReadWorker(path, xiii.New(xiii.Info), at(100)) != nil {
-		t.Fatal("XIII advertised")
-	}
-	if gr2.ReadWorker(path, profile, at(101)) == nil || gr2.ReadWorker(path, profile, at(105)) == nil {
+	if gr2.ReadWorker(path, gr2.Info, at(101)) == nil || gr2.ReadWorker(path, gr2.Info, at(105)) == nil {
 		t.Fatal("fresh worker absent")
 	}
 	link := filepath.Join(t.TempDir(), "link.json")
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if gr2.ReadWorker(link, profile, at(100)) != nil {
+	if gr2.ReadWorker(link, gr2.Info, at(100)) != nil {
 		t.Fatal("symlinked state advertised")
 	}
 	os.Remove(path)
-	if gr2.ReadWorker(path, profile, at(100)) != nil {
+	if gr2.ReadWorker(path, gr2.Info, at(100)) != nil {
 		t.Fatal("missing state advertised")
 	}
 }
 
 func TestWorkerSpecAndPythonForms(t *testing.T) {
-	profile := roomsProfile()
 	path := workerPath(t)
 	// bytes.fromhex accepts whitespace between pairs; IPv4Address accepts an integer.
 	writeRecord(t, path, workerRecord(100.25, map[string]any{"description": " " + hexZeros(42) + "\n" + hexZeros(42) + " ",
 		"address": 3221225985, "capacity": 16, "players": 16, "mode": "onslaught", "updated": 99.5}))
-	worker := gr2.ReadWorker(path, profile, at(100))
+	worker := gr2.ReadWorker(path, gr2.Info, at(100))
 	if worker == nil {
 		t.Fatal("worker absent")
 	}
 	info, _ := gr2.GameDescription("192.0.2.1", 3659, make([]byte, 84), "st01_map", "onslaught")
-	want := game.RoomSpec{Name: "Tubisoft GR2 Onslaught", Product: "GHOSTRECON2PS2", GroupType: "6", ParentID: "1",
+	want := lobby.RoomSpec{Name: "Tubisoft GR2 Onslaught", Product: "GHOSTRECON2PS2", GroupType: "6", ParentID: "1",
 		Flags: "8", MaxPlayers: "16", MaxSpectators: "0", Info: info, AdditionalInfo: info, GamePort: "3659",
 		GameVersion: "1.0", SDKVersion: "GR2PS21.0", LocalIP: "192.0.2.1"}
 	if !worker.Spec.Equal(want) || worker.Address != "192.0.2.1" || worker.RunID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ||
-		worker.Players != 16 || worker.Profile != game.Profile(profile) {
+		worker.Players != 16 {
 		t.Fatalf("worker %+v", worker)
 	}
 	for _, bad := range []string{"0 0" + hexZeros(83), hexZeros(83) + "0g"} {
 		writeRecord(t, path, workerRecord(100, map[string]any{"description": bad}))
-		if gr2.ReadWorker(path, profile, at(100)) != nil {
+		if gr2.ReadWorker(path, gr2.Info, at(100)) != nil {
 			t.Fatalf("description %q accepted", bad)
 		}
 	}
 }
 
-func TestNativeCountsWorkerRestartsAndExpiryAreScopedAndRemoveRooms(t *testing.T) {
-	profile := roomsProfile()
+func TestNativeCountsWorkerRestartsAndExpiryRemoveRooms(t *testing.T) {
 	path := workerPath(t)
 	writeRecord(t, path, workerRecord(100, nil))
 	now := 100.0
-	reg := registry(path, profile, &now)
-	var removed []int
-	reg.AddRemoveListener(func(r *game.Room) { removed = append(removed, r.ID) })
-	first := children(t, reg, gr2.Info.Product)[0].Items
+	h := registry(t, path, &now)
+	removed := removals(h)
+	first := children(t, h)[0].Items
 	if len(first) != 20 || !gs.EqualValues(first[12:14], strs("8", "0")) {
 		t.Fatalf("record %s", show(first))
 	}
-	if list := children(t, reg, xiii.Info.Product); len(list) != 0 {
-		t.Fatalf("XIII listing %s", show(list))
-	}
 	firstID, _ := strconv.Atoi(first[2].Text)
-	room := reg.ActiveRoom(firstID, gr2.Info.Product)
-	room.Members[game.Member{IP: "192.0.2.2", User: "fixture"}] = struct{}{}
-	fields, err := room.GroupFields()
-	if err != nil || !fields[13].Is("0") {
-		t.Fatalf("group fields %s %v", show(fields), err)
-	}
-	if reg.BindHost(room, room.Owner, room.PeerIP, struct{}{}) {
-		t.Fatal("worker room bound a host")
-	}
+	room := activeRoom(h, firstID)
+	h.Locked(func() {
+		room.Members[lobby.Member{IP: "192.0.2.2", User: "fixture"}] = struct{}{}
+		fields, err := h.Title.Lobby.GroupFields(room)
+		if err != nil || !fields[13].Is("0") {
+			t.Fatalf("group fields %s %v", show(fields), err)
+		}
+		if h.Title.Lobby.BindHost(room, room.Owner, room.PeerIP, struct{}{}) {
+			t.Fatal("worker room bound a host")
+		}
+	})
 	writeRecord(t, path, workerRecord(100, map[string]any{"players": 1}))
-	if got := children(t, reg, gr2.Info.Product)[0].Items[13]; !got.Is("1") {
+	if got := children(t, h)[0].Items[13]; !got.Is("1") {
 		t.Fatalf("players %s", show([]gs.Value{got}))
 	}
 	writeRecord(t, path, workerRecord(100, map[string]any{"address": "192.0.2.3", "port": 3660, "capacity": 16}))
-	reg.SyncWorker()
+	activeRoom(h, 0) // any lookup synchronizes the worker
 	if room.PeerIP != "192.0.2.3" || room.GamePort != "3660" || room.MaxPlayers != "16" {
 		t.Fatalf("room %s %s %s", room.PeerIP, room.GamePort, room.MaxPlayers)
 	}
 	writeRecord(t, path, workerRecord(100, map[string]any{"run_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}))
-	second := children(t, reg, gr2.Info.Product)[0].Items
+	second := children(t, h)[0].Items
 	secondID, _ := strconv.Atoi(second[2].Text)
-	if secondID == firstID || !slices.Equal(removed, []int{firstID}) {
-		t.Fatalf("restart: %d %v", secondID, removed)
+	if secondID == firstID || !slices.Equal(*removed, []int{firstID}) {
+		t.Fatalf("restart: %d %v", secondID, *removed)
 	}
-	now = 106
-	if list := children(t, reg, gr2.Info.Product); len(list) != 0 || !slices.Equal(removed, []int{firstID, secondID}) {
-		t.Fatalf("expiry: %s %v", show(list), removed)
+	h.Locked(func() { now = 106 })
+	if list := children(t, h); len(list) != 0 || !slices.Equal(*removed, []int{firstID, secondID}) {
+		t.Fatalf("expiry: %s %v", show(list), *removed)
 	}
 }
 
-func TestPollWorkerRemovesAnExpiredRoom(t *testing.T) {
-	profile := roomsProfile()
+func TestPollingRemovesAnExpiredRoom(t *testing.T) {
 	path := workerPath(t)
 	writeRecord(t, path, workerRecord(float64(time.Now().UnixNano())/1e9, nil))
-	state := rooms.NewState(nil)
-	state.Registry.WorkerProvider = gr2.WorkerProvider(path, profile)
+	h := newHarness(t, path)
 	removed := make(chan int, 1)
-	state.Registry.AddRemoveListener(func(r *game.Room) { removed <- r.ID })
+	h.Locked(func() {
+		service.Subscribe(h.RT, lobby.RoomRemoved, func(r *lobby.Room) { removed <- r.ID })
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		gr2.PollWorker(ctx, state, 10*time.Millisecond)
+		h.Title.Lobby.PollDedicated(ctx, 10*time.Millisecond)
 		close(done)
 	}()
 	deadline := time.Now().Add(3 * time.Second)
-	for {
-		state.Mu.Lock()
-		n := state.Registry.ActiveCount(gr2.Info.Product)
-		state.Mu.Unlock()
-		if n == 1 {
-			break
-		}
+	for len(children(t, h)) != 1 {
 		if time.Now().After(deadline) {
 			t.Fatal("worker room never appeared")
 		}
@@ -425,17 +429,28 @@ func TestPollWorkerRemovesAnExpiredRoom(t *testing.T) {
 	}
 	cancel()
 	<-done
+
+	// Without a worker directory there is nothing to poll.
+	plain := titletest.New(t, gr2.Definition(), nil)
+	finished := make(chan struct{})
+	go func() {
+		plain.Title.Lobby.PollDedicated(context.Background(), time.Millisecond)
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("PollDedicated ran without a worker directory")
+	}
 }
 
 func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
-	profile := roomsProfile()
 	path := workerPath(t)
 	wall := func() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 	writeRecord(t, path, workerRecord(wall(), nil))
-	h := lobbytest.New(t, profile, nil, nil)
-	h.Locked(func(st *rooms.State) { st.Registry.WorkerProvider = gr2.WorkerProvider(path, profile) })
+	h := newHarness(t, path)
 	product := gr2.Info.Product
-	client := h.LobbyLogin("192.0.2.50", "Fixture", strs("1", "1.0", "", "0")...)
+	client := h.PlainLobbyLogin("192.0.2.50", "Fixture", strs("1", "1.0", "", "0")...)
 	client.Send(0xd1, gs.S("23"), gs.L(strs("1", "", "0")...))
 	client.Expect(0xd1, gs.S("38"), gs.L(gs.S("23"), gs.L(strs("1", "")...)))
 	_, fields := client.Receive()
@@ -444,7 +459,7 @@ func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 		t.Fatalf("listing %s", show(listing))
 	}
 	roomID := listing[0].Items[2].Text
-	join := func(c *lobbytest.Client, id string) {
+	join := func(c *servicetest.Client, id string) {
 		t.Helper()
 		c.Send(0xd1, gs.S("24"), gs.L(strs(id, "", "0", "0", product)...))
 		c.Expect(0xd1, gs.S("38"), gs.L(gs.S("24"), gs.L(strs(id, "")...)))
@@ -458,7 +473,7 @@ func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 	client.Expect(0xd1, gs.S("56"), gs.L(gs.S(roomID), gs.B(nil), gs.S("3659"), gs.S("192.0.2.1"), gs.S("192.0.2.1")))
 	// The retail client reports operation 34 immediately after the endpoint
 	// handoff; its SDK consumes no separate reply.
-	report := func(c *lobbytest.Client, id string, subtypes ...string) {
+	report := func(c *servicetest.Client, id string, subtypes ...string) {
 		t.Helper()
 		for _, subtype := range subtypes {
 			c.Send(0xd1, gs.S(subtype), gs.L(gs.S(id)))
@@ -470,8 +485,8 @@ func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 	id, _ := strconv.Atoi(roomID)
 	members := func(id int) int {
 		n := -1
-		h.Locked(func(st *rooms.State) {
-			if room := st.Registry.ActiveRoom(id, product); room != nil {
+		h.Locked(func() {
+			if room := h.Title.Lobby.ActiveRoom(id); room != nil {
 				n = len(room.Members)
 			}
 		})
@@ -479,25 +494,22 @@ func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 	}
 	// Both retail clients sent operation 70 at the same round boundary. It
 	// formerly fell through and closed GS sockets.
-	other := h.LobbyLogin("192.0.2.51", "OtherFixture", strs("1", "1.0", "", "0")...)
+	other := h.PlainLobbyLogin("192.0.2.51", "OtherFixture", strs("1", "1.0", "", "0")...)
 	other.Send(0xd1, gs.S("24"), gs.L(strs(roomID, "", "0", "0", product)...))
 	other.Receive()
 	other.Receive()
 	if n := members(id); n != 2 {
 		t.Fatalf("%d members", n)
 	}
-	var room *game.Room
-	h.Locked(func(st *rooms.State) { room = st.Registry.ActiveRoom(id, product) })
+	room := activeRoom(h, id)
 	for range 2 {
-		for _, joined := range []*lobbytest.Client{client, other} {
+		for _, joined := range []*servicetest.Client{client, other} {
 			// No fabricated operation-70 ACK precedes the heartbeat, and
 			// neither connection reaches EOF.
 			report(joined, roomID, "70")
 		}
-		var same bool
-		h.Locked(func(st *rooms.State) { same = st.Registry.ActiveRoom(id, product) == room })
-		if n := members(id); n != 2 || !same {
-			t.Fatalf("%d members, same room %v", n, same)
+		if n := members(id); n != 2 || activeRoom(h, id) != room {
+			t.Fatalf("%d members, same room %v", n, activeRoom(h, id) == room)
 		}
 	}
 	client.Send(0xd1, gs.S("8"), gs.L(gs.S(roomID)))
@@ -515,21 +527,16 @@ func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 	other.Close()
 
 	os.Remove(path)
-	h.Locked(func(st *rooms.State) { st.Registry.SyncWorker() })
+	activeRoom(h, 0) // as polling would
 	client.Expect(0xd1, gs.S("55"), gs.L(gs.S(roomID)))
 	// A worker expiry/restart can race the client's last one-way game/round
 	// report. It must not force a new account sign-in.
 	report(client, roomID, "34", "70")
 	writeRecord(t, path, workerRecord(wall(), map[string]any{"run_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}))
 	var newID string
-	h.Locked(func(st *rooms.State) {
-		list, err := st.Registry.Children(product, "")
-		if err != nil || len(list) != 1 {
-			t.Errorf("children %s %v", show(list), err)
-			return
-		}
+	if list := children(t, h); len(list) == 1 {
 		newID = list[0].Items[2].Text
-	})
+	}
 	if newID == "" || newID == roomID {
 		t.Fatalf("new room %q", newID)
 	}
@@ -542,7 +549,7 @@ func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 		t.Fatalf("%d members in the new room", n)
 	}
 	// No background watcher here: this incoming report discovers expiry
-	// itself and invokes removal during ActiveRoom.
+	// itself and invokes removal during the room lookup.
 	os.Remove(path)
 	client.Send(0xd1, gs.S("34"), gs.L(gs.S(newID)))
 	client.SendEmpty(0x3a)

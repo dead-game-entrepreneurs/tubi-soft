@@ -1,7 +1,7 @@
 package rod_test
 
 // Ports tests/test_rod_rooms.py RodLifecycleTests and the socket test of
-// tests/test_rod_profile.py through the in-process router harness.
+// tests/test_rod_profile.py through the assembled title (titletest).
 
 import (
 	"bytes"
@@ -15,10 +15,11 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/lobby/lobbytest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/gsconnect"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/servicetest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title/titletest"
 )
 
 const (
@@ -29,42 +30,38 @@ const (
 var sdk = gs.S(rod.Info.SDKVersion)
 
 type player struct {
-	*lobbytest.Client
+	*servicetest.Client
 	name string
-	wait *lobbytest.Client
+	wait *servicetest.Client
 	info []byte
 }
 
-func newRod(t *testing.T, store storage.Store, configure func(*lobby.Config)) *lobbytest.Harness {
-	return lobbytest.New(t, rod.New(rod.Info), store, configure)
-}
-
-func receive(t *testing.T, c *lobbytest.Client, want ...gs.Value) []gs.Value {
+func receive(t *testing.T, c *servicetest.Client, want ...gs.Value) []gs.Value {
 	t.Helper()
 	h, fields := c.Receive()
 	if h.MessageType != 0xd1 || !gs.EqualValues(fields, want) {
-		t.Fatalf("got 0x%02x %s, want %s", h.MessageType, lobbytest.Show(fields), lobbytest.Show(want))
+		t.Fatalf("got 0x%02x %s, want %s", h.MessageType, servicetest.Show(fields), servicetest.Show(want))
 	}
 	return fields
 }
 
-func event(t *testing.T, c *lobbytest.Client) []gs.Value {
+func event(t *testing.T, c *servicetest.Client) []gs.Value {
 	t.Helper()
 	h, fields := c.Receive()
 	if h.MessageType != 0xd1 || len(fields) != 2 || !fields[1].IsList() {
-		t.Fatalf("event 0x%02x %s", h.MessageType, lobbytest.Show(fields))
+		t.Fatalf("event 0x%02x %s", h.MessageType, servicetest.Show(fields))
 	}
 	return fields
 }
 
-func heartbeat(t *testing.T, c *lobbytest.Client) {
+func heartbeat(t *testing.T, c *servicetest.Client) {
 	t.Helper()
 	c.SendEmpty(0x3a)
 	c.Expect(0x3a)
 }
 
 // operationReply skips asynchronous room and player notices.
-func operationReply(t *testing.T, c *lobbytest.Client) []gs.Value {
+func operationReply(t *testing.T, c *servicetest.Client) []gs.Value {
 	t.Helper()
 	for range 30 {
 		fields := event(t, c)
@@ -91,7 +88,7 @@ func join(rid, password string) []gs.Value {
 }
 
 func parentRecord(players string) gs.Value {
-	parent, _ := rod.New(rod.Info).ParentLobby(0)
+	parent, _ := newCodec().ParentLobby(0)
 	parent[13] = gs.S(players)
 	return gs.L(parent...)
 }
@@ -102,13 +99,13 @@ func catalog(records ...gs.Value) []gs.Value {
 
 // enterLobby signs in a wait-module session, fetches the lobby server address,
 // logs in to it and joins the parent lobby (lobby_login before player data).
-func enterLobby(t *testing.T, h *lobbytest.Harness, name string) *player {
+func enterLobby(t *testing.T, h *titletest.Harness, name string) *player {
 	t.Helper()
 	h.CreateAccount(name, password)
 	wait := h.WaitLogin(clientIP, name)
 	wait.Send(0xd1, gs.S("3"), gs.L(gs.S("1")))
-	receive(t, wait, ok("3", gs.L(game.Strs("1", lobbytest.WaitHost, "30000")...))...)
-	c := h.Connect(clientIP, lobbytest.WaitPort)
+	receive(t, wait, ok("3", gs.L(game.Strs("1", servicetest.WaitHost, "30000")...))...)
+	c := h.Connect(clientIP, servicetest.WaitPort)
 	c.Handshake()
 	c.Send(0xd2, game.Strs(name, "1", "192.0.2.100", "0.0.0.0", "0")...)
 	c.Expect(0x26, gs.S("210"), gs.L(gs.S("1")))
@@ -116,13 +113,13 @@ func enterLobby(t *testing.T, h *lobbytest.Harness, name string) *player {
 	receive(t, c, ok("23", gs.L(game.Strs("1", "")...))...)
 	listing := event(t, c)
 	if !listing[0].Is("53") || !listing[1].Items[2].Items[9].Is(rod.Info.Product) {
-		t.Fatalf("parent listing %s", lobbytest.Show(listing))
+		t.Fatalf("parent listing %s", servicetest.Show(listing))
 	}
 	// Existing members, then the self event, in server order.
 	for {
 		e := event(t, c)
 		if !e[0].Is("50") {
-			t.Fatalf("member event %s", lobbytest.Show(e))
+			t.Fatalf("member event %s", servicetest.Show(e))
 		}
 		if e[1].Items[0].Is(name) {
 			break
@@ -131,7 +128,7 @@ func enterLobby(t *testing.T, h *lobbytest.Harness, name string) *player {
 	return &player{Client: c, name: name, wait: wait}
 }
 
-func lobbyLogin(t *testing.T, h *lobbytest.Harness, name string) *player {
+func lobbyLogin(t *testing.T, h *titletest.Harness, name string) *player {
 	t.Helper()
 	p := enterLobby(t, h, name)
 	p.info = defaultPlayerInfo()
@@ -162,14 +159,14 @@ func (b *syncBuffer) String() string {
 
 func TestSharedAccountIsolatedHandoffDirectoryAndProductCatalog(t *testing.T) {
 	store := storage.NewMemory()
-	xh := lobbytest.New(t, xiii.New(xiii.Info), store, nil)
-	rh := newRod(t, store, nil)
-	if got, want := string(rh.Profile.Bootstrap("127.0.0.1", 30040, 30041, "127.0.0.1", 30042, 0)),
+	xh := titletest.New(t, xiii.Definition(), store)
+	rh := titletest.New(t, rod.Definition(), store)
+	if got, want := string(gsconnect.Body(rh.RT.Info, "127.0.0.1", 30040, 30041, "127.0.0.1", 30042, 0)),
 		"routerip0=127.0.0.1\r\nrouterport0=30040\r\nrouterlauncherport0=30041\r\nnatserverip0=127.0.0.1\r\nnatserverport0=30042\r\n"; got != want {
 		t.Fatalf("bootstrap %q", got)
 	}
-	connect := func(h *lobbytest.Harness) *lobbytest.Client {
-		c := h.Connect(clientIP, lobbytest.WaitPort)
+	connect := func(h *titletest.Harness) *servicetest.Client {
+		c := h.Connect(clientIP, servicetest.WaitPort)
 		c.Handshake()
 		return c
 	}
@@ -181,8 +178,8 @@ func TestSharedAccountIsolatedHandoffDirectoryAndProductCatalog(t *testing.T) {
 	r.Expect(0x26, gs.B([]byte{0x66}))
 	r.SendEmpty(0x5d)
 	port := make([]byte, 4)
-	binary.LittleEndian.PutUint32(port, lobbytest.WaitPort)
-	r.Expect(0x26, gs.B([]byte{0x5d}), gs.L(gs.S(lobbytest.WaitHost), gs.B(port)))
+	binary.LittleEndian.PutUint32(port, servicetest.WaitPort)
+	r.Expect(0x26, gs.B([]byte{0x5d}), gs.L(gs.S(servicetest.WaitHost), gs.B(port)))
 	// The handoff belongs to the 187 runtime.
 	wrong := connect(xh)
 	wrong.Send(0x4d, gs.S("SharedFixture"))
@@ -211,13 +208,15 @@ func TestSharedAccountIsolatedHandoffDirectoryAndProductCatalog(t *testing.T) {
 
 func TestAccountErrorsReplyWithoutCreatingOrChangingAccounts(t *testing.T) {
 	logs := &syncBuffer{}
-	h := newRod(t, nil, func(cfg *lobby.Config) { cfg.Log = slog.New(slog.NewTextHandler(logs, nil)) })
+	h := newRod(t)
+	// Sessions log through the runtime's logger from their first frame.
+	h.RT.Log = slog.New(slog.NewTextHandler(logs, nil))
 	h.CreateAccount("AuthFixture", password)
 	for _, c := range []struct {
 		name, password string
 		code           byte
 	}{{"AbsentFixture", password, 4}, {"AUTHFIXTURE", "incorrect", 15}} {
-		client := h.Connect(clientIP, lobbytest.WaitPort)
+		client := h.Connect(clientIP, servicetest.WaitPort)
 		client.Handshake()
 		client.Sender, client.Receiver = 4, 1 // retail 187's account-message route
 		client.SendEncrypted(0x66, gs.S(c.name), gs.S(c.password), sdk, gs.B([]byte{1}))
@@ -234,7 +233,7 @@ func TestAccountErrorsReplyWithoutCreatingOrChangingAccounts(t *testing.T) {
 	if _, found, err := h.Store.FindAccount(ctx, "AbsentFixture"); found || err != nil {
 		t.Fatal("rejected login created an account")
 	}
-	duplicate := h.Connect(clientIP, lobbytest.WaitPort)
+	duplicate := h.Connect(clientIP, servicetest.WaitPort)
 	duplicate.Handshake()
 	duplicate.SendEncrypted(1, game.Strs("1.0", "AUTHFIXTURE", "replacement", "", "", "", "")...)
 	duplicate.Expect(0x27, gs.B([]byte{1}), gs.L(gs.B([]byte{1, 0, 0, 0})))
@@ -245,18 +244,18 @@ func TestAccountErrorsReplyWithoutCreatingOrChangingAccounts(t *testing.T) {
 		t.Fatal("duplicate replaced the account")
 	}
 	// A rejected attempt neither authenticates nor grants a wait handoff.
-	wrongWait := h.Connect(clientIP, lobbytest.WaitPort)
+	wrongWait := h.Connect(clientIP, servicetest.WaitPort)
 	wrongWait.Handshake()
 	wrongWait.Send(0x4d, gs.S("AbsentFixture"))
 	wrongWait.ExpectClosed()
-	valid := h.Connect(clientIP, lobbytest.WaitPort)
+	valid := h.Connect(clientIP, servicetest.WaitPort)
 	valid.Handshake()
 	valid.SendEncrypted(0x66, gs.S("AUTHFIXTURE"), gs.S(password), sdk, gs.B([]byte{1}))
 	valid.Expect(0x26, gs.B([]byte{0x66}))
 }
 
 func TestNewsKeepsWaitAndLobbyConnectionsUsable(t *testing.T) {
-	h := newRod(t, nil, nil)
+	h := newRod(t)
 	p := lobbyLogin(t, h, "NewsFixture")
 	for _, language := range []string{"en", "fr", "es"} {
 		p.wait.Send(0xde, gs.S(language))
@@ -275,7 +274,7 @@ func createRoom(t *testing.T, p *player, values []gs.Value) string {
 	p.Send(0xd1, gs.S("12"), gs.L(values...))
 	reply := operationReply(t, p.Client)
 	if !gs.EqualValues(reply[:1], game.Strs("38")) || !reply[1].Items[0].Is("12") {
-		t.Fatalf("create reply %s", lobbytest.Show(reply))
+		t.Fatalf("create reply %s", servicetest.Show(reply))
 	}
 	return reply[1].Items[1].Items[0].Text
 }
@@ -284,16 +283,16 @@ func expectSelfAndRoom(t *testing.T, p *player, count string) {
 	t.Helper()
 	own := event(t, p.Client)
 	if !own[0].Is("50") || !own[1].Items[0].Is(p.name) {
-		t.Fatalf("own %s", lobbytest.Show(own))
+		t.Fatalf("own %s", servicetest.Show(own))
 	}
 	room := event(t, p.Client)
 	if !room[0].Is("53") || !room[1].Items[2].Items[13].Is(count) {
-		t.Fatalf("room %s", lobbytest.Show(room))
+		t.Fatalf("room %s", servicetest.Show(room))
 	}
 }
 
 func TestFullRoomRejectsExtraJoinPreservesOwnerSlotAndAllowsRetry(t *testing.T) {
-	h := newRod(t, nil, nil)
+	h := newRod(t)
 	host := lobbyLogin(t, h, "CapacityHost")
 	first := lobbyLogin(t, h, "CapacityFirst")
 	second := lobbyLogin(t, h, "CapacitySecond")
@@ -316,7 +315,7 @@ func TestFullRoomRejectsExtraJoinPreservesOwnerSlotAndAllowsRetry(t *testing.T) 
 	case gs.EqualValues(results[1], accepted) && gs.EqualValues(results[0], refused):
 		winner, loser = second, first
 	default:
-		t.Fatalf("results %s %s", lobbytest.Show(results[0]), lobbytest.Show(results[1]))
+		t.Fatalf("results %s %s", servicetest.Show(results[0]), servicetest.Show(results[1]))
 	}
 	heartbeat(t, loser.Client)
 	// A full room still admits its reserved owner and an existing member's
@@ -324,29 +323,29 @@ func TestFullRoomRejectsExtraJoinPreservesOwnerSlotAndAllowsRetry(t *testing.T) 
 	for _, p := range []*player{host, winner} {
 		p.Send(0xd1, request...)
 		if got := operationReply(t, p.Client); !gs.EqualValues(got, accepted) {
-			t.Fatalf("join %s", lobbytest.Show(got))
+			t.Fatalf("join %s", servicetest.Show(got))
 		}
 		expectSelfAndRoom(t, p, "2")
 	}
 	loser.Send(0xd1, request...)
 	if got := operationReply(t, loser.Client); !gs.EqualValues(got, refused) {
-		t.Fatalf("join %s", lobbytest.Show(got))
+		t.Fatalf("join %s", servicetest.Show(got))
 	}
 	// Leaving releases the slot immediately, without dropping the refused
 	// client's sign-in or parent-lobby connection.
 	winner.Send(0xd1, gs.S("8"), gs.L(gs.S(rid)))
 	if got := operationReply(t, winner.Client); !gs.EqualValues(got, ok("8", gs.L(gs.S(rid)))) {
-		t.Fatalf("leave %s", lobbytest.Show(got))
+		t.Fatalf("leave %s", servicetest.Show(got))
 	}
 	loser.Send(0xd1, request...)
 	if got := operationReply(t, loser.Client); !gs.EqualValues(got, accepted) {
-		t.Fatalf("retry %s", lobbytest.Show(got))
+		t.Fatalf("retry %s", servicetest.Show(got))
 	}
 	expectSelfAndRoom(t, loser, "2")
 }
 
 func TestRefusedSwitchToFullRoomPreservesCurrentHostedRoom(t *testing.T) {
-	h := newRod(t, nil, nil)
+	h := newRod(t)
 	target := lobbyLogin(t, h, "SwitchTarget")
 	owner := lobbyLogin(t, h, "SwitchOwner")
 	onePlayerRoom := func(p *player) string {
@@ -355,7 +354,7 @@ func TestRefusedSwitchToFullRoomPreservesCurrentHostedRoom(t *testing.T) {
 		rid := createRoom(t, p, values)
 		p.Send(0xd1, join(rid, "")...)
 		if got := operationReply(t, p.Client); !gs.EqualValues(got, ok("24", gs.L(game.Strs(rid, "")...))) {
-			t.Fatalf("self join %s", lobbytest.Show(got))
+			t.Fatalf("self join %s", servicetest.Show(got))
 		}
 		return rid
 	}
@@ -363,17 +362,17 @@ func TestRefusedSwitchToFullRoomPreservesCurrentHostedRoom(t *testing.T) {
 	sourceID := onePlayerRoom(owner)
 	owner.Send(0xd1, join(targetID, "")...)
 	if got := operationReply(t, owner.Client); !gs.EqualValues(got, failed("24", game.Strs("7", targetID, "")...)) {
-		t.Fatalf("switch %s", lobbytest.Show(got))
+		t.Fatalf("switch %s", servicetest.Show(got))
 	}
 	// Refusal must occur before unbinding or removing the owner's current
 	// room, or discarding its existing joined-room membership.
 	owner.Send(0xd1, gs.S("31"), gs.L(gs.S(sourceID), gs.S("64"), gs.B(sessionInfo(7777, 1, 2))))
 	if got := operationReply(t, owner.Client); !gs.EqualValues(got, ok("31", gs.L(gs.S(sourceID)))) {
-		t.Fatalf("update %s", lobbytest.Show(got))
+		t.Fatalf("update %s", servicetest.Show(got))
 	}
 	owner.Send(0xd1, gs.S("42"), gs.L(gs.B(owner.info)))
 	if got := operationReply(t, owner.Client); !gs.EqualValues(got, ok("42")) {
-		t.Fatalf("player info %s", lobbytest.Show(got))
+		t.Fatalf("player info %s", servicetest.Show(got))
 	}
 	owner.wait.Send(0xd1, gs.S("109"), gs.L(gs.S(rod.Info.Product)))
 	listing := event(t, owner.wait)
@@ -387,18 +386,18 @@ func TestRefusedSwitchToFullRoomPreservesCurrentHostedRoom(t *testing.T) {
 }
 
 func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
-	h := newRod(t, nil, nil)
+	h := newRod(t)
 	host := lobbyLogin(t, h, "HostFixture")
 	guest := lobbyLogin(t, h, "GuestFixture")
 	// Guest publication is delivered to the existing host.
 	e := event(t, host.Client)
 	if !e[0].Is("50") || !e[1].Items[0].Is(guest.name) || string(e[1].Items[5].Bytes) != string(guest.info) {
-		t.Fatalf("publication %s", lobbytest.Show(e))
+		t.Fatalf("publication %s", servicetest.Show(e))
 	}
 	host.Send(0xd1, gs.S("12"), gs.L(createFields("fixture", nil)...))
 	reply := event(t, host.Client)
 	if !reply[0].Is("38") || !reply[1].Items[0].Is("12") {
-		t.Fatalf("create %s", lobbytest.Show(reply))
+		t.Fatalf("create %s", servicetest.Show(reply))
 	}
 	rid := reply[1].Items[1].Items[0].Text
 	if !strings.HasPrefix(rid, "-") {
@@ -409,23 +408,23 @@ func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
 		e := event(t, p.Client)
 		record := e[1].Items[3].Items[0].Items
 		if !e[0].Is("53") || !record[2].Is(rid) || !record[5].Is("1") { // native password-prompt predicate
-			t.Fatalf("listing %s", lobbytest.Show(e))
+			t.Fatalf("listing %s", servicetest.Show(e))
 		}
 	}
 	e = event(t, guest.Client)
 	if !e[0].Is("50") || !gs.EqualValues(e[1].Items[:3], game.Strs(host.name, "0", rid)) {
-		t.Fatalf("owner %s", lobbytest.Show(e))
+		t.Fatalf("owner %s", servicetest.Show(e))
 	}
 	// The creator self-joins after its operation-12 reply.
 	host.Send(0xd1, join(rid, "fixture")...)
 	receive(t, host.Client, ok("24", gs.L(game.Strs(rid, "")...))...)
 	e = event(t, host.Client)
 	if !e[0].Is("50") || !e[1].Items[0].Is(host.name) || !e[1].Items[2].Is(rid) {
-		t.Fatalf("own %s", lobbytest.Show(e))
+		t.Fatalf("own %s", servicetest.Show(e))
 	}
 	e = event(t, host.Client)
 	if !e[0].Is("53") || !e[1].Items[0].Is(rid) || !e[1].Items[1].Is("64") || !e[1].Items[2].Items[13].Is("1") {
-		t.Fatalf("room %s", lobbytest.Show(e))
+		t.Fatalf("room %s", servicetest.Show(e))
 	}
 	// Wrong passwords fail without closing the signed-in connection.
 	guest.Send(0xd1, join(rid, "wrong")...)
@@ -435,17 +434,17 @@ func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
 	receive(t, guest.Client, ok("24", gs.L(game.Strs(rid, "")...))...)
 	e = event(t, guest.Client)
 	if !e[0].Is("50") || !e[1].Items[0].Is(guest.name) || !e[1].Items[2].Is(rid) {
-		t.Fatalf("own %s", lobbytest.Show(e))
+		t.Fatalf("own %s", servicetest.Show(e))
 	}
 	e = event(t, guest.Client)
 	if !e[0].Is("53") || !e[1].Items[2].Items[13].Is("2") {
-		t.Fatalf("room %s", lobbytest.Show(e))
+		t.Fatalf("room %s", servicetest.Show(e))
 	}
 	// The parent directory already delivered the owner; the native join
 	// callback opens those cached peers. Do not add the owner twice.
 	e = event(t, host.Client)
 	if !e[0].Is("50") || !e[1].Items[0].Is(guest.name) || !e[1].Items[2].Is(rid) {
-		t.Fatalf("joined %s", lobbytest.Show(e))
+		t.Fatalf("joined %s", servicetest.Show(e))
 	}
 	// Player info completion must not invent a GAME_STARTED endpoint.
 	for _, p := range []*player{host, guest} {
@@ -464,7 +463,7 @@ func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
 	records := event(t, guest.wait)[1].Items[3].Items
 	if len(records) != 2 || !records[0].Items[2].Is("1") || !records[1].Items[2].Is(rid) ||
 		!records[1].Items[9].Is(rod.Info.Product) || !records[1].Items[13].Is("2") {
-		t.Fatalf("catalog %s", lobbytest.Show(records))
+		t.Fatalf("catalog %s", servicetest.Show(records))
 	}
 	// Catalog refresh retains member state; replaying joins here would
 	// duplicate the game's in-room peers.
@@ -476,7 +475,7 @@ func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
 	for _, p := range []*player{host, guest} {
 		e := event(t, p.Client)
 		if !e[0].Is("53") || !e[1].Items[0].Is(rid) || !e[1].Items[1].Is("64") || string(e[1].Items[2].Items[10].Bytes) != string(next) {
-			t.Fatalf("settings %s", lobbytest.Show(e))
+			t.Fatalf("settings %s", servicetest.Show(e))
 		}
 	}
 	// Start and finish a match twice on the same room and GS connections.
@@ -489,14 +488,14 @@ func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
 		receive(t, host.Client, ok("33", gs.L(gs.S(rid)))...)
 		for _, p := range []*player{host, guest} {
 			if e := event(t, p.Client); !e[0].Is("53") {
-				t.Fatalf("endpoint refresh %s", lobbytest.Show(e))
+				t.Fatalf("endpoint refresh %s", servicetest.Show(e))
 			}
 		}
 		host.Send(0xd1, gs.S("17"), gs.L(game.Strs(rid, "0", "0")...))
 		receive(t, host.Client, ok("17", gs.L(gs.S(rid)))...)
 		for _, p := range []*player{host, guest} {
 			if e := event(t, p.Client); !e[0].Is("53") {
-				t.Fatalf("start refresh %s", lobbytest.Show(e))
+				t.Fatalf("start refresh %s", servicetest.Show(e))
 			}
 			receive(t, p.Client, gs.S("62"), gs.L(gs.S(rid), gs.S(match)))
 		}
@@ -513,16 +512,16 @@ func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
 	receive(t, guest.Client, gs.S("51"), gs.L(gs.S(guest.name), gs.S(rid)))
 	e = event(t, guest.Client)
 	if !e[0].Is("50") || !e[1].Items[0].Is(guest.name) || !e[1].Items[2].Is("1") {
-		t.Fatalf("back in parent %s", lobbytest.Show(e))
+		t.Fatalf("back in parent %s", servicetest.Show(e))
 	}
 	receive(t, host.Client, gs.S("51"), gs.L(gs.S(guest.name), gs.S(rid)))
 	if e := event(t, host.Client); !e[0].Is("50") || !e[1].Items[2].Is("1") {
-		t.Fatalf("guest in parent %s", lobbytest.Show(e))
+		t.Fatalf("guest in parent %s", servicetest.Show(e))
 	}
 	guest.Send(0xd1, gs.S("9"), gs.L(game.Strs("1", "448")...))
 	e = event(t, guest.Client)
 	if children := e[1].Items[3].Items; len(children) != 1 || !children[0].Items[2].Is(rid) {
-		t.Fatalf("refresh %s", lobbytest.Show(e))
+		t.Fatalf("refresh %s", servicetest.Show(e))
 	}
 	heartbeat(t, guest.Client)
 	guest.Send(0xd1, join(rid, "fixture")...)
@@ -554,20 +553,20 @@ func TestTwoPlayersProtectedRoomRefreshNextRoundAndHostExit(t *testing.T) {
 		!has(func(e []gs.Value) bool { return e[0].Is("51") && e[1].Items[0].Is(host.name) }) {
 		var shown []string
 		for _, e := range events {
-			shown = append(shown, lobbytest.Show(e))
+			shown = append(shown, servicetest.Show(e))
 		}
 		t.Fatalf("owner exit events %s", strings.Join(shown, " "))
 	}
 	heartbeat(t, guest.Client)
 	guest.wait.Send(0xd1, gs.S("109"), gs.L(gs.S(rod.Info.Product)))
 	if records := event(t, guest.wait)[1].Items[3].Items; len(records) != 1 || !records[0].Items[2].Is("1") {
-		t.Fatalf("catalog %s", lobbytest.Show(records))
+		t.Fatalf("catalog %s", servicetest.Show(records))
 	}
 	heartbeat(t, guest.wait)
 }
 
 func TestOversizedRoomPlayerDataIsNeverSentToTheOtherClient(t *testing.T) {
-	h := newRod(t, nil, nil)
+	h := newRod(t)
 	host := lobbyLogin(t, h, "HostFixture")
 	guest := lobbyLogin(t, h, "GuestFixture")
 	event(t, host.Client) // guest's valid initial publication
@@ -589,7 +588,7 @@ func TestOversizedRoomPlayerDataIsNeverSentToTheOtherClient(t *testing.T) {
 }
 
 func TestProductCatalogIsNotEnabledForXIII(t *testing.T) {
-	h := lobbytest.New(t, xiii.New(xiii.Info), nil, nil)
+	h := titletest.New(t, xiii.Definition(), nil)
 	h.CreateAccount("OtherFixture", password)
 	wait := h.WaitLogin(clientIP, "OtherFixture")
 	wait.Send(0xd1, gs.S("109"), gs.L(gs.S(xiii.Info.Product)))
@@ -599,7 +598,7 @@ func TestProductCatalogIsNotEnabledForXIII(t *testing.T) {
 // rod.py group_refresh raises ValueError for an unsupported refresh (a third
 // value or a non-numeric mask), closing the connection.
 func TestUnsupportedGroupRefreshClosesTheConnection(t *testing.T) {
-	h := newRod(t, nil, nil)
+	h := newRod(t)
 	p := lobbyLogin(t, h, "RefreshFixture")
 	p.Send(0xd1, gs.S("9"), gs.L(game.Strs("1", "448", "extra")...))
 	p.ExpectClosed()

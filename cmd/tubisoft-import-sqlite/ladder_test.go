@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/ladder"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
