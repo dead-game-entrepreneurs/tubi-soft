@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          compose=(docker compose -f compose.yaml -f deploy/compose.gr2.yaml --project-name tubisoft-ci --env-file .env.example)
+          compose=(docker compose -f compose.yaml --project-name tubisoft-ci --env-file .env.example)
           trap '"${compose[@]}" logs --no-color game-service | tail -50; "${compose[@]}" down --volumes' EXIT
           "${compose[@]}" up -d --wait
           base=http://127.0.0.1:18080
@@ -73,4 +73,4 @@ jobs:
           body=$(curl -fsS "$base/gsinit.php?dp=RODPS2US")
           grep -q '^routerip0=192.0.2.10' <<<"$body"
           grep -q 'natserverport0=30042' <<<"$body"
-          echo 'Compose startup and bootstrap passed for XIII, GR2 and 187 with its default forced relay.'
+          echo 'Compose startup and bootstrap passed for XIII, GR2 and 187.'
