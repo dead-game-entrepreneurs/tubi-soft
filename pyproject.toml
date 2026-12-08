@@ -9,7 +9,7 @@ description = "Tubisoft: experimental Ubisoft Game Services revival for PS2"
 license = "GPL-3.0-only"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.10"
-dependencies = ["cryptography>=46,<51"]
+dependencies = ["cryptography>=46,<52"]
 
 [project.optional-dependencies]
 research = ["unicorn>=2.1,<3"]
