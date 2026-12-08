@@ -1,4 +1,7 @@
-# Tubisoft + PostgreSQL.
+# Tubisoft + PostgreSQL. Every game is enabled unless TUBISOFT_GAMES narrows it.
+#
+#   docker compose up -d --build
+#   docker compose run --rm import   # once, when moving from the Python service
 #
 # The game service uses host networking: NAT discovery and room records need
 # each player's real UDP/TCP source address, which Docker's port publishing
@@ -13,6 +16,9 @@
 # front) must admit inbound UDP to the pools of the enabled titles, as for
 # their 30000-30099 control ports. TUBISOFT_<SLUG>_RELAY_MODE=direct turns a
 # title's relay off for LAN testing only.
+# GR2 lists dedicated servers from a worker health directory: set
+# TUBISOFT_GR2_WORKER_DIR to it (docs/games/gr2/workers.md). Without it GR2
+# signs in but lists no servers.
 # DNS and DNAS for the games are not part of this stack.
 name: tubisoft
 
@@ -62,7 +68,7 @@ services:
       TUBISOFT_HTTP_BIND: ${TUBISOFT_HTTP_BIND:-127.0.0.1}
       TUBISOFT_HTTP_PORT: ${TUBISOFT_HTTP_PORT:-18080}
       TUBISOFT_LOG_LEVEL: ${TUBISOFT_LOG_LEVEL:-info}
-      TUBISOFT_GAMES: ${TUBISOFT_GAMES:-xiii}
+      TUBISOFT_GAMES: ${TUBISOFT_GAMES:-}
       TUBISOFT_ROUTER_PORT: ${TUBISOFT_ROUTER_PORT:-30000}
       TUBISOFT_LAUNCHER_PORT: ${TUBISOFT_LAUNCHER_PORT:-30001}
       TUBISOFT_NAT_PORT: ${TUBISOFT_NAT_PORT:-30002}
@@ -72,6 +78,7 @@ services:
       TUBISOFT_GR2_ROUTER_PORT: ${TUBISOFT_GR2_ROUTER_PORT:-30010}
       TUBISOFT_GR2_LAUNCHER_PORT: ${TUBISOFT_GR2_LAUNCHER_PORT:-30011}
       TUBISOFT_GR2_NAT_PORT: ${TUBISOFT_GR2_NAT_PORT:-30012}
+      TUBISOFT_GR2_WORKER_STATE: ${TUBISOFT_GR2_WORKER_DIR:+/run/gr2-worker/current.json}
       TUBISOFT_R6_ROUTER_PORT: ${TUBISOFT_R6_ROUTER_PORT:-30020}
       TUBISOFT_R6_LAUNCHER_PORT: ${TUBISOFT_R6_LAUNCHER_PORT:-30021}
       TUBISOFT_R6_NAT_PORT: ${TUBISOFT_R6_NAT_PORT:-30022}
@@ -105,6 +112,9 @@ services:
       TUBISOFT_EIB_RELAY_LAST_PORT: ${TUBISOFT_EIB_RELAY_LAST_PORT:-32599}
       TUBISOFT_EIB_NEWS_1: ${TUBISOFT_EIB_NEWS_1:-}
       TUBISOFT_EIB_NEWS_2: ${TUBISOFT_EIB_NEWS_2:-}
+    volumes:
+      # An empty volume when no worker directory is set.
+      - "${TUBISOFT_GR2_WORKER_DIR:-tubisoft-gr2-worker}:/run/gr2-worker:ro,z"
     healthcheck:
       test: ["CMD", "/tubisoft", "-healthcheck"]
       interval: 30s
@@ -117,5 +127,31 @@ services:
         max-size: 10m
         max-file: "3"
 
+  # One-time import of the Python service's SQLite accounts and router key
+  # (docs/deployment.md#moving-from-the-python-service). Stop the Python
+  # service first. SQLite may create its -shm sidecar, so the old volume is
+  # mounted writable.
+  import:
+    image: tubisoft-game-service:local
+    build: .
+    network_mode: host
+    profiles: [import]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/tubisoft-import-sqlite", "-sqlite", "/state/accounts.sqlite3", "-router-key", "/state/router-private.pem"]
+    environment:
+      TUBISOFT_DATABASE_URL: postgres://tubisoft:${POSTGRES_PASSWORD}@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+    volumes:
+      - tubisoft-state:/state
+
 volumes:
   tubisoft-postgres:
+  tubisoft-gr2-worker:
+  # The Python service's volume; only the import uses it.
+  tubisoft-state:
+    external: true
+    name: tubisoft_tubisoft-state

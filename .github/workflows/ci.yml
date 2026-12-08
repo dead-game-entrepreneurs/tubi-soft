@@ -52,12 +52,9 @@ jobs:
       - name: Research tool tests
         run: python -W error::ResourceWarning -m unittest discover -s tools -p 'test_*.py' -v
       - run: docker compose --env-file .env.example config --quiet
-      - run: docker compose -f compose.yaml -f deploy/compose.gr2.yaml --env-file .env.example config --quiet
-      - run: docker compose -f compose.yaml -f deploy/compose.import.yaml --env-file .env.example config --quiet
+      - run: docker compose --env-file .env.example --profile import config --quiet
       - run: docker compose --env-file .env.example build
       - name: Start the actual Compose stack
-        env:
-          TUBISOFT_GAMES: xiii,gr2,rod
         shell: bash
         run: |
           set -euo pipefail
@@ -73,4 +70,7 @@ jobs:
           body=$(curl -fsS "$base/gsinit.php?dp=RODPS2US")
           grep -q '^routerip0=192.0.2.10' <<<"$body"
           grep -q 'natserverport0=30042' <<<"$body"
-          echo 'Compose startup and bootstrap passed for XIII, GR2 and 187.'
+          for product in RAINBOWSIX3PS2US BROTHERSINARMSPS2US BIAEIBPS2US; do
+            curl -fsS "$base/gsinit.php?dp=$product" | grep -q '192.0.2.10'
+          done
+          echo 'Compose startup and bootstrap passed for every game.'

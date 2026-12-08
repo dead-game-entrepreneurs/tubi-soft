@@ -14,18 +14,21 @@ companion repository records gameplay evidence and remaining limitations.
 
 ## Enable GR2 and a worker
 
-Use the existing project and database with both overlays:
+GR2 is enabled by default. Point the service at the worker's health directory
+in `.env` and restart it:
 
 ```sh
-export TUBISOFT_GR2_WORKER_DIR=/path/to/private/worker-health
-docker compose --env-file .env -f compose.yaml -f deploy/compose.gr2.yaml \
-  -f deploy/compose.gr2-worker.yaml config --quiet
-docker compose --env-file .env -f compose.yaml -f deploy/compose.gr2.yaml \
-  -f deploy/compose.gr2-worker.yaml up -d --build
+TUBISOFT_GR2_WORKER_DIR=/path/to/private/worker-health
 ```
 
-Open TCP/UDP 30010, TCP 30011 and UDP 30012 for GS in the host firewall;
-with host networking the service binds them directly once `gr2` is enabled. Gameplay has a separate
+```sh
+docker compose up -d --build
+```
+
+Compose mounts that directory read-only at `/run/gr2-worker` and sets
+`TUBISOFT_GR2_WORKER_STATE=/run/gr2-worker/current.json`. Open TCP/UDP 30010,
+TCP 30011 and UDP 30012 for GS in the host firewall; with host networking the
+service binds them directly. Gameplay has a separate
 UDP endpoint owned by the worker or its operator-managed relay. DNS still maps
 `gsconnect.ubisoft.com` to the GS service; the bootstrap uses its advertised
 address. Keep existing platform DNS/DNAS routing.

@@ -18,7 +18,8 @@ its example values:
 - `TUBISOFT_ALLOWED_CIDRS` defaults to `0.0.0.0/0` for open access. A private
   installation can set a comma-separated list of IPv4 CIDRs; router TCP
   connections and NAT discovery both use it.
-- `TUBISOFT_GAMES` defaults to `xiii`. See [ports](ports.md).
+- `TUBISOFT_GAMES` is unset by default, which enables every game. Set a
+  comma-separated list of slugs to run fewer. See [ports](ports.md).
 - `TUBISOFT_LOG_LEVEL` is `debug`, `info` (default), `warn` or `error`. `info`
   logs one line per meaningful event (connections, logins, lobby and match
   events); `debug` adds packet flows. See [logging](logging.md).
@@ -245,10 +246,11 @@ import reads the database. Do these steps in order.
 7. **Run the import:**
 
    ```sh
-   docker compose -f compose.yaml -f deploy/compose.import.yaml run --rm import
+   docker compose run --rm import
    ```
 
-   The overlay builds the image, mounts the old volume and runs
+   The `import` service (a Compose profile, so `up` never starts it) mounts
+   the old volume and runs
    `/tubisoft-import-sqlite -sqlite /state/accounts.sqlite3 -router-key
    /state/router-private.pem`. The importer opens SQLite read-only (SQLite may
    still create its `-shm` sidecar, so the volume is mounted writable) and checks

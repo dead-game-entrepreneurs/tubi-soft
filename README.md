@@ -34,7 +34,8 @@ layouts, so adding a game means writing those codecs, not a new server.
 | Brothers in Arms: Earned in Blood | `eib` | `BIAEIBPS2US` |
 | 187 Ride or Die | `rod` | `RODPS2US` |
 
-Enable games with `TUBISOFT_GAMES` (comma-separated slugs; default `xiii`).
+Every game is enabled by default; set `TUBISOFT_GAMES` to a comma-separated
+list of slugs to run fewer.
 Ghost Recon 2 plays on dedicated servers rather than player-hosted games; run one
 with [gr2-ps2-dedicated-server](https://github.com/princebyyourlogic/gr2-ps2-dedicated-server)
 and point Tubisoft at it ([GR2 workers](docs/games/gr2/workers.md)).
@@ -46,7 +47,7 @@ Requires Docker with Compose on a Linux host.
 ```sh
 cp .env.example .env
 chmod 600 .env
-# Set TUBISOFT_ADVERTISE_IP (the IPv4 players reach), POSTGRES_PASSWORD and TUBISOFT_GAMES.
+# Set TUBISOFT_ADVERTISE_IP (the IPv4 players reach) and POSTGRES_PASSWORD.
 docker compose up -d --build
 curl --noproxy '*' 'http://127.0.0.1:18080/healthz'
 ```

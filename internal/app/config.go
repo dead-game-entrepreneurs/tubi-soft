@@ -201,8 +201,17 @@ func bindings(lookup func(name, def string) string, truthy func(string) string, 
 	for _, info := range titles {
 		known[info.Slug] = info
 	}
+	// Unset or empty enables every registered title.
+	selected := truthy("TUBISOFT_GAMES")
+	if selected == "" {
+		all := make([]string, len(titles))
+		for i, info := range titles {
+			all[i] = info.Slug
+		}
+		selected = strings.Join(all, ",")
+	}
 	var slugs []string
-	for _, s := range strings.Split(lookup("TUBISOFT_GAMES", "xiii"), ",") {
+	for _, s := range strings.Split(selected, ",") {
 		s = strings.TrimSpace(s)
 		if _, ok := known[s]; !ok {
 			return nil, fmt.Errorf("TUBISOFT_GAMES: unknown game slug %q", s)

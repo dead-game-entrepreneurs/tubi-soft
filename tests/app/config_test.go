@@ -36,8 +36,10 @@ func definitions() []game.Info {
 
 const databaseURL = "postgres://tubisoft:hunter2@db/tubisoft"
 
+// base enables XIII alone, so each case exercises one title's settings.
 func base() map[string]string {
-	return map[string]string{"TUBISOFT_ADVERTISE_IP": "192.0.2.10", "TUBISOFT_DATABASE_URL": databaseURL}
+	return map[string]string{"TUBISOFT_ADVERTISE_IP": "192.0.2.10", "TUBISOFT_DATABASE_URL": databaseURL,
+		"TUBISOFT_GAMES": "xiii"}
 }
 
 func with(env map[string]string, extra ...string) map[string]string {
@@ -164,13 +166,16 @@ func TestNetworksFollowPythonIPv4Network(t *testing.T) {
 }
 
 func TestGamesRequireKnownSlugsAndNonOverlappingPorts(t *testing.T) {
-	require.Equal(t, []string{"xiii"}, slugs(mustLoad(t, base())), "default games")
+	all := []string{"xiii", "gr2", "r6", "bia", "rod", "eib"}
+	unset := base()
+	delete(unset, "TUBISOFT_GAMES")
+	require.Equal(t, all, slugs(mustLoad(t, unset)), "default games")
+	require.Equal(t, all, slugs(mustLoad(t, with(base(), "TUBISOFT_GAMES", ""))), "empty is the default")
 	require.Equal(t, []string{"xiii", "gr2"}, slugs(mustLoad(t, with(base(), "TUBISOFT_GAMES", " xiii , gr2"))))
 	for _, tc := range []struct {
 		extra   []string
 		setting string
 	}{
-		{[]string{"TUBISOFT_GAMES", ""}, "TUBISOFT_GAMES"},
 		{[]string{"TUBISOFT_GAMES", "xiii,xiii"}, "TUBISOFT_GAMES"},
 		{[]string{"TUBISOFT_GAMES", "unknown"}, "TUBISOFT_GAMES"},
 		{[]string{"TUBISOFT_GAMES", "xiii,"}, "TUBISOFT_GAMES"},

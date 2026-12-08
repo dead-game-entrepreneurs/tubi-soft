@@ -1,8 +1,0 @@
-# Experimental GR2 bootstrap/shared-auth research alongside working XIII.
-# docker compose -f compose.yaml -f deploy/compose.gr2.yaml up -d --build
-# With host networking no ports are published; GR2 listens on
-# TUBISOFT_GR2_*_PORT (default 30010-30012) once enabled here.
-services:
-  game-service:
-    environment:
-      TUBISOFT_GAMES: xiii,gr2
