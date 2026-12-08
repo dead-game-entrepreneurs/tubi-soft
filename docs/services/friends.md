@@ -86,9 +86,8 @@ defaults given.
 
 ## Tests
 
-`internal/service/friends/friends_test.go` (lists, messages, ignores,
-presence following the lobby, sign-out, preconditions of every handler):
+`friends`: black-box suites in `tests/service/friends`.
 
 ```sh
-scripts/go test ./internal/service/friends/...
+scripts/go test ./tests/service/friends/...
 ```

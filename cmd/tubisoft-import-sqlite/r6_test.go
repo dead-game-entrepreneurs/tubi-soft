@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
@@ -28,36 +30,31 @@ func TestImportR6Ladder(t *testing.T) {
 	setPragma(t, source, `INSERT INTO r6_ladder VALUES ('exampleone', 0, 1016, -1, 3, 1, 4, 1, 0, 0, 120, 1, 1700000200)`)
 	setPragma(t, source, `INSERT INTO r6_ladder VALUES ('strasse', 0, 984, 0, 1, 3, 1, 1, 0, 0, 120, 1, 1700000300)`)
 	var out bytes.Buffer
-	if err := run(ctx, []string{"-sqlite", source}, env, &out); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, run(ctx, []string{"-sqlite", source}, env, &out))
 	checkSummary(t, out.String(), "accounts", "3", "r6_ladder", "3")
 	store, err := storage.OpenPostgres(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
 	board, err := store.R6Board(ctx, 0)
-	if err != nil || len(board) != 2 {
-		t.Fatalf("board %+v %v", board, err)
-	}
+	require.NoError(t, err, "board")
+	require.Len(t, board, 2, "board %+v", board)
 	first := board[0]
-	if first.Key != "exampleone" || first.Name != "ExampleOne" || first.Rating != 1016 || first.Matches != 1 ||
-		first.R6Counters != (storage.R6Counters{FragScore: -1, Kills: 3, Deaths: 1, TeamKills: 4, Rounds: 1, Seconds: 120}) ||
-		!first.UpdatedAt.Equal(time.Unix(1700000200, 0)) || first.Country != "CA" {
-		t.Fatalf("row %+v", first)
-	}
-	if board[1].Key != "strasse" || board[1].Name != "Straße" || board[1].Rating != 984 {
-		t.Fatalf("row %+v", board[1])
-	}
+	require.Equal(t, "exampleone", first.Key, "row %+v", first)
+	require.Equal(t, "ExampleOne", first.Name, "row %+v", first)
+	require.Equal(t, int64(1016), first.Rating, "row %+v", first)
+	require.Equal(t, int64(1), first.Matches, "row %+v", first)
+	require.Equal(t, storage.R6Counters{FragScore: -1, Kills: 3, Deaths: 1, TeamKills: 4, Rounds: 1, Seconds: 120}, first.R6Counters, "row %+v", first)
+	require.True(t, first.UpdatedAt.Equal(time.Unix(1700000200, 0)), "row %+v", first)
+	require.Equal(t, "CA", first.Country, "row %+v", first)
+	require.Equal(t, "strasse", board[1].Key, "row %+v", board[1])
+	require.Equal(t, "Straße", board[1].Name, "row %+v", board[1])
+	require.Equal(t, int64(984), board[1].Rating, "row %+v", board[1])
 }
 
 func TestImportWithoutR6Ladder(t *testing.T) {
 	ctx := context.Background()
 	dbURL := testSchemaURL(t)
 	var out bytes.Buffer
-	if err := run(ctx, []string{"-sqlite", writeSource(t, false, true)}, func(string) string { return dbURL }, &out); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, run(ctx, []string{"-sqlite", writeSource(t, false, true)}, func(string) string { return dbURL }, &out))
 	checkSummary(t, out.String(), "r6_ladder", "absent")
 }

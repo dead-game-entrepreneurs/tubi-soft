@@ -836,7 +836,7 @@ curl --noproxy '*' 'http://127.0.0.1:18080/gsinit.php?dp=RAINBOWSIX3PS2US'
 ```
 
 `internal/games/r6/r6_test.go` covers the static shapes. `lobby_test.go`
-runs the sequence above through `internal/title/titletest` (real key
+runs the sequence above through `tests/support/titletest` (real key
 exchange and GS framing over in-memory connections): shared XIII/R6 account, discovery, notices with
 `ge`, proxy ranking query and lobby login. A second test covers
 a guest joining, the room's member records, player data, match start and

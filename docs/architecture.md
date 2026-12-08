@@ -135,9 +135,8 @@ Rooms, sessions, handoffs and presence are transient and reset on restart.
 3. Persistent data: add a storage interface, a migration and (if it existed in the
    Python service) an importer under `cmd/tubisoft-import-sqlite`.
 4. Register it in `cmd/tubisoft/main.go`.
-5. Test it over the wire with `internal/title/titletest`, which assembles the
-   title exactly as the server does. Service-level tests use
-   `internal/service/servicetest`.
+5. Test it over the wire in `tests/games/<slug>` with `tests/support/titletest`,
+   which assembles the title exactly as the server does.
 
 ## Service pages
 
@@ -146,3 +145,23 @@ was in the original Game Service, every message or datagram it takes and under
 which conditions, its options, the codec or hooks a title supplies and their
 defaults, its collaborators, events and close hooks, the titles that compose
 it, and where its tests live. Start from the [index](services/README.md).
+
+## Tests
+
+Tests use [testify](https://github.com/stretchr/testify) (`require` by default,
+`assert` only where a test deliberately keeps going) and follow a hybrid layout:
+
+- Suites that exercise a package through its public API — wire-level service and
+  title tests, the server end-to-end test, storage behind its interfaces — live in
+  `tests/`, mirroring the source path without `internal/` (for example
+  `tests/service/lobby`, `tests/games/r6`), as external `_test` packages.
+- Unit tests that need a package's unexported internals stay next to the code as
+  in-package tests (for example the outbox, NAT and host-channel internals, storage
+  rows, and the `package main` importer). Nothing is exported only for tests.
+- Shared harnesses live in `tests/support`: `servicetest` (one runtime over
+  in-memory connections with a real key exchange), `titletest` (a whole title as
+  the server assembles it), `lobbytest`, and small fixtures for storage, the host
+  channel, the relay and the results API.
+
+`scripts/go test ./...` runs everything; `scripts/test-postgres -race ./...` adds
+the PostgreSQL-backed cases.

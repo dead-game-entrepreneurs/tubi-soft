@@ -94,8 +94,7 @@ Every title gets a NAT service.
 
 ## Tests
 
-`internal/service/nat/nat_test.go` (handshake, token and probe correlation,
-retries and ACKs, byte order, mapper, limits):
+`nat`: in-package unit tests of internals in `internal/service/nat`.
 
 ```sh
 scripts/go test ./internal/service/nat/...

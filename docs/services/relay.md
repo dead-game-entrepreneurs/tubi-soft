@@ -80,11 +80,8 @@ the relay needs a separate relay IP alias.
 
 ## Tests
 
-`internal/service/relay/relay_test.go` (config, leases, confirmation, room
-advertisement, event rewriting, forwarding rules) and `socket_test.go` (real
-UDP sockets); `export_test.go` exposes internals to them. 187's codec has its
-own tests in `internal/games/rod`:
+`relay`: black-box suites in `tests/service/relay` and in-package unit tests of internals in `internal/service/relay`.
 
 ```sh
-scripts/go test ./internal/service/relay/...
+scripts/go test ./tests/service/relay/... ./internal/service/relay/...
 ```

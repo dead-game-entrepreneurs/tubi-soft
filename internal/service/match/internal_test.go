@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
@@ -34,29 +36,21 @@ func TestRoomRemovalDropsOnlyThatRoomsUnrecordedMatch(t *testing.T) {
 	rt, m, s := newService(t)
 	removed, kept := &lobby.Room{ID: 1000}, &lobby.Room{ID: 1001}
 	for _, room := range []*lobby.Room{removed, kept} {
-		if err := m.RoundStarted(context.Background(), s, room, []gs.Value{gs.S(room.IDString()), gs.S("3")}); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, m.RoundStarted(context.Background(), s, room, []gs.Value{gs.S(room.IDString()), gs.S("3")}))
 		id, _ := m.RoomMatch(room.ID)
 		m.setResult(id, Result{RoomID: room.ID})
 		m.players[id] = map[string]bool{"owner": true}
 	}
 	keptID, _ := m.RoomMatch(kept.ID)
 	service.Publish(rt, lobby.RoomRemoved, removed)
-	if len(m.rooms) != 1 || m.rooms[kept.ID] != keptID {
-		t.Fatalf("room matches %v", m.rooms)
-	}
+	require.Equal(t, map[int]string{kept.ID: keptID}, m.rooms)
 	for name, keys := range map[string][]string{"results": m.results.keys, "modes": m.modes.keys} {
-		if len(keys) != 1 || keys[0] != keptID {
-			t.Fatalf("%s %v", name, keys)
-		}
+		require.Equal(t, []string{keptID}, keys, name)
 	}
-	if _, ok := m.players[keptID]; !ok || len(m.players) != 1 {
-		t.Fatalf("players %v", m.players)
-	}
-	if _, ok := m.Forget(removed.ID); ok {
-		t.Fatal("removed room still had a match")
-	}
+	require.Len(t, m.players, 1, "players %v", m.players)
+	require.Contains(t, m.players, keptID)
+	_, ok := m.Forget(removed.ID)
+	require.False(t, ok, "removed room still had a match")
 }
 
 func TestModesAndResultsAreBounded(t *testing.T) {
@@ -65,15 +59,12 @@ func TestModesAndResultsAreBounded(t *testing.T) {
 		m.nextID(gs.S("1"), true)
 		m.setResult(strconv.Itoa(i+1), Result{})
 	}
-	if m.modes.Len() != MaxMatchModes || m.modes.keys[0] != "11" {
-		t.Fatalf("modes %d, oldest %s", m.modes.Len(), m.modes.keys[0])
-	}
-	if m.results.Len() != MaxMatchResults || m.results.keys[0] != strconv.Itoa(MaxMatchModes+10-MaxMatchResults+1) {
-		t.Fatalf("results %d, oldest %s", m.results.Len(), m.results.keys[0])
-	}
+	require.Equal(t, MaxMatchModes, m.modes.Len())
+	require.Equal(t, "11", m.modes.keys[0], "oldest mode")
+	require.Equal(t, MaxMatchResults, m.results.Len())
+	require.Equal(t, strconv.Itoa(MaxMatchModes+10-MaxMatchResults+1), m.results.keys[0], "oldest result")
 	// A round without a mode records none.
 	id := m.nextID(gs.Value{}, false)
-	if _, ok := m.modes.Get(strconv.Itoa(id)); ok {
-		t.Fatal("mode recorded without one")
-	}
+	_, ok := m.modes.Get(strconv.Itoa(id))
+	require.False(t, ok, "mode recorded without one")
 }

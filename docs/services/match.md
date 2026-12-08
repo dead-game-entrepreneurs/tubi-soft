@@ -79,10 +79,8 @@ validates a mid-round report and returns rating changes without storing;
 
 ## Tests
 
-`internal/service/match/match_test.go` (provisional rating and recording,
-a new round dropping unfinished results, no-ladder relay) and
-`internal_test.go` (room removal, bounds):
+`match`: black-box suites in `tests/service/match` and in-package unit tests of internals in `internal/service/match`.
 
 ```sh
-scripts/go test ./internal/service/match/...
+scripts/go test ./tests/service/match/... ./internal/service/match/...
 ```

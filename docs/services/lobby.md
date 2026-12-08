@@ -205,13 +205,8 @@ the connection, as `UnsupportedOperation` did in Python.
 
 ## Tests
 
-`internal/service/lobby/lobby_test.go` (operations over `lobbytest`),
-`members_test.go` (member announcements) and `registry_test.go` (registration,
-activation, capacity, dedicated rooms):
+`lobby`: black-box suites in `tests/service/lobby`.
 
 ```sh
-scripts/go test ./internal/service/lobby/...
+scripts/go test ./tests/service/lobby/...
 ```
-
-Title-level lobby behavior is tested in `internal/games/<slug>/lobby_test.go`
-through `titletest`.

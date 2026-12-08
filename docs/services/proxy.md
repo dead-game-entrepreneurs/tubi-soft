@@ -104,10 +104,8 @@ store.
 
 ## Tests
 
-`internal/service/proxy/proxy_test.go` (the route over `servicetest`,
-precedence with the router, rankings with the lock released) and
-`directory_test.go` (directory, tickets, authorizations, envelope):
+`proxy`: black-box suites in `tests/service/proxy`.
 
 ```sh
-scripts/go test ./internal/service/proxy/...
+scripts/go test ./tests/service/proxy/...
 ```

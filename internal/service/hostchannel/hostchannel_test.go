@@ -1,158 +1,36 @@
 package hostchannel
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
-	"io"
-	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
 	"testing"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
+	"github.com/stretchr/testify/require"
+
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/srp"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/router"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/hostchanneltest"
 )
 
 // Ports internal/srp's probe tests against a fake lobby registry (the
-// datagram tests live in internal/protocol/srp).
+// datagram tests live in internal/protocol/srp). These read the channel's
+// session state; the tests that only use its in-process hooks live in
+// tests/service/hostchannel.
 
-func hdr(h srp.Header) []byte { return h.Append(nil) }
-
-func syn(segment uint16) []byte {
-	return srp.Window{10, 0x1234, 0, 536}.Append(hdr(srp.Header{Size: 8, Flags: srp.IDENT | srp.SYN, Segment: segment}))
-}
-
-var xiiiInfo = game.Info{Slug: "xiii", Product: "XIIIPS2US", DisplayName: "XIII", GameVersion: "1.0",
-	SDKVersion: "XIIIPS21.0", DefaultPorts: [3]int{30000, 30001, 30002}}
-
-// fakeRooms is the part of the lobby registry the host channel uses, with
-// the old rooms.Registry semantics.
-type fakeRooms struct {
-	rt     *service.Runtime
-	rooms  map[int]*lobby.Room
-	nextID int
-}
-
-func newFakeRooms(rt *service.Runtime) *fakeRooms {
-	return &fakeRooms{rt: rt, rooms: map[int]*lobby.Room{}, nextID: 1}
-}
-
-func (f *fakeRooms) register(owner, peerIP string, spec lobby.RoomSpec) *lobby.Room {
-	room := &lobby.Room{RoomSpec: spec, ID: f.nextID, Owner: storage.Fold(owner), OwnerName: owner, PeerIP: peerIP,
-		PendingUntil: f.rt.Now().Add(lobby.PendingRoomDuration), Members: map[lobby.Member]struct{}{},
-		MemberInfo: map[lobby.Member][]byte{}, HostConnections: map[any]struct{}{}}
-	f.nextID++
-	f.rooms[room.ID] = room
-	return room
-}
-
-func (f *fakeRooms) Activate(id int, owner, peerIP string) *lobby.Room {
-	f.ExpirePending()
-	room := f.rooms[id]
-	if room == nil || room.Dedicated || room.Owner != owner || room.PeerIP != peerIP {
-		return nil
-	}
-	room.Active = true
-	return room
-}
-
-func (f *fakeRooms) Remove(id int, owner, peerIP string) {
-	room := f.rooms[id]
-	if room == nil || room.Owner != owner || room.PeerIP != peerIP {
-		return
-	}
-	delete(f.rooms, id)
-	room.Active = false
-	room.HostConnections = map[any]struct{}{}
-	service.Publish(f.rt, lobby.RoomRemoved, room)
-}
-
-func (f *fakeRooms) ActiveRoom(id int) *lobby.Room {
-	if room := f.rooms[id]; room != nil && room.Active {
-		return room
-	}
-	return nil
-}
-
-func (f *fakeRooms) ExpirePending() {
-	now := f.rt.Now()
-	for id, room := range f.rooms {
-		if !room.Active && !room.PendingUntil.After(now) {
-			delete(f.rooms, id)
-		}
-	}
-}
-
-func (f *fakeRooms) activeCount() int {
-	n := 0
-	for _, room := range f.rooms {
-		if room.Active {
-			n++
-		}
-	}
-	return n
-}
-
-// xiiiCodec copies the XIII host-channel hooks from the Python service's
-// games/xiii.py (the real codec lives with the title).
-type xiiiCodec struct{}
-
-func (xiiiCodec) PlayerPort(info []byte) (int, error) {
-	if len(info) != 4 {
-		return 0, errors.New("XIII player info requires one four-byte port")
-	}
-	port := binary.LittleEndian.Uint32(info)
-	if port < 1 || port > 65535 {
-		return 0, errors.New("invalid XIII player-info port")
-	}
-	return int(port), nil
-}
-
-func (xiiiCodec) MemberEvents(room *lobby.Room, username, ip string, info []byte, isNew bool) ([][]gs.Value, error) {
-	var events [][]gs.Value
-	if isNew {
-		events = append(events, []gs.Value{gs.S("50"), gs.L(gs.S(username), gs.S("0"), gs.S(strconv.Itoa(room.ID)),
-			gs.S(ip), gs.S(""), gs.B(nil), gs.S("0"))})
-	}
-	return append(events, []gs.Value{gs.S("66"), gs.L(gs.S(username), gs.B(info))}), nil
-}
-
-func (xiiiCodec) MemberLeft(username string) ([]gs.Value, error) {
-	return []gs.Value{gs.S("51"), gs.L(gs.S(username))}, nil
-}
-
-func (xiiiCodec) HostOperation(room *lobby.Room, fields []gs.Value) ([]gs.Value, error) {
-	id := strconv.Itoa(room.ID)
-	if !room.Active || len(fields) != 2 || !fields[0].IsString() || !fields[1].IsList() {
-		return nil, nil
-	}
-	subtype, values := fields[0].Text, fields[1].Items
-	if len(values) == 0 || !values[0].Is(id) {
-		return nil, nil
-	}
-	switch {
-	case subtype == "17" && len(values) == 2 && values[1].IsString():
-		if !isDecimal(values[1].Text) {
-			return nil, nil
-		}
-	case subtype == "45" && len(values) == 1:
-	case subtype == "31" && len(values) == 3 && values[1].Is("1024") && values[2].IsBinary() &&
-		len(values[2].Bytes) <= 16384:
-		room.AdditionalInfo = values[2].Bytes
-	default:
-		return nil, nil
-	}
-	return []gs.Value{gs.S(subtype), gs.L(gs.S(id))}, nil
-}
+var (
+	hdr      = hostchanneltest.Hdr
+	syn      = hostchanneltest.SYN
+	request  = hostchanneltest.Request
+	response = hostchanneltest.Response
+	hostPeer = hostchanneltest.HostPeer
+)
 
 type sent struct {
 	packet []byte
@@ -161,23 +39,21 @@ type sent struct {
 
 type harness struct {
 	rt       *service.Runtime
-	rooms    *fakeRooms
+	rooms    *hostchanneltest.Rooms
 	handoffs *router.Handoffs
 	probe    *Service
 	sent     []sent
 	now      time.Time
 }
 
-func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
-
 func newHarness(t *testing.T) *harness {
 	h := &harness{now: time.Unix(1_000_000, 0)}
-	info := xiiiInfo
-	h.rt = service.NewRuntime(&info, nil, quiet())
+	info := hostchanneltest.XIIIInfo
+	h.rt = service.NewRuntime(&info, nil, hostchanneltest.Quiet())
 	h.rt.Now = func() time.Time { return h.now }
-	h.rooms = newFakeRooms(h.rt)
+	h.rooms = hostchanneltest.NewRooms(h.rt)
 	h.handoffs = router.NewHandoffs(h.rt.Now)
-	h.probe = New(h.rt, h.handoffs, h.rooms, xiiiCodec{})
+	h.probe = New(h.rt, h.handoffs, h.rooms, hostchanneltest.XIIICodec{})
 	detach := h.probe.Attach(func(packet []byte, peer netip.AddrPort) { h.sent = append(h.sent, sent{packet, peer}) })
 	t.Cleanup(detach)
 	return h
@@ -185,45 +61,11 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) last() []byte { return h.sent[len(h.sent)-1].packet }
 
-var hostPeer = netip.MustParseAddrPort("192.0.2.2:1024")
-
-func xiiiSpec(info string) lobby.RoomSpec {
-	return lobby.RoomSpec{Name: "Example", Product: xiiiInfo.Product, GroupType: "6", ParentID: "1", Flags: "8208",
-		MaxPlayers: "16", MaxSpectators: "0", Info: []byte(info), AdditionalInfo: nil, GamePort: "7777",
-		GameVersion: "1.0", SDKVersion: "XIIIPS21.0", LocalIP: "192.0.2.2"}
-}
-
 func (h *harness) register(owner, info string) *lobby.Room {
-	return h.rooms.register(owner, hostPeer.Addr().String(), xiiiSpec(info))
+	return h.rooms.Register(owner, hostPeer.Addr().String(), hostchanneltest.XIIISpec(info))
 }
 
 func (h *harness) grant(user string, until time.Time) { h.handoffs.Grant("192.0.2.2", user, until) }
-
-func request(segment uint16, messageType int, payload []gs.Value) []byte {
-	encoded, _ := gs.Encode(payload)
-	encrypted, _ := gs.XOREncrypt(encoded)
-	gsHeader, _ := gs.Header{Size: gs.HeaderSize + len(encrypted), Priority: 1, MessageType: messageType,
-		Sender: 4, Receiver: 2}.Encode()
-	frame := append(gsHeader, encrypted...)
-	return append(hdr(srp.Header{Size: uint16(len(frame)), Flags: srp.IDENT, Segment: segment}), frame...)
-}
-
-func response(t *testing.T, packet []byte) (gs.Header, []gs.Value) {
-	t.Helper()
-	h, err := gs.DecodeHeader(packet[srp.HeaderSize : srp.HeaderSize+gs.HeaderSize])
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, err := gs.XORDecrypt(packet[srp.HeaderSize+gs.HeaderSize : srp.HeaderSize+h.Size])
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields, err := gs.Decode(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return h, fields
-}
 
 func TestDataSequencePassesWindowSizeAndWrapsAtTwiceTheWindow(t *testing.T) {
 	// Client 0x01d52ee0 shifts the SYN-ACK's window left once for its receive
@@ -239,14 +81,7 @@ func TestDataSequencePassesWindowSizeAndWrapsAtTwiceTheWindow(t *testing.T) {
 		sequences = append(sequences, header.Segment)
 	}
 	want := []uint16{9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 0}
-	if len(sequences) != len(want) {
-		t.Fatalf("got %v", sequences)
-	}
-	for i := range want {
-		if sequences[i] != want[i] {
-			t.Fatalf("got %v", sequences)
-		}
-	}
+	require.Equal(t, want, sequences)
 }
 
 func TestHostNotificationRetriesStopOnAckWithoutReplacingCachedRequestReply(t *testing.T) {
@@ -256,56 +91,51 @@ func TestHostNotificationRetriesStopOnAckWithoutReplacingCachedRequestReply(t *t
 	s := newSession(0x1234, 0, h.now)
 	s.nextSegment, s.hasLastSegment, s.lastSegment, s.lastReply, s.room = 19, true, 7, []byte("request-reply"), room
 	h.probe.sessions[hostPeer] = s
-	if ok, err := h.probe.MemberInfo(room, "HOST", room.PeerIP, []byte("1234"), true); ok || err != nil {
-		t.Fatalf("owner data forwarded: %v %v", ok, err)
-	}
+	ok, err := h.probe.MemberInfo(room, "HOST", room.PeerIP, []byte("1234"), true)
+	require.NoError(t, err)
+	require.False(t, ok, "owner data forwarded")
 	info := binary.LittleEndian.AppendUint32(nil, 64510)
-	if ok, err := h.probe.MemberInfo(room, "guest", "192.0.2.3", info, true); !ok || err != nil {
-		t.Fatalf("guest data not forwarded: %v %v", ok, err)
-	}
+	ok, err = h.probe.MemberInfo(room, "guest", "192.0.2.3", info, true)
+	require.NoError(t, err)
+	require.True(t, ok, "guest data not forwarded")
 	packet := h.last()
-	if s.nextSegment != 0 || s.lastSegment != 7 || string(s.lastReply) != "request-reply" {
-		t.Fatalf("session %+v", s)
-	}
+	require.Equal(t, uint16(0), s.nextSegment, "session %+v", s)
+	require.Equal(t, uint16(7), s.lastSegment, "session %+v", s)
+	require.Equal(t, "request-reply", string(s.lastReply), "session %+v", s)
 	header, _ := srp.ParseHeader(packet)
-	if header.Flags != srp.IDENT || header.Segment != 19 || header.Ack != 0xffff {
-		t.Fatalf("notification header %+v", header)
-	}
+	require.Equal(t, uint16(srp.IDENT), header.Flags, "notification header %+v", header)
+	require.Equal(t, uint16(19), header.Segment, "notification header %+v", header)
+	require.Equal(t, uint16(0xffff), header.Ack, "notification header %+v", header)
 	frames := packet[srp.HeaderSize : srp.HeaderSize+int(header.Size)]
 	var events [][]gs.Value
 	for len(frames) > 0 {
 		gh, _ := gs.DecodeHeader(frames[:gs.HeaderSize])
-		if gh.MessageType != 0xd1 || gh.Sender != 2 || gh.Receiver != 4 || gh.Priority != 1 {
-			t.Fatalf("event header %+v", gh)
-		}
+		require.Equal(t, 0xd1, gh.MessageType, "event header %+v", gh)
+		require.Equal(t, 2, gh.Sender, "event header %+v", gh)
+		require.Equal(t, 4, gh.Receiver, "event header %+v", gh)
+		require.Equal(t, 1, gh.Priority, "event header %+v", gh)
 		plain, _ := gs.XORDecrypt(frames[gs.HeaderSize:gh.Size])
 		fields, err := gs.Decode(plain)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		events = append(events, fields)
 		frames = frames[gh.Size:]
 	}
-	if len(events) != 2 || !events[0][0].Is("50") || !events[1][0].Is("66") ||
-		!bytes.Equal(events[1][1].Items[1].Bytes, info) {
-		t.Fatalf("events %v", events)
-	}
+	require.Len(t, events, 2, "events %v", events)
+	require.True(t, events[0][0].Is("50"), "events %v", events)
+	require.True(t, events[1][0].Is("66"), "events %v", events)
+	require.Equal(t, info, events[1][1].Items[1].Bytes, "events %v", events)
 
 	s.notifications[19].sentAt = h.now.Add(-2 * time.Second)
 	h.probe.retryNotifications()
-	if len(h.sent) != 2 || !bytes.Equal(h.sent[0].packet, packet) || !bytes.Equal(h.sent[1].packet, packet) ||
-		h.sent[1].peer != hostPeer {
-		t.Fatalf("retry sent %v", h.sent)
-	}
+	require.Len(t, h.sent, 2, "retry sent %v", h.sent)
+	require.Equal(t, packet, h.sent[0].packet, "retry sent %v", h.sent)
+	require.Equal(t, packet, h.sent[1].packet, "retry sent %v", h.sent)
+	require.Equal(t, hostPeer, h.sent[1].peer, "retry sent %v", h.sent)
 	h.probe.receive(hdr(srp.Header{Signature: 0x1234, Flags: srp.IDENT | srp.ACK, Segment: 0xffff, Ack: 19}), hostPeer)
-	if len(s.notifications) != 0 {
-		t.Fatalf("notifications %v", s.notifications)
-	}
+	require.Empty(t, s.notifications)
 	h.now = h.now.Add(10 * time.Second)
 	h.probe.retryNotifications()
-	if len(h.sent) != 2 {
-		t.Fatalf("acknowledged notification retried")
-	}
+	require.Len(t, h.sent, 2, "acknowledged notification retried")
 }
 
 // The lobby's PlayerPort call moved into MemberInfo: invalid guest data is
@@ -318,28 +148,23 @@ func TestMemberInfoRejectsInvalidGuestDataAndMemberLeftNotifies(t *testing.T) {
 	s := newSession(0x1234, 0, h.now)
 	s.room = room
 	h.probe.sessions[hostPeer] = s
-	if ok, err := h.probe.MemberInfo(room, "guest", "192.0.2.3", []byte("bad"), true); ok || err == nil {
-		t.Fatalf("invalid guest data: %v %v", ok, err)
-	}
-	if ok, err := h.probe.MemberInfo(room, "host", room.PeerIP, []byte("bad"), true); ok || err != nil {
-		t.Fatalf("owner data: %v %v", ok, err)
-	}
-	if len(h.sent) != 0 {
-		t.Fatal("notification sent")
-	}
+	ok, err := h.probe.MemberInfo(room, "guest", "192.0.2.3", []byte("bad"), true)
+	require.Error(t, err, "invalid guest data")
+	require.False(t, ok, "invalid guest data")
+	ok, err = h.probe.MemberInfo(room, "host", room.PeerIP, []byte("bad"), true)
+	require.NoError(t, err, "owner data")
+	require.False(t, ok, "owner data")
+	require.Empty(t, h.sent, "notification sent")
 	h.probe.MemberLeft(room, "guest")
-	if len(h.sent) != 1 {
-		t.Fatal("member-left not sent")
-	}
+	require.Len(t, h.sent, 1, "member-left not sent")
 	packet := h.last()
 	header, _ := srp.ParseHeader(packet)
 	gh, _ := gs.DecodeHeader(packet[srp.HeaderSize : srp.HeaderSize+gs.HeaderSize])
 	plain, _ := gs.XORDecrypt(packet[srp.HeaderSize+gs.HeaderSize : srp.HeaderSize+int(header.Size)])
 	fields, err := gs.Decode(plain)
-	if err != nil || gh.MessageType != 0xd1 ||
-		!gs.EqualValues(fields, []gs.Value{gs.S("51"), gs.L(gs.S("guest"))}) {
-		t.Fatalf("member-left %+v %v %v", gh, fields, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, 0xd1, gh.MessageType, "member-left %+v %v", gh, fields)
+	require.True(t, gs.EqualValues(fields, []gs.Value{gs.S("51"), gs.L(gs.S("guest"))}), "member-left %+v %v", gh, fields)
 }
 
 func TestNotificationRetriesAreBoundedAndRingSlotsAreNotReused(t *testing.T) {
@@ -350,44 +175,28 @@ func TestNotificationRetriesAreBoundedAndRingSlotsAreNotReused(t *testing.T) {
 	s.room = room
 	h.probe.sessions[hostPeer] = s
 	event := [][]gs.Value{{gs.S("51"), gs.L(gs.S("guest"))}}
-	if !h.probe.NotifyHost(room, event) {
-		t.Fatal("notification not sent")
-	}
+	require.True(t, h.probe.NotifyHost(room, event), "notification not sent")
 	// The ring slot is busy until acknowledged: data replies and further
 	// notifications wait for it after a full ring.
 	for range srp.SequenceModulus - 1 {
-		if !h.probe.NotifyHost(room, event) {
-			t.Fatal("notification not sent")
-		}
+		require.True(t, h.probe.NotifyHost(room, event), "notification not sent")
 	}
-	if h.probe.NotifyHost(room, event) {
-		t.Fatal("ring slot reused")
-	}
+	require.False(t, h.probe.NotifyHost(room, event), "ring slot reused")
 	count := len(h.sent)
 	h.probe.sendMessage(hostPeer, s, 0, []byte("frame"))
-	if len(h.sent) != count {
-		t.Fatal("data reply overwrote a pending notification")
-	}
+	require.Len(t, h.sent, count, "data reply overwrote a pending notification")
 	for range MaxAttempts + 2 {
 		h.now = h.now.Add(RetryInterval)
 		h.probe.retryNotifications()
 	}
-	if want := count + srp.SequenceModulus*(MaxAttempts-1); len(h.sent) != want {
-		t.Fatalf("sent %d, want %d", len(h.sent), want)
-	}
-	if len(s.notifications) != 0 {
-		t.Fatal("expired notifications kept")
-	}
+	require.Len(t, h.sent, count+srp.SequenceModulus*(MaxAttempts-1))
+	require.Empty(t, s.notifications, "expired notifications kept")
 	// Oversized events and other products are never sent.
 	big := [][]gs.Value{{gs.S("66"), gs.L(gs.S("guest"), gs.B(make([]byte, MaxNotification)))}}
-	if h.probe.NotifyHost(room, big) {
-		t.Fatal("oversized notification sent")
-	}
+	require.False(t, h.probe.NotifyHost(room, big), "oversized notification sent")
 	other := *room
 	other.Product = "OTHER"
-	if h.probe.NotifyHost(&other, event) {
-		t.Fatal("other product notified")
-	}
+	require.False(t, h.probe.NotifyHost(&other, event), "other product notified")
 }
 
 func TestEmptyReliableSegmentGetsAckWithoutConsumingDataSequence(t *testing.T) {
@@ -397,52 +206,42 @@ func TestEmptyReliableSegmentGetsAckWithoutConsumingDataSequence(t *testing.T) {
 	h.probe.sessions[hostPeer] = s
 	packet := hdr(srp.Header{Signature: 0x1234, Flags: srp.IDENT, Segment: 2, Ack: 0xffff})
 	h.probe.receive(packet, hostPeer)
-	if len(h.sent) != 1 || h.sent[0].peer != hostPeer {
-		t.Fatalf("sent %v", h.sent)
-	}
+	require.Len(t, h.sent, 1, "sent %v", h.sent)
+	require.Equal(t, hostPeer, h.sent[0].peer, "sent %v", h.sent)
 	ack := h.sent[0].packet
-	if got, _ := srp.ParseHeader(ack); got.Signature != 0x1234 || got.Size != 0 || got.Flags != srp.IDENT|srp.ACK ||
-		got.Segment != 0xffff || got.Ack != 2 || len(ack) != srp.HeaderSize {
-		t.Fatalf("ack %+v", got)
-	}
-	if srp.Checksum(ack) != 0 {
-		t.Fatal("ack checksum")
-	}
+	got, _ := srp.ParseHeader(ack)
+	require.Equal(t, uint16(0x1234), got.Signature, "ack %+v", got)
+	require.Equal(t, uint16(0), got.Size, "ack %+v", got)
+	require.Equal(t, uint16(srp.IDENT|srp.ACK), got.Flags, "ack %+v", got)
+	require.Equal(t, uint16(0xffff), got.Segment, "ack %+v", got)
+	require.Equal(t, uint16(2), got.Ack, "ack %+v", got)
+	require.Len(t, ack, srp.HeaderSize, "ack %+v", got)
+	require.Zero(t, srp.Checksum(ack), "ack checksum")
 	h.probe.receive(packet, hostPeer)
-	if !bytes.Equal(h.last(), ack) {
-		t.Fatal("second ack differs")
-	}
-	if s.nextSegment != 7 || s.lastSegment != 5 || string(s.lastReply) != "cached-data-response" {
-		t.Fatalf("session %+v", s)
-	}
+	require.Equal(t, ack, h.last(), "second ack differs")
+	require.Equal(t, uint16(7), s.nextSegment, "session %+v", s)
+	require.Equal(t, uint16(5), s.lastSegment, "session %+v", s)
+	require.Equal(t, "cached-data-response", string(s.lastReply), "session %+v", s)
 	count := len(h.sent)
 	h.probe.receive(hdr(srp.Header{Signature: 0x1234, Flags: srp.IDENT | srp.ACK, Segment: 0xffff, Ack: 7}), hostPeer)
-	if len(h.sent) != count {
-		t.Fatal("pure ACK answered")
-	}
+	require.Len(t, h.sent, count, "pure ACK answered")
 }
 
 func TestDatagramsWithoutSessionOrPendingHandoffAreIgnored(t *testing.T) {
 	h := newHarness(t)
 	h.probe.receive(syn(0), hostPeer)
-	if len(h.sent) != 0 || len(h.probe.sessions) != 0 {
-		t.Fatal("SYN without a pending handoff answered")
-	}
+	require.Empty(t, h.sent, "SYN without a pending handoff answered")
+	require.Empty(t, h.probe.sessions, "SYN without a pending handoff opened a session")
 	h.grant("user", h.now) // expired
 	h.probe.receive(syn(0), hostPeer)
-	if len(h.sent) != 0 {
-		t.Fatal("SYN with an expired handoff answered")
-	}
+	require.Empty(t, h.sent, "SYN with an expired handoff answered")
 	h.grant("user", h.now.Add(time.Minute))
 	h.probe.receive(append(syn(0), make([]byte, MaxDatagram)...), hostPeer)
 	h.probe.receive(hdr(srp.Header{Size: 1, Flags: srp.IDENT | srp.SYN}), hostPeer) // declared size too long
-	if len(h.sent) != 0 {
-		t.Fatal("malformed datagram answered")
-	}
+	require.Empty(t, h.sent, "malformed datagram answered")
 	h.probe.receive(syn(0), hostPeer)
-	if len(h.sent) != 1 || h.probe.sessions[hostPeer] == nil {
-		t.Fatal("SYN not answered")
-	}
+	require.Len(t, h.sent, 1, "SYN not answered")
+	require.NotNil(t, h.probe.sessions[hostPeer], "SYN opened no session")
 }
 
 func TestPaddedHostLoginActivatesAndCleansRoom(t *testing.T) {
@@ -452,96 +251,20 @@ func TestPaddedHostLoginActivatesAndCleansRoom(t *testing.T) {
 	h.probe.receive(syn(0), hostPeer)
 	packet := request(0, 0xd2, []gs.Value{gs.S("User"), gs.S(strconv.Itoa(room.ID))})
 	h.probe.receive(append(packet, make([]byte, 548-len(packet))...), hostPeer)
-	if !room.Active {
-		t.Fatal("room not activated")
-	}
-	if h.handoffs.Valid("192.0.2.2", "user") {
-		t.Fatal("pending handoff not consumed")
-	}
+	require.True(t, room.Active, "room not activated")
+	require.False(t, h.handoffs.Valid("192.0.2.2", "user"), "pending handoff not consumed")
 	reply := h.last()
-	if srp.Checksum(reply) != 0 {
-		t.Fatal("reply checksum")
-	}
+	require.Zero(t, srp.Checksum(reply), "reply checksum")
 	gh, fields := response(t, reply)
 	want := []gs.Value{gs.S("210"), gs.L(gs.S("1"), gs.S(strconv.Itoa(room.ID)))}
-	if gh.MessageType != 0x26 || gh.Sender != 2 || gh.Receiver != 4 || !gs.EqualValues(fields, want) {
-		t.Fatalf("reply %+v %v", gh, fields)
-	}
-	if n := h.rooms.activeCount(); n != 1 {
-		t.Fatalf("active rooms %d", n)
-	}
+	require.Equal(t, 0x26, gh.MessageType, "reply %+v %v", gh, fields)
+	require.Equal(t, 2, gh.Sender, "reply %+v %v", gh, fields)
+	require.Equal(t, 4, gh.Receiver, "reply %+v %v", gh, fields)
+	require.True(t, gs.EqualValues(fields, want), "reply %+v %v", gh, fields)
+	require.Equal(t, 1, h.rooms.ActiveCount(), "active rooms")
 	h.probe.receive(hdr(srp.Header{Flags: srp.IDENT | srp.FIN, Segment: 1, Ack: 1}), hostPeer)
-	if n := h.rooms.activeCount(); n != 0 {
-		t.Fatalf("active rooms %d", n)
-	}
-	if len(h.probe.sessions) != 0 {
-		t.Fatal("session kept after FIN")
-	}
-}
-
-func TestHostLoginRequiresTheHandoffAndRoomOwnership(t *testing.T) {
-	h := newHarness(t)
-	room := h.register("user", "description:7777")
-	h.grant("user", h.now.Add(time.Minute))
-	h.probe.receive(syn(0), hostPeer)
-	count := len(h.sent)
-	id := strconv.Itoa(room.ID)
-	for i, payload := range [][]gs.Value{
-		{gs.S("other"), gs.S(id)},
-		{gs.S("user"), gs.S("99999999999999999999")},
-		{gs.S("user"), gs.S(strconv.Itoa(room.ID + 1))},
-		{gs.S("user"), gs.S("-" + id)},
-	} {
-		h.probe.receive(request(uint16(i), 0xd2, payload), hostPeer)
-	}
-	if len(h.sent) != count || room.Active {
-		t.Fatal("unauthorized login accepted")
-	}
-	if !h.handoffs.Valid("192.0.2.2", "user") {
-		t.Fatal("rejected login consumed the handoff")
-	}
-}
-
-func TestHostMatchAndScoreUpdatesAreAcknowledgedForOwnedRoom(t *testing.T) {
-	h := newHarness(t)
-	room := h.register("user", "description:7777")
-	h.grant("user", h.now.Add(time.Minute))
-	h.probe.receive(syn(0), hostPeer)
-	id := strconv.Itoa(room.ID)
-	h.probe.receive(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(id)}), hostPeer)
-	for _, c := range []struct {
-		segment uint16
-		subtype string
-		values  []gs.Value
-	}{
-		{1, "17", []gs.Value{gs.S(id), gs.S("0")}},
-		{2, "31", []gs.Value{gs.S(id), gs.S("1024"), gs.B([]byte("player=5"))}},
-		{3, "45", []gs.Value{gs.S(id)}},
-	} {
-		packet := request(c.segment, 0xd1, []gs.Value{gs.S(c.subtype), gs.L(c.values...)})
-		h.probe.receive(packet, hostPeer)
-		reply := h.last()
-		gh, fields := response(t, reply)
-		if gh.MessageType != 0x26 || !gs.EqualValues(fields, []gs.Value{gs.S(c.subtype), gs.L(gs.S(id))}) {
-			t.Fatalf("subtype %s reply %+v %v", c.subtype, gh, fields)
-		}
-		if srp.Checksum(reply) != 0 {
-			t.Fatal("reply checksum")
-		}
-		count := len(h.sent)
-		h.probe.receive(packet, hostPeer)
-		if len(h.sent) != count+1 || !bytes.Equal(h.last(), reply) {
-			t.Fatal("retransmitted request not answered from cache")
-		}
-	}
-	if string(room.AdditionalInfo) != "player=5" {
-		t.Fatalf("additional info %q", room.AdditionalInfo)
-	}
-	count := len(h.sent)
-	h.probe.receive(request(4, 0xd1, []gs.Value{gs.S("31"), gs.L(gs.S("9999"), gs.S("1024"), gs.B([]byte("forged")))}), hostPeer)
-	if len(h.sent) != count || string(room.AdditionalInfo) != "player=5" {
-		t.Fatal("forged room update accepted")
-	}
+	require.Zero(t, h.rooms.ActiveCount(), "active rooms")
+	require.Empty(t, h.probe.sessions, "session kept after FIN")
 }
 
 func TestRoomRemovalAndIdleExpiryEndHostSessions(t *testing.T) {
@@ -552,9 +275,7 @@ func TestRoomRemovalAndIdleExpiryEndHostSessions(t *testing.T) {
 	h.probe.receive(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))}), hostPeer)
 	// The room closes through its owner's TCP connection.
 	h.rooms.Remove(room.ID, room.Owner, room.PeerIP)
-	if len(h.probe.sessions) != 0 {
-		t.Fatal("session kept for a removed room")
-	}
+	require.Empty(t, h.probe.sessions, "session kept for a removed room")
 
 	room = h.register("user", "description:7777")
 	h.grant("user", h.now.Add(time.Minute))
@@ -562,57 +283,31 @@ func TestRoomRemovalAndIdleExpiryEndHostSessions(t *testing.T) {
 	h.probe.receive(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))}), hostPeer)
 	h.now = h.now.Add(ActiveIdle)
 	h.probe.expireSessions()
-	if len(h.probe.sessions) != 1 || !room.Active {
-		t.Fatal("session expired early")
-	}
+	require.Len(t, h.probe.sessions, 1, "session expired early")
+	require.True(t, room.Active, "room expired early")
 	h.now = h.now.Add(time.Second)
 	h.probe.expireSessions()
-	if len(h.probe.sessions) != 0 || h.rooms.ActiveRoom(room.ID) != nil {
-		t.Fatal("idle session or its room kept")
-	}
-}
-
-func TestInProcessHooksDriveTheChannelWithoutASocket(t *testing.T) {
-	h := newHarness(t)
-	room := h.register("user", "description:7777")
-	h.rooms.Activate(room.ID, "user", room.PeerIP)
-	h.probe.AddHostSession(hostPeer, 0x1234, 0, 3, room)
-	if !h.probe.HasSession(hostPeer) {
-		t.Fatal("session not installed")
-	}
-	if !h.probe.NotifyHost(room, [][]gs.Value{{gs.S("51"), gs.L(gs.S("guest"))}}) {
-		t.Fatal("notification not sent")
-	}
-	if header, _ := srp.ParseHeader(h.last()); header.Segment != 3 {
-		t.Fatalf("sequence %d", header.Segment)
-	}
-	h.probe.Receive(hdr(srp.Header{Signature: 0x1234, Flags: srp.IDENT | srp.FIN, Segment: 1}), hostPeer)
-	if h.probe.HasSession(hostPeer) || h.rooms.ActiveRoom(room.ID) != nil {
-		t.Fatal("FIN kept the session or its room")
-	}
+	require.Empty(t, h.probe.sessions, "idle session kept")
+	require.Nil(t, h.rooms.ActiveRoom(room.ID), "idle session's room kept")
 }
 
 func TestServeAnswersOverUDPAndEndsSessionsOnShutdown(t *testing.T) {
 	now := time.Now()
-	info := xiiiInfo
-	rt := service.NewRuntime(&info, nil, quiet())
+	info := hostchanneltest.XIIIInfo
+	rt := service.NewRuntime(&info, nil, hostchanneltest.Quiet())
 	rt.Now = func() time.Time { return now }
-	rooms := newFakeRooms(rt)
+	rooms := hostchanneltest.NewRooms(rt)
 	handoffs := router.NewHandoffs(rt.Now)
-	probe := New(rt, handoffs, rooms, xiiiCodec{})
+	probe := New(rt, handoffs, rooms, hostchanneltest.XIIICodec{})
 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer server.Close()
 	client, err := net.DialUDP("udp4", nil, server.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer client.Close()
 
 	rt.Mu.Lock()
-	room := rooms.register("user", "127.0.0.1", xiiiSpec("description:7777"))
+	room := rooms.Register("user", "127.0.0.1", hostchanneltest.XIIISpec("description:7777"))
 	handoffs.Grant("127.0.0.1", "user", now.Add(time.Minute))
 	rt.Mu.Unlock()
 
@@ -622,49 +317,38 @@ func TestServeAnswersOverUDPAndEndsSessionsOnShutdown(t *testing.T) {
 
 	exchange := func(packet []byte) []byte {
 		t.Helper()
-		if _, err := client.Write(packet); err != nil {
-			t.Fatal(err)
-		}
+		_, err := client.Write(packet)
+		require.NoError(t, err)
 		_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
 		buf := make([]byte, 2048)
 		n, err := client.Read(buf)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return buf[:n]
 	}
-	if h, _ := srp.ParseHeader(exchange(syn(0))); h.Flags != srp.IDENT|srp.SYN|srp.ACK {
-		t.Fatalf("SYN-ACK %+v", h)
-	}
-	if _, fields := response(t, exchange(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))}))); !fields[0].Is("210") {
-		t.Fatalf("login reply %v", fields)
-	}
+	h, _ := srp.ParseHeader(exchange(syn(0)))
+	require.Equal(t, uint16(srp.IDENT|srp.SYN|srp.ACK), h.Flags, "SYN-ACK %+v", h)
+	_, fields := response(t, exchange(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))})))
+	require.True(t, fields[0].Is("210"), "login reply %v", fields)
 	rt.Mu.Lock()
-	if !probe.NotifyHost(room, [][]gs.Value{{gs.S("51"), gs.L(gs.S("guest"))}}) {
-		t.Fatal("notification not sent")
-	}
+	notified := probe.NotifyHost(room, [][]gs.Value{{gs.S("51"), gs.L(gs.S("guest"))}})
 	rt.Mu.Unlock()
+	require.True(t, notified, "notification not sent")
 	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
 	buf := make([]byte, 2048)
-	if n, err := client.Read(buf); err != nil || n < srp.HeaderSize {
-		t.Fatalf("notification not received: %v", err)
-	}
+	n, err := client.Read(buf)
+	require.NoError(t, err, "notification not received")
+	require.GreaterOrEqual(t, n, srp.HeaderSize, "notification not received")
 
 	cancel()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not stop")
+		require.FailNow(t, "Serve did not stop")
 	}
 	rt.Mu.Lock()
 	defer rt.Mu.Unlock()
-	if len(probe.sessions) != 0 || rooms.ActiveRoom(room.ID) != nil {
-		t.Fatal("shutdown kept the host session or its room")
-	}
-	if probe.NotifyHost(room, [][]gs.Value{{gs.S("51"), gs.L(gs.S("guest"))}}) {
-		t.Fatal("notified after shutdown")
-	}
+	require.Empty(t, probe.sessions, "shutdown kept the host session")
+	require.Nil(t, rooms.ActiveRoom(room.ID), "shutdown kept the room")
+	require.False(t, probe.NotifyHost(room, [][]gs.Value{{gs.S("51"), gs.L(gs.S("guest"))}}), "notified after shutdown")
 }

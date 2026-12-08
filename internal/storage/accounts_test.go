@@ -1,26 +1,28 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/storagetest"
 )
 
 // Every behavioral test runs against Memory, and against PostgreSQL when
 // TUBISOFT_TEST_DATABASE_URL is set (each in a fresh schema), e.g.
 // postgres://postgres:secret@127.0.0.1/postgres?sslmode=disable
 // scripts/test-postgres starts a disposable database and sets it.
+//
+// These tests stay in-package: they read and write account rows directly
+// (testStore) and check the private scrypt parameters.
 
 // testStore adds direct row access, which only tests use.
 type testStore interface {
@@ -39,9 +41,7 @@ func (m *Memory) testRow(t *testing.T, nameKey string) ([]byte, []byte, time.Tim
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	a := m.accounts[nameKey]
-	if a == nil {
-		t.Fatalf("no account %q", nameKey)
-	}
+	require.NotNil(t, a, "no account %q", nameKey)
 	var last *time.Time
 	if !a.lastLogin.IsZero() {
 		last = &a.lastLogin
@@ -50,18 +50,15 @@ func (m *Memory) testRow(t *testing.T, nameKey string) ([]byte, []byte, time.Tim
 }
 
 func (p *Postgres) testInsert(t *testing.T, nameKey, name string, salt, hash []byte) {
-	if _, err := p.pool.Exec(context.Background(), `INSERT INTO accounts (name_key, name, salt, password_hash)
-		VALUES ($1, $2, $3, $4)`, nameKey, name, salt, hash); err != nil {
-		t.Fatal(err)
-	}
+	_, err := p.pool.Exec(context.Background(), `INSERT INTO accounts (name_key, name, salt, password_hash)
+		VALUES ($1, $2, $3, $4)`, nameKey, name, salt, hash)
+	require.NoError(t, err)
 }
 
 func (p *Postgres) testRow(t *testing.T, nameKey string) (salt, hash []byte, created time.Time, last *time.Time) {
 	err := p.pool.QueryRow(context.Background(), `SELECT salt, password_hash, created_at, last_login_at
 		FROM accounts WHERE name_key = $1`, nameKey).Scan(&salt, &hash, &created, &last)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return
 }
 
@@ -69,39 +66,13 @@ func (p *Postgres) testRow(t *testing.T, nameKey string) (salt, hash []byte, cre
 // the database URL with its search_path set to it.
 func testSchemaURL(t *testing.T) string {
 	t.Helper()
-	base := os.Getenv("TUBISOFT_TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("TUBISOFT_TEST_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("storage_test_%d", time.Now().UnixNano())
-	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		conn.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
-		conn.Close(ctx)
-	})
-	u, err := url.Parse(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	return u.String()
+	return storagetest.SchemaURL(t)
 }
 
 func openTestPostgres(t *testing.T) *Postgres {
 	t.Helper()
 	p, err := OpenPostgres(context.Background(), testSchemaURL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(p.Close)
 	return p
 }
@@ -139,28 +110,25 @@ func TestPostgresAccounts(t *testing.T) {
 
 func must(t *testing.T, err error) {
 	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 }
 
 func check[T comparable](t *testing.T, what string, got T, err error, want T) {
 	t.Helper()
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	if got != want {
-		t.Fatalf("%s = %v, want %v", what, got, want)
-	}
+	require.NoError(t, err, what)
+	require.Equal(t, want, got, what)
 }
 
+// checkList requires a non-nil list equal to want (an empty list when want is
+// empty).
 func checkList[T comparable](t *testing.T, what string, got []T, err error, want ...T) {
 	t.Helper()
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	if got == nil || !slices.Equal(got, want) {
-		t.Fatalf("%s = %#v, want %#v", what, got, want)
+	require.NoError(t, err, what)
+	require.NotNil(t, got, what)
+	if len(want) == 0 {
+		require.Empty(t, got, what)
+	} else {
+		require.Equal(t, want, got, what)
 	}
 }
 
@@ -181,9 +149,7 @@ func testSaltedHashesAndLogin(t *testing.T, s testStore) {
 	ok, err = s.CreateAccount(ctx, "exampleone", "fixture-other")
 	check(t, "create duplicate", ok, err, false)
 	_, _, _, last := s.testRow(t, "exampleone")
-	if last != nil {
-		t.Fatal("last login set before any login")
-	}
+	require.Nil(t, last, "last login set before any login")
 	ok, err = s.VerifyAccount(ctx, "EXAMPLEONE", "fixture-one")
 	check(t, "verify", ok, err, true)
 	ok, err = s.VerifyAccount(ctx, "ExampleOne", "incorrect")
@@ -195,24 +161,15 @@ func testSaltedHashesAndLogin(t *testing.T, s testStore) {
 
 	salt1, hash1, created, last := s.testRow(t, "exampleone")
 	salt2, hash2, _, last2 := s.testRow(t, "exampletwo")
-	if bytes.Equal(salt1, salt2) || bytes.Equal(hash1, hash2) {
-		t.Fatal("same password produced the same salt or hash")
-	}
-	if len(salt1) != saltSize || len(hash1) != hashSize {
-		t.Fatalf("salt %d bytes, hash %d bytes", len(salt1), len(hash1))
-	}
-	if !bytes.Equal(hash1, hashPassword("fixture-one", salt1)) {
-		t.Fatal("stored hash is not scrypt of the password")
-	}
-	if time.Since(created) > time.Hour || created.After(time.Now().Add(time.Minute)) {
-		t.Fatalf("created_at %v", created)
-	}
-	if last == nil || time.Since(*last) > time.Hour {
-		t.Fatalf("last login %v", last)
-	}
-	if last2 != nil {
-		t.Fatal("failed or absent logins recorded a login")
-	}
+	require.NotEqual(t, salt1, salt2, "same password produced the same salt")
+	require.NotEqual(t, hash1, hash2, "same password produced the same hash")
+	require.Len(t, salt1, saltSize)
+	require.Len(t, hash1, hashSize)
+	require.Equal(t, hashPassword("fixture-one", salt1), hash1, "stored hash is not scrypt of the password")
+	require.WithinRange(t, created, time.Now().Add(-time.Hour), time.Now().Add(time.Minute), "created_at")
+	require.NotNil(t, last, "last login")
+	require.WithinDuration(t, time.Now(), *last, time.Hour, "last login")
+	require.Nil(t, last2, "failed or absent logins recorded a login")
 }
 
 // Generated by the Python service:
@@ -224,9 +181,7 @@ const (
 
 func TestHashMatchesPython(t *testing.T) {
 	salt, _ := hex.DecodeString(pythonSalt)
-	if got := hex.EncodeToString(hashPassword("fixture-pässword", salt)); got != pythonHash {
-		t.Fatalf("hash %s, Python gives %s", got, pythonHash)
-	}
+	require.Equal(t, pythonHash, hex.EncodeToString(hashPassword("fixture-pässword", salt)), "Python's hash")
 }
 
 func testPythonHashVerifies(t *testing.T, s testStore) {
@@ -260,18 +215,14 @@ func TestCreationProblem(t *testing.T) {
 		{"Example", "bad\xc3", "password"},
 		{"", "", "username"},
 	} {
-		if got := CreationProblem(c.user, c.pass); got != c.want {
-			t.Errorf("CreationProblem(%q, %d-byte password) = %q, want %q", c.user, len(c.pass), got, c.want)
-		}
+		assert.Equal(t, c.want, CreationProblem(c.user, c.pass), "CreationProblem(%q, %d-byte password)", c.user, len(c.pass))
 	}
 }
 
 func TestValidCountry(t *testing.T) {
 	for code, want := range map[string]bool{"": true, "CA": true, "~ !": true, strings.Repeat("x", 15): true,
 		strings.Repeat("x", 16): false, "tab\there": false, "café": false, "a\x7f": false} {
-		if ValidCountry(code) != want {
-			t.Errorf("ValidCountry(%q) != %v", code, want)
-		}
+		assert.Equal(t, want, ValidCountry(code), "ValidCountry(%q)", code)
 	}
 }
 
@@ -279,9 +230,8 @@ func testValidation(t *testing.T, s testStore) {
 	ctx := context.Background()
 	for _, user := range []string{strings.Repeat("u", 17), "", "a\x00b", "bad\xff"} {
 		ok, err := s.CreateAccount(ctx, user, "fixture")
-		if ok || !errors.Is(err, ErrInvalidAccount) {
-			t.Fatalf("create %q: %v %v", user, ok, err)
-		}
+		require.ErrorIs(t, err, ErrInvalidAccount, "create %q", user)
+		require.False(t, ok, "create %q", user)
 	}
 	ok, err := s.CreateAccount(ctx, strings.Repeat("ß", 16), "fixture")
 	check(t, "create 16 two-byte characters", ok, err, true)
@@ -292,9 +242,7 @@ func testValidation(t *testing.T, s testStore) {
 	insertAccounts(t, s, long)
 	name, found, err := s.FindAccount(ctx, strings.ToUpper(long))
 	check(t, "find 128", name, err, long)
-	if !found {
-		t.Fatal("128-character account not found")
-	}
+	require.True(t, found, "128-character account not found")
 	_, found, err = s.FindAccount(ctx, long+"l")
 	check(t, "find 129", found, err, false)
 	_, found, err = s.FindAccount(ctx, "")
@@ -381,9 +329,7 @@ func testIgnoreList(t *testing.T, s testStore) {
 	check(t, "add", name, err, "ExampleTwo")
 	name, ok, err = s.AddIgnored(ctx, "exampleone", "exampletwo")
 	check(t, "add again", name, err, "ExampleTwo")
-	if !ok {
-		t.Fatal("re-adding an ignored name failed")
-	}
+	require.True(t, ok, "re-adding an ignored name failed")
 	for _, other := range []string{"ExampleOne", "Missing", "", strings.Repeat("x", 129)} {
 		_, ok, err = s.AddIgnored(ctx, "exampleone", other)
 		check(t, "add "+other, ok, err, false)
@@ -393,13 +339,13 @@ func testIgnoreList(t *testing.T, s testStore) {
 	names, err = s.Ignored(ctx, "ExampleOne")
 	checkList(t, "ignored", names, err, "ExampleTwo")
 	set, err := s.Ignoring(ctx, "exampleone", []string{"ExampleTwo", "Other"})
-	if err != nil || len(set) != 1 || !set["exampletwo"] {
-		t.Fatalf("ignoring %v %v", set, err)
-	}
+	require.NoError(t, err)
+	require.Len(t, set, 1)
+	require.True(t, set["exampletwo"], "ignoring %v", set)
 	set, err = s.Ignoring(ctx, "exampletwo", []string{"ExampleOne"})
-	if err != nil || set == nil || len(set) != 0 {
-		t.Fatalf("ignoring %v %v", set, err)
-	}
+	require.NoError(t, err)
+	require.NotNil(t, set)
+	require.Empty(t, set)
 	ok, err = s.RemoveIgnored(ctx, "exampleone", "ExampleTwo")
 	check(t, "remove", ok, err, true)
 	ok, err = s.RemoveIgnored(ctx, "exampleone", "ExampleTwo")
@@ -515,9 +461,9 @@ func testListLimits(t *testing.T, s testStore) {
 	_, ok, err = s.AddIgnored(ctx, "owner", "member000")
 	check(t, "re-ignore at limit", ok, err, true)
 	friends, err := s.Friends(ctx, "owner")
-	if err != nil || len(friends) != MaxFriends || friends[0] != (Friend{"Member000", "regrouped"}) {
-		t.Fatalf("friends %d %v %v", len(friends), friends[:1], err)
-	}
+	require.NoError(t, err)
+	require.Len(t, friends, MaxFriends)
+	require.Equal(t, Friend{"Member000", "regrouped"}, friends[0])
 	ok, err = s.RemoveFriend(ctx, "owner", "member001")
 	check(t, "remove", ok, err, true)
 	_, ok, err = s.AddFriend(ctx, "owner", last, "")
@@ -540,17 +486,14 @@ func testConcurrentDuplicateCreation(t *testing.T, s testStore) {
 			created++
 		}
 	}
-	if created != 1 {
-		t.Fatalf("%d concurrent creations succeeded", created)
-	}
+	require.Equal(t, 1, created, "concurrent creations that succeeded")
 }
 
 func testRouterKey(t *testing.T, s testStore) {
 	ctx := context.Background()
 	failure := errors.New("no entropy")
-	if _, err := s.RouterKey(ctx, func() ([]byte, error) { return nil, failure }); !errors.Is(err, failure) {
-		t.Fatalf("generate error: %v", err)
-	}
+	_, err := s.RouterKey(ctx, func() ([]byte, error) { return nil, failure })
+	require.ErrorIs(t, err, failure, "generate error")
 	var wg sync.WaitGroup
 	keys := make([][]byte, 8)
 	errs := make([]error, 8)
@@ -564,15 +507,12 @@ func testRouterKey(t *testing.T, s testStore) {
 	wg.Wait()
 	for i := range keys {
 		must(t, errs[i])
-		if !bytes.Equal(keys[i], keys[0]) {
-			t.Fatalf("concurrent first starts disagree: %q vs %q", keys[i], keys[0])
-		}
+		require.Equal(t, keys[0], keys[i], "concurrent first starts disagree")
 	}
 	again, err := s.RouterKey(ctx, func() ([]byte, error) {
-		t.Fatal("generated a second key")
+		require.FailNow(t, "generated a second key")
 		return nil, nil
 	})
-	if err != nil || !bytes.Equal(again, keys[0]) {
-		t.Fatalf("stored key %q %v", again, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, keys[0], again, "stored key")
 }

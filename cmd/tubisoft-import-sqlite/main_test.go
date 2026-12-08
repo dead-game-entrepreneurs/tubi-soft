@@ -5,19 +5,18 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/scrypt"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/storagetest"
 )
 
 // The Python service's schema (the Python service's accounts.py) after
@@ -48,9 +47,7 @@ var fixtureAccounts = []fixtureAccount{
 
 func hash(t *testing.T, password string, salt []byte) []byte {
 	sum, err := scrypt.Key([]byte(password), salt, 16384, 8, 1, 32)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return sum
 }
 
@@ -60,15 +57,12 @@ func writeSource(t *testing.T, legacy, social bool) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "accounts.sqlite3")
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := db.Exec(query, args...); err != nil {
-			t.Fatalf("%s: %v", query, err)
-		}
+		_, err := db.Exec(query, args...)
+		require.NoError(t, err, query)
 	}
 	exec(legacyAccountsSQL)
 	if !legacy {
@@ -94,17 +88,11 @@ func writeSource(t *testing.T, legacy, social bool) string {
 func writeKey(t *testing.T, bits int) (string, []byte) {
 	t.Helper()
 	key, err := gs.GenerateKey(rand.Reader, bits)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	pem, err := key.MarshalPKCS8PEM()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "router-private.pem")
-	if err := os.WriteFile(path, pem, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, pem, 0o600))
 	return path, pem
 }
 
@@ -116,114 +104,73 @@ func TestSourceChecks(t *testing.T) {
 	}{{"current", false, true}, {"legacy version 0", true, false}, {"no social tables", false, false}} {
 		t.Run(c.name, func(t *testing.T) {
 			db, err := openSource(ctx, writeSource(t, c.legacy, c.social))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer db.Close()
 			// Read-only: writes must fail.
-			if _, err := db.Exec(`INSERT INTO accounts (name_key, name, salt, password_hash) VALUES ('x', 'x', x'00', x'00')`); err == nil {
-				t.Fatal("source database is writable")
-			}
+			_, err = db.Exec(`INSERT INTO accounts (name_key, name, salt, password_hash) VALUES ('x', 'x', x'00', x'00')`)
+			require.Error(t, err, "source database is writable")
 		})
 	}
 	newer := writeSource(t, false, false)
 	setPragma(t, newer, `PRAGMA user_version=2`)
-	if _, err := openSource(ctx, newer); err == nil || !strings.Contains(err.Error(), "version 2") {
-		t.Fatalf("newer schema: %v", err)
-	}
+	_, err := openSource(ctx, newer)
+	require.ErrorContains(t, err, "version 2", "newer schema")
 	half := writeSource(t, true, false) // version 1 claimed without the timestamp columns
 	setPragma(t, half, `PRAGMA user_version=1`)
-	if _, err := openSource(ctx, half); err == nil {
-		t.Fatal("version 1 without timestamps accepted")
-	}
+	_, err = openSource(ctx, half)
+	require.Error(t, err, "version 1 without timestamps accepted")
 	empty := filepath.Join(t.TempDir(), "empty.sqlite3")
 	setPragma(t, empty, `CREATE TABLE other (x)`)
-	if _, err := openSource(ctx, empty); err == nil || !strings.Contains(err.Error(), "not a Tubisoft") {
-		t.Fatalf("unrelated database: %v", err)
-	}
-	if _, err := openSource(ctx, filepath.Join(t.TempDir(), "missing.sqlite3")); err == nil {
-		t.Fatal("missing file accepted")
-	}
+	_, err = openSource(ctx, empty)
+	require.ErrorContains(t, err, "not a Tubisoft", "unrelated database")
+	_, err = openSource(ctx, filepath.Join(t.TempDir(), "missing.sqlite3"))
+	require.Error(t, err, "missing file accepted")
 	corrupt := writeSource(t, false, true)
 	data, _ := os.ReadFile(corrupt)
 	for i := 4096; i < len(data) && i < 4096+512; i++ { // damage the second page
 		data[i] = 0xa5
 	}
 	os.WriteFile(corrupt, data, 0o600)
-	if _, err := openSource(ctx, corrupt); err == nil {
-		t.Fatal("corrupt database accepted")
-	}
+	_, err = openSource(ctx, corrupt)
+	require.Error(t, err, "corrupt database accepted")
 }
 
 func setPragma(t *testing.T, path, statement string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
-	if _, err := db.Exec(statement); err != nil {
-		t.Fatal(err)
-	}
+	_, err = db.Exec(statement)
+	require.NoError(t, err)
 }
 
 func TestRouterKeyChecks(t *testing.T) {
 	path, pem := writeKey(t, 512)
-	if got, err := readRouterKey(path); err != nil || !bytes.Equal(got, pem) {
-		t.Fatalf("512-bit key: %v", err)
-	}
+	got, err := readRouterKey(path)
+	require.NoError(t, err, "512-bit key")
+	require.Equal(t, pem, got, "512-bit key")
 	big, _ := writeKey(t, 1024)
-	if _, err := readRouterKey(big); err == nil || !strings.Contains(err.Error(), "1024 bits") {
-		t.Fatalf("1024-bit key: %v", err)
-	}
+	_, err = readRouterKey(big)
+	require.ErrorContains(t, err, "1024 bits", "1024-bit key")
 	junk := filepath.Join(t.TempDir(), "junk.pem")
 	os.WriteFile(junk, []byte("not a key"), 0o600)
-	if _, err := readRouterKey(junk); err == nil {
-		t.Fatal("junk key accepted")
-	}
+	_, err = readRouterKey(junk)
+	require.Error(t, err, "junk key accepted")
 }
 
 func TestArguments(t *testing.T) {
 	ctx := context.Background()
 	env := func(string) string { return "" }
 	var out bytes.Buffer
-	if err := run(ctx, nil, env, &out); err == nil {
-		t.Fatal("missing -sqlite accepted")
-	}
-	if err := run(ctx, []string{"-sqlite", "x"}, env, &out); err == nil || !strings.Contains(err.Error(), "TUBISOFT_DATABASE_URL") {
-		t.Fatalf("missing database URL: %v", err)
-	}
+	require.Error(t, run(ctx, nil, env, &out), "missing -sqlite accepted")
+	require.ErrorContains(t, run(ctx, []string{"-sqlite", "x"}, env, &out), "TUBISOFT_DATABASE_URL", "missing database URL")
 }
 
 // testSchemaURL returns TUBISOFT_TEST_DATABASE_URL pointed at a fresh schema
 // that is dropped when the test ends.
 func testSchemaURL(t *testing.T) string {
 	t.Helper()
-	base := os.Getenv("TUBISOFT_TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("TUBISOFT_TEST_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("import_test_%d", time.Now().UnixNano())
-	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		conn.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
-		conn.Close(ctx)
-	})
-	u, err := url.Parse(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	return u.String()
+	return storagetest.SchemaURL(t)
 }
 
 // checkSummary checks "table: result" lines, given as table, result pairs.
@@ -235,9 +182,7 @@ func checkSummary(t *testing.T, summary string, pairs ...string) {
 		results[table] = strings.TrimSpace(result)
 	}
 	for i := 0; i < len(pairs); i += 2 {
-		if results[pairs[i]] != pairs[i+1] {
-			t.Fatalf("summary %s = %q, want %q:\n%s", pairs[i], results[pairs[i]], pairs[i+1], summary)
-		}
+		require.Equal(t, pairs[i+1], results[pairs[i]], "summary %s:\n%s", pairs[i], summary)
 	}
 }
 
@@ -253,67 +198,51 @@ func TestImport(t *testing.T) {
 	source := writeSource(t, false, true)
 	keyPath, pem := writeKey(t, 512)
 	var out bytes.Buffer
-	if err := run(ctx, []string{"-sqlite", source, "-router-key", keyPath}, env, &out); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, run(ctx, []string{"-sqlite", source, "-router-key", keyPath}, env, &out))
 	summary := out.String()
 	checkSummary(t, summary, "accounts", "3", "friends", "2", "ignores", "1", "countries", "1", "router key", "imported")
 	for _, a := range fixtureAccounts {
-		if strings.Contains(summary, a.name) || strings.Contains(summary, a.key) {
-			t.Fatalf("summary names an account:\n%s", summary)
-		}
+		require.NotContains(t, summary, a.name, "summary names an account")
+		require.NotContains(t, summary, a.key, "summary names an account")
 	}
 
 	store, err := storage.OpenPostgres(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
 	for _, a := range fixtureAccounts {
-		if ok, err := store.VerifyAccount(ctx, strings.ToUpper(a.name), a.password); err != nil || !ok {
-			t.Fatalf("verify %q: %v %v", a.name, ok, err)
-		}
+		ok, err := store.VerifyAccount(ctx, strings.ToUpper(a.name), a.password)
+		require.NoError(t, err, "verify %q", a.name)
+		require.True(t, ok, "verify %q", a.name)
 	}
 	var created time.Time
 	var lastLogin *time.Time
-	if err := store.Pool().QueryRow(ctx, `SELECT created_at, last_login_at FROM accounts WHERE name_key = $1`,
-		"ᏣᎳᎩ").Scan(&created, &lastLogin); err != nil {
-		t.Fatal(err) // the key was copied verbatim
-	}
-	if created.Unix() != 0 {
-		t.Fatalf("unknown creation time imported as %v", created)
-	}
-	if lastLogin == nil { // set by the VerifyAccount above
-		t.Fatal("login not recorded")
-	}
-	if err := store.Pool().QueryRow(ctx, `SELECT created_at FROM accounts WHERE name_key = 'exampleone'`).Scan(&created); err != nil || created.Unix() != 1700000000 {
-		t.Fatalf("created_at %v %v", created, err)
-	}
+	err = store.Pool().QueryRow(ctx, `SELECT created_at, last_login_at FROM accounts WHERE name_key = $1`,
+		"ᏣᎳᎩ").Scan(&created, &lastLogin)
+	require.NoError(t, err) // the key was copied verbatim
+	require.Zero(t, created.Unix(), "unknown creation time imported as %v", created)
+	require.NotNil(t, lastLogin, "login not recorded") // set by the VerifyAccount above
+	err = store.Pool().QueryRow(ctx, `SELECT created_at FROM accounts WHERE name_key = 'exampleone'`).Scan(&created)
+	require.NoError(t, err, "created_at")
+	require.Equal(t, int64(1700000000), created.Unix(), "created_at")
 	friends, err := store.Friends(ctx, "ExampleOne")
-	if err != nil || len(friends) != 2 || friends[0] != (storage.Friend{Name: "Straße", Group: "crew"}) ||
-		friends[1] != (storage.Friend{Name: "ᏣᎳᎩ"}) {
-		t.Fatalf("friends %v %v", friends, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, []storage.Friend{{Name: "Straße", Group: "crew"}, {Name: "ᏣᎳᎩ"}}, friends)
 	ignored, err := store.Ignored(ctx, "STRASSE")
-	if err != nil || len(ignored) != 1 || ignored[0] != "ExampleOne" {
-		t.Fatalf("ignored %v %v", ignored, err)
-	}
-	if code, err := store.Country(ctx, "exampleone"); err != nil || code != "CA" {
-		t.Fatalf("country %q %v", code, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, []string{"ExampleOne"}, ignored)
+	code, err := store.Country(ctx, "exampleone")
+	require.NoError(t, err, "country")
+	require.Equal(t, "CA", code, "country")
 	stored, err := store.RouterKey(ctx, func() ([]byte, error) {
-		t.Fatal("router key was not imported")
+		require.FailNow(t, "router key was not imported")
 		return nil, nil
 	})
-	if err != nil || !bytes.Equal(stored, pem) {
-		t.Fatalf("router key %v", err)
-	}
+	require.NoError(t, err, "router key")
+	require.Equal(t, pem, stored, "router key")
 
 	// A second import is refused and changes nothing.
 	out.Reset()
-	if err := run(ctx, []string{"-sqlite", source}, env, &out); err == nil || !strings.Contains(err.Error(), "already has accounts") {
-		t.Fatalf("second import: %v", err)
-	}
+	require.ErrorContains(t, run(ctx, []string{"-sqlite", source}, env, &out), "already has accounts", "second import")
 }
 
 func TestImportLegacyWithoutSocialTables(t *testing.T) {
@@ -322,30 +251,25 @@ func TestImportLegacyWithoutSocialTables(t *testing.T) {
 	env := func(string) string { return dbURL }
 	// A server started first generates its own router key; the import replaces it.
 	store, err := storage.OpenPostgres(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
-	if _, err := store.RouterKey(ctx, func() ([]byte, error) { return []byte("generated"), nil }); err != nil {
-		t.Fatal(err)
-	}
+	_, err = store.RouterKey(ctx, func() ([]byte, error) { return []byte("generated"), nil })
+	require.NoError(t, err)
 	keyPath, pem := writeKey(t, 512)
 	var out bytes.Buffer
-	if err := run(ctx, []string{"-sqlite", writeSource(t, true, false), "-router-key", keyPath}, env, &out); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, run(ctx, []string{"-sqlite", writeSource(t, true, false), "-router-key", keyPath}, env, &out))
 	checkSummary(t, out.String(), "accounts", "3", "friends", "absent", "ignores", "absent", "countries", "absent",
 		"router key", "imported")
-	if ok, err := store.VerifyAccount(ctx, "straße", "fixture-pässword"); err != nil || !ok {
-		t.Fatalf("verify legacy account: %v %v", ok, err)
-	}
+	ok, err := store.VerifyAccount(ctx, "straße", "fixture-pässword")
+	require.NoError(t, err, "verify legacy account")
+	require.True(t, ok, "verify legacy account")
 	var zero int
-	if err := store.Pool().QueryRow(ctx, `SELECT count(*) FROM accounts WHERE created_at = 'epoch'`).Scan(&zero); err != nil || zero != 3 {
-		t.Fatalf("legacy created_at: %d %v", zero, err)
-	}
-	if key, err := store.RouterKey(ctx, nil); err != nil || !bytes.Equal(key, pem) {
-		t.Fatalf("router key not replaced: %v", err)
-	}
+	err = store.Pool().QueryRow(ctx, `SELECT count(*) FROM accounts WHERE created_at = 'epoch'`).Scan(&zero)
+	require.NoError(t, err, "legacy created_at")
+	require.Equal(t, 3, zero, "legacy created_at")
+	key, err := store.RouterKey(ctx, nil)
+	require.NoError(t, err, "router key not replaced")
+	require.Equal(t, pem, key, "router key not replaced")
 }
 
 func TestImportRollsBackOnFailure(t *testing.T) {
@@ -355,15 +279,11 @@ func TestImportRollsBackOnFailure(t *testing.T) {
 	source := writeSource(t, false, true)
 	setPragma(t, source, `INSERT INTO friends VALUES ('exampleone', 'nobody', '', 1)`) // orphan: breaks the foreign key
 	var out bytes.Buffer
-	if err := run(ctx, []string{"-sqlite", source}, env, &out); err == nil {
-		t.Fatal("orphaned friend imported")
-	}
+	require.Error(t, run(ctx, []string{"-sqlite", source}, env, &out), "orphaned friend imported")
 	store, err := storage.OpenPostgres(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
-	if _, found, err := store.FindAccount(ctx, "ExampleOne"); err != nil || found {
-		t.Fatalf("partial import left accounts: %v %v", found, err)
-	}
+	_, found, err := store.FindAccount(ctx, "ExampleOne")
+	require.NoError(t, err, "partial import left accounts")
+	require.False(t, found, "partial import left accounts")
 }

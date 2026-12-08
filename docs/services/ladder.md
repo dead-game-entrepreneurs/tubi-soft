@@ -96,14 +96,12 @@ None. Titles use the ladder only through `title.Env.Rankings` (a
 
 ## Tests
 
-`internal/service/ladder/ladder_test.go` (memory and PostgreSQL stores, the
-canonical form against Python) and `internal/service/results/results_test.go`
-(HTTP status mapping, authentication, scope, keyring):
+`ladder`: black-box suites in `tests/service/ladder`.
+
+`results`: black-box suites in `tests/service/results` and in-package unit tests of internals in `internal/service/results`.
 
 ```sh
-scripts/go test ./internal/service/ladder/... ./internal/service/results/...
-scripts/test-postgres ./internal/service/ladder/...
+scripts/go test ./tests/service/ladder/... ./tests/service/results/... ./internal/service/results/...
 ```
 
-The PostgreSQL ladder test skips without `TUBISOFT_TEST_DATABASE_URL`, which
-`scripts/test-postgres` provides.
+PostgreSQL-backed cases run with `scripts/test-postgres -race ./tests/service/ladder/... ./tests/service/results/... ./internal/service/results/...`.

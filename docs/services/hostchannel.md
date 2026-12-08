@@ -89,10 +89,8 @@ activates nothing, so every host login is refused.
 
 ## Tests
 
-`internal/service/hostchannel/hostchannel_test.go` (handshake, login against
-handoffs, operations, retransmission, notifications and retries, room removal,
-idle expiry):
+`hostchannel`: black-box suites in `tests/service/hostchannel` and in-package unit tests of internals in `internal/service/hostchannel`.
 
 ```sh
-scripts/go test ./internal/service/hostchannel/...
+scripts/go test ./tests/service/hostchannel/... ./internal/service/hostchannel/...
 ```

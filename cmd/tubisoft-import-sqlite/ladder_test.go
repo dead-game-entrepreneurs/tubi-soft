@@ -6,9 +6,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
@@ -43,9 +44,7 @@ func ladderReport(round int64, ranked bool) ladder.Report {
 func insertLadderRound(t *testing.T, db *sql.DB, r ladder.Report, created int64, corrupt bool) {
 	t.Helper()
 	value, err := r.Normalized()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	payload := string(value.Canonical())
 	sum := sha256.Sum256([]byte(payload))
 	if corrupt {
@@ -59,20 +58,18 @@ func insertLadderRound(t *testing.T, db *sql.DB, r ladder.Report, created int64,
 	if value.Ranked {
 		ranked = 1
 	}
-	if _, err := db.Exec(`INSERT INTO ladder_events VALUES(?,?,?,?,?,?,?,?,?,?)`, value.Worker, value.Match, value.Round,
-		value.Product, value.Mode, hex.EncodeToString(sum[:]), ranked, winner, created, payload); err != nil {
-		t.Fatal(err)
-	}
+	_, err = db.Exec(`INSERT INTO ladder_events VALUES(?,?,?,?,?,?,?,?,?,?)`, value.Worker, value.Match, value.Round,
+		value.Product, value.Mode, hex.EncodeToString(sum[:]), ranked, winner, created, payload)
+	require.NoError(t, err)
 	for _, p := range value.Players {
 		var account any
 		if p.Account != "" {
 			account = p.Account
 		}
 		s := p.Stats
-		if _, err := db.Exec(`INSERT INTO ladder_results VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, value.Worker, value.Match,
-			value.Round, p.Slot, account, p.Team, s.Kills, s.Deaths, s.TeamKills, s.Suicides, s.Shots, s.Hits, s.PlayMS, s.RoundsWon); err != nil {
-			t.Fatal(err)
-		}
+		_, err := db.Exec(`INSERT INTO ladder_results VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, value.Worker, value.Match,
+			value.Round, p.Slot, account, p.Team, s.Kills, s.Deaths, s.TeamKills, s.Suicides, s.Shots, s.Hits, s.PlayMS, s.RoundsWon)
+		require.NoError(t, err)
 	}
 }
 
@@ -80,13 +77,10 @@ func writeLadderSource(t *testing.T, corrupt bool) string {
 	t.Helper()
 	path := writeSource(t, false, false)
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
-	if _, err := db.Exec(ladderSQL); err != nil {
-		t.Fatal(err)
-	}
+	_, err = db.Exec(ladderSQL)
+	require.NoError(t, err)
 	insertLadderRound(t, db, ladderReport(1, true), 1700000000, false)
 	insertLadderRound(t, db, ladderReport(2, false), 1700000060, corrupt)
 	return path
@@ -102,39 +96,40 @@ func TestImportLadder(t *testing.T) {
 		return ""
 	}
 	var out bytes.Buffer
-	if err := run(ctx, []string{"-sqlite", writeLadderSource(t, false)}, env, &out); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, run(ctx, []string{"-sqlite", writeLadderSource(t, false)}, env, &out))
 	checkSummary(t, out.String(), "ladder_events", "2", "ladder_results", "4")
 	store, err := storage.OpenPostgres(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
 	l := ladder.New(store)
 	board, err := l.Leaderboard(ctx, "GHOSTRECON2PS2", "", 100, 0)
-	if err != nil || len(board) != 2 || board[0].Name != "ExampleOne" || board[0].TeamWins != 1 || board[0].Kills != 3 ||
-		board[1].Account != "strasse" || board[1].Deaths != 2 {
-		t.Fatalf("board %+v %v", board, err)
-	}
+	require.NoError(t, err, "board")
+	require.Len(t, board, 2, "board %+v", board)
+	require.Equal(t, "ExampleOne", board[0].Name, "board %+v", board)
+	require.Equal(t, int64(1), board[0].TeamWins, "board %+v", board)
+	require.Equal(t, int64(3), board[0].Kills, "board %+v", board)
+	require.Equal(t, "strasse", board[1].Account, "board %+v", board)
+	require.Equal(t, int64(2), board[1].Deaths, "board %+v", board)
 	round, ok, err := store.FindLadderRound(ctx, "fixture-worker", "fixture-match", 2)
-	if err != nil || !ok || round.Ranked || round.Winner != 2 || round.CreatedAt.Unix() != 1700000060 ||
-		len(round.Results) != 2 || round.Results[1].Account != "" {
-		t.Fatalf("round %+v %v", round, err)
-	}
+	require.NoError(t, err, "round")
+	require.True(t, ok, "round")
+	require.False(t, round.Ranked, "round %+v", round)
+	require.Equal(t, 2, round.Winner, "round %+v", round)
+	require.Equal(t, int64(1700000060), round.CreatedAt.Unix(), "round %+v", round)
+	require.Len(t, round.Results, 2, "round %+v", round)
+	require.Empty(t, round.Results[1].Account, "round %+v", round)
 	// A worker retrying a round recorded before the cutover is idempotent,
 	// and different content under its identity still conflicts.
 	for _, r := range []ladder.Report{ladderReport(1, true), ladderReport(2, false)} {
 		receipt, err := l.Record(ctx, r)
-		if err != nil || receipt.Inserted || receipt.Credited != r.Ranked {
-			t.Fatalf("retry %d: %+v %v", r.Round, receipt, err)
-		}
+		require.NoError(t, err, "retry %d", r.Round)
+		require.False(t, receipt.Inserted, "retry %d: %+v", r.Round, receipt)
+		require.Equal(t, r.Ranked, receipt.Credited, "retry %d: %+v", r.Round, receipt)
 	}
 	changed := ladderReport(1, true)
 	changed.Players[0].Stats.Kills = 9
-	if _, err := l.Record(ctx, changed); !errors.Is(err, ladder.ErrConflictingReport) {
-		t.Fatalf("conflict: %v", err)
-	}
+	_, err = l.Record(ctx, changed)
+	require.ErrorIs(t, err, ladder.ErrConflictingReport, "conflict")
 }
 
 func TestImportLadderRejectsAPayloadThatDoesNotMatchItsDigest(t *testing.T) {
@@ -148,32 +143,20 @@ func TestImportLadderRejectsAPayloadThatDoesNotMatchItsDigest(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err := run(ctx, []string{"-sqlite", writeLadderSource(t, true)}, env, &out)
-	if err == nil || !strings.Contains(err.Error(), "digest") {
-		t.Fatalf("corrupt ladder imported: %v", err)
-	}
+	require.ErrorContains(t, err, "digest", "corrupt ladder imported")
 }
 
 func TestLadderSchemaVersionCheck(t *testing.T) {
 	path := writeSource(t, false, false)
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	ctx := context.Background()
-	if err := checkLadderSchema(ctx, db); err != nil {
-		t.Fatalf("no ladder: %v", err)
-	}
-	if _, err := db.Exec(ladderSQL); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkLadderSchema(ctx, db); err != nil {
-		t.Fatalf("version 1: %v", err)
-	}
-	if _, err := db.Exec(`UPDATE ladder_schema SET version = 2`); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkLadderSchema(ctx, db); err == nil {
-		t.Fatal("version 2 accepted")
-	}
+	require.NoError(t, checkLadderSchema(ctx, db), "no ladder")
+	_, err = db.Exec(ladderSQL)
+	require.NoError(t, err)
+	require.NoError(t, checkLadderSchema(ctx, db), "version 1")
+	_, err = db.Exec(`UPDATE ladder_schema SET version = 2`)
+	require.NoError(t, err)
+	require.Error(t, checkLadderSchema(ctx, db), "version 2 accepted")
 }

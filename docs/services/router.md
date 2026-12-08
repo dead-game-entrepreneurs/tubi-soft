@@ -98,10 +98,8 @@ Every title.
 
 ## Tests
 
-`internal/service/router/router_test.go` runs the router over
-`servicetest` (key exchange, logins, failures, throttling, handoffs,
-heartbeats, notices):
+`router`: black-box suites in `tests/service/router` and in-package unit tests of internals in `internal/service/router`.
 
 ```sh
-scripts/go test ./internal/service/router/...
+scripts/go test ./tests/service/router/... ./internal/service/router/...
 ```

@@ -70,10 +70,8 @@ None: chat is enabled or not. The nick rule comes from the friends service's
 
 ## Tests
 
-`internal/service/chat/chat_test.go` (packet format, a lobby invitation
-between signed-in friends, reconnect, access policy) and `dispatch_test.go`
-(re-checks after sign-out, backlog overflow, idle ping and close):
+`chat`: black-box suites in `tests/service/chat` and in-package unit tests of internals in `internal/service/chat`.
 
 ```sh
-scripts/go test ./internal/service/chat/...
+scripts/go test ./tests/service/chat/... ./internal/service/chat/...
 ```

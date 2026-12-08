@@ -50,15 +50,15 @@ only when the store is nil.
 Run any service's tests with the pinned toolchain, for example:
 
 ```sh
-scripts/go test ./internal/service/...
-scripts/go test ./internal/service/lobby/...
+scripts/go test ./internal/service/... ./tests/service/...
+scripts/go test ./tests/service/lobby/...
 ```
 
 The framework's own tests (dispatch order, outbox bound, frame limit) are in
-`internal/service/dispatch_test.go` and `outbox_test.go`. Shared harnesses:
+`tests/service/dispatch_test.go` and `internal/service/outbox_test.go`. Shared harnesses:
 
 | Package | What it gives a test |
 | --- | --- |
-| `internal/service/servicetest` | one runtime over in-memory connections with real key exchange and GS framing, chosen source addresses, memory store |
-| `internal/service/lobby/lobbytest` | the lobby on `servicetest` with handoffs, a test launcher login, a recording host channel and two small codecs |
-| `internal/title/titletest` | a whole title built and assembled exactly as `internal/server` does |
+| `tests/support/servicetest` | one runtime over in-memory connections with real key exchange and GS framing, chosen source addresses, memory store |
+| `tests/support/lobbytest` | the lobby on `servicetest` with handoffs, a test launcher login, a recording host channel and two small codecs |
+| `tests/support/titletest` | a whole title built and assembled exactly as `internal/server` does |

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/friends"
@@ -69,7 +71,7 @@ func next(t *testing.T, lines <-chan string) string {
 	case line := <-lines:
 		return line
 	case <-time.After(3 * time.Second):
-		t.Fatal("no line")
+		require.FailNow(t, "no line")
 		return ""
 	}
 }
@@ -84,40 +86,28 @@ func TestCommandsAreRecheckedAfterSignOut(t *testing.T) {
 	defer rt.Mu.Unlock()
 	srv.clients[c.nick] = c
 	fake.hosts["fixture"] = "192.0.2.5"
-	if !srv.dispatch(ctx, c, "PING", []string{"x"}) {
-		t.Fatal("PING closed the connection")
-	}
-	if line := next(t, lines); line != ":tubisoft PONG tubisoft :x" {
-		t.Fatalf("pong %q", line)
-	}
+	require.True(t, srv.dispatch(ctx, c, "PING", []string{"x"}), "PING closed the connection")
+	require.Equal(t, ":tubisoft PONG tubisoft :x", next(t, lines))
 	// The friends session moved to another address: the next command closes
 	// the chat connection instead of being handled.
 	fake.hosts["fixture"] = "192.0.2.6"
-	if srv.dispatch(ctx, c, "PRIVMSG", []string{"pabc", "x%1%1%1%1%x%"}) {
-		t.Fatal("PRIVMSG handled after the address changed")
-	}
-	if line := next(t, lines); line != "ERROR :Closing link (tubisoft: signed out)" {
-		t.Fatalf("error %q", line)
-	}
+	require.False(t, srv.dispatch(ctx, c, "PRIVMSG", []string{"pabc", "x%1%1%1%1%x%"}),
+		"PRIVMSG handled after the address changed")
+	require.Equal(t, "ERROR :Closing link (tubisoft: signed out)", next(t, lines))
 	delete(fake.hosts, "fixture")
-	if srv.dispatch(ctx, c, "JOIN", []string{"#LobbyGrp2.1"}) {
-		t.Fatal("JOIN handled after sign-out")
-	}
+	require.False(t, srv.dispatch(ctx, c, "JOIN", []string{"#LobbyGrp2.1"}), "JOIN handled after sign-out")
 	next(t, lines) // ERROR again
-	if len(srv.channels) != 0 {
-		t.Fatalf("channels %v", srv.channels)
-	}
+	require.Empty(t, srv.channels)
 	// friends.SignedOut reaches registered sessions of that player.
 	fake.hosts["fixture"] = "192.0.2.5"
 	srv.join(c, "#LobbyGrp2.1")
 	next(t, lines) // its own JOIN
 	service.Publish(rt, friends.SignedOut, "fixture")
-	if !c.closed || c.registered || len(srv.clients) != 0 || len(srv.channels) != 0 {
-		t.Fatalf("revoked client %+v", c)
-	}
-	if line := next(t, lines); line != "ERROR :Closing link (tubisoft: signed out)" {
-		t.Fatalf("revocation %q", line)
-	}
+	require.True(t, c.closed, "revoked client %+v", c)
+	require.False(t, c.registered, "revoked client %+v", c)
+	require.Empty(t, srv.clients)
+	require.Empty(t, srv.channels)
+	require.Equal(t, "ERROR :Closing link (tubisoft: signed out)", next(t, lines))
 }
 
 func TestBacklogOverflowDisconnects(t *testing.T) {
@@ -133,12 +123,9 @@ func TestBacklogOverflowDisconnects(t *testing.T) {
 			break
 		}
 	}
-	if !overflowed {
-		t.Fatal("backlog not bounded")
-	}
-	if ok, _ := q.push(packet); ok {
-		t.Fatal("push after overflow")
-	}
+	require.True(t, overflowed, "backlog not bounded")
+	ok, _ := q.push(packet)
+	require.False(t, ok, "push after overflow")
 }
 
 func TestIdleConnectionsArePingedThenClosed(t *testing.T) {
@@ -155,17 +142,15 @@ func TestIdleConnectionsArePingedThenClosed(t *testing.T) {
 	defer client.Close()
 	client.SetReadDeadline(time.Now().Add(3 * time.Second))
 	head := make([]byte, 2)
-	if _, err := io.ReadFull(client, head); err != nil {
-		t.Fatal(err)
-	}
+	_, err := io.ReadFull(client, head)
+	require.NoError(t, err)
 	payload := make([]byte, binary.BigEndian.Uint16(head))
 	io.ReadFull(client, payload)
-	if lines, _ := DecodePayload(payload); len(lines) != 1 || lines[0] != "PING :tubisoft" {
-		t.Fatalf("ping %q", lines)
-	}
+	lines, _ := DecodePayload(payload)
+	require.Equal(t, []string{"PING :tubisoft"}, lines)
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
-		t.Fatal("idle connection kept")
+		require.FailNow(t, "idle connection kept")
 	}
 }

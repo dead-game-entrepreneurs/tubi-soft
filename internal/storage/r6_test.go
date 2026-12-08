@@ -3,11 +3,13 @@ package storage
 import (
 	"context"
 	"errors"
-	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
+// In-package: accounts are inserted directly (insertAccounts) to skip scrypt.
 type r6TestStore interface {
 	testStore
 	R6Ladders
@@ -56,52 +58,51 @@ func testR6RatingsAndRecord(t *testing.T, s r6TestStore) {
 	ctx := context.Background()
 	insertAccounts(t, s, "LadderOne", "LadderTwo")
 	ratings, err := s.R6Ratings(ctx, 3, []string{"ladderone", "laddertwo", "noaccount", "bad\xff", "nul\x00"})
-	if err != nil || !reflect.DeepEqual(ratings, map[string]R6Rating{"ladderone": {}, "laddertwo": {}}) {
-		t.Fatalf("ratings %v %v", ratings, err)
-	}
-	if ratings, err := s.R6Ratings(ctx, 3, nil); err != nil || len(ratings) != 0 {
-		t.Fatalf("no keys %v %v", ratings, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, map[string]R6Rating{"ladderone": {}, "laddertwo": {}}, ratings)
+	ratings, err = s.R6Ratings(ctx, 3, nil)
+	require.NoError(t, err, "no keys")
+	require.Empty(t, ratings, "no keys")
 	var seen []int
 	must(t, s.R6Record(ctx, []int{3, 0}, []string{"ladderone", "noaccount"}, func(ladder int, r map[string]R6Rating) ([]R6Result, error) {
 		seen = append(seen, ladder)
 		return []R6Result{{Key: "ladderone", Rating: 1016, R6Counters: R6Counters{
 			FragScore: -1, Kills: 2, Deaths: 3, TeamKills: 3, Rounds: 1, TeamRounds: 0, TeamWins: 0, Seconds: 90}}}, nil
 	}))
-	if !reflect.DeepEqual(seen, []int{3, 0}) {
-		t.Fatalf("ladders %v", seen)
-	}
+	require.Equal(t, []int{3, 0}, seen, "ladders")
 	must(t, s.R6Record(ctx, []int{3}, []string{"ladderone"}, func(_ int, r map[string]R6Rating) ([]R6Result, error) {
-		if r["ladderone"] != (R6Rating{1016, true}) {
-			t.Fatalf("stored rating %v", r)
-		}
+		require.Equal(t, R6Rating{1016, true}, r["ladderone"], "stored rating")
 		return []R6Result{{Key: "ladderone", Rating: 1030, R6Counters: R6Counters{FragScore: 2, Kills: 2, TeamRounds: 1, TeamWins: 1, Seconds: 10}}}, nil
 	}))
 	ratings, err = s.R6Ratings(ctx, 3, []string{"ladderone", "laddertwo"})
-	if err != nil || !reflect.DeepEqual(ratings, map[string]R6Rating{"ladderone": {1030, true}, "laddertwo": {}}) {
-		t.Fatalf("ratings %v %v", ratings, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, map[string]R6Rating{"ladderone": {1030, true}, "laddertwo": {}}, ratings)
 	board, err := s.R6Board(ctx, 3)
-	if err != nil || len(board) != 1 {
-		t.Fatalf("board %v %v", board, err)
-	}
+	require.NoError(t, err, "board")
+	require.Len(t, board, 1, "board")
 	got := board[0]
-	if got.Key != "ladderone" || got.Name != "LadderOne" || got.Rating != 1030 || got.Matches != 2 || got.Country != "" ||
-		got.R6Counters != (R6Counters{FragScore: 1, Kills: 4, Deaths: 3, TeamKills: 3, Rounds: 1, TeamRounds: 1, TeamWins: 1, Seconds: 100}) ||
-		got.UpdatedAt.IsZero() {
-		t.Fatalf("row %+v", got)
-	}
-	if board, err := s.R6Board(ctx, 0); err != nil || len(board) != 1 || board[0].Matches != 1 || board[0].Rating != 1016 {
-		t.Fatalf("overall %+v %v", board, err)
-	}
-	if board, err := s.R6Board(ctx, 1); err != nil || board == nil || len(board) != 0 {
-		t.Fatalf("empty ladder %#v %v", board, err)
-	}
+	require.Equal(t, "ladderone", got.Key, "row %+v", got)
+	require.Equal(t, "LadderOne", got.Name, "row %+v", got)
+	require.Equal(t, int64(1030), got.Rating, "row %+v", got)
+	require.Equal(t, int64(2), got.Matches, "row %+v", got)
+	require.Empty(t, got.Country, "row %+v", got)
+	require.Equal(t, R6Counters{FragScore: 1, Kills: 4, Deaths: 3, TeamKills: 3, Rounds: 1, TeamRounds: 1, TeamWins: 1, Seconds: 100}, got.R6Counters, "row %+v", got)
+	require.False(t, got.UpdatedAt.IsZero(), "row %+v", got)
+	board, err = s.R6Board(ctx, 0)
+	require.NoError(t, err, "overall")
+	require.Len(t, board, 1, "overall")
+	require.Equal(t, int64(1), board[0].Matches, "overall")
+	require.Equal(t, int64(1016), board[0].Rating, "overall")
+	board, err = s.R6Board(ctx, 1)
+	require.NoError(t, err, "empty ladder")
+	require.NotNil(t, board, "empty ladder")
+	require.Empty(t, board, "empty ladder")
 	_, err = s.SetCountry(ctx, "LadderOne", "ca")
 	must(t, err)
-	if board, err := s.R6Board(ctx, 3); err != nil || board[0].Country != "ca" {
-		t.Fatalf("country %+v %v", board, err)
-	}
+	board, err = s.R6Board(ctx, 3)
+	require.NoError(t, err, "country")
+	require.NotEmpty(t, board, "country")
+	require.Equal(t, "ca", board[0].Country, "country")
 }
 
 func testR6RecordRollsBack(t *testing.T, s r6TestStore) {
@@ -114,9 +115,7 @@ func testR6RecordRollsBack(t *testing.T, s r6TestStore) {
 		}
 		return bump(16)(ladder, r)
 	})
-	if !errors.Is(err, failure) {
-		t.Fatalf("record: %v", err)
-	}
+	require.ErrorIs(t, err, failure, "record")
 	// A result for a key without an account is refused, also undoing the
 	// ladders before it.
 	err = s.R6Record(ctx, []int{3, 0}, []string{"ladderone"}, func(ladder int, r map[string]R6Rating) ([]R6Result, error) {
@@ -125,13 +124,11 @@ func testR6RecordRollsBack(t *testing.T, s r6TestStore) {
 		}
 		return bump(16)(ladder, r)
 	})
-	if err == nil {
-		t.Fatal("result without an account stored")
-	}
+	require.Error(t, err, "result without an account stored")
 	for _, ladder := range []int{3, 0} {
-		if board, err := s.R6Board(ctx, ladder); err != nil || len(board) != 0 {
-			t.Fatalf("ladder %d kept %v %v", ladder, board, err)
-		}
+		board, err := s.R6Board(ctx, ladder)
+		require.NoError(t, err, "ladder %d", ladder)
+		require.Empty(t, board, "ladder %d kept rows", ladder)
 	}
 }
 
@@ -153,14 +150,10 @@ func testR6BoardOrder(t *testing.T, s r6TestStore) {
 	for _, r := range board {
 		order = append(order, r.Name)
 	}
-	if want := []string{"Charlie", "bravo", "alpha", "Delta", "Echo"}; !reflect.DeepEqual(order, want) {
-		t.Fatalf("order %v, want %v", order, want)
-	}
+	require.Equal(t, []string{"Charlie", "bravo", "alpha", "Delta", "Echo"}, order)
 	shuffled := []R6Row{board[4], board[2], board[0], board[3], board[1]}
 	SortR6Board(shuffled)
-	if !reflect.DeepEqual(shuffled, board) {
-		t.Fatalf("SortR6Board %v", shuffled)
-	}
+	require.Equal(t, board, shuffled, "SortR6Board")
 }
 
 func testR6ConcurrentRecords(t *testing.T, s r6TestStore) {
@@ -183,8 +176,10 @@ func testR6ConcurrentRecords(t *testing.T, s r6TestStore) {
 	}
 	for _, ladder := range []int{1, 0} {
 		board, err := s.R6Board(ctx, ladder)
-		if err != nil || len(board) != 1 || board[0].Rating != 1000+n || board[0].Matches != n || board[0].Kills != n {
-			t.Fatalf("ladder %d after concurrent records: %+v %v", ladder, board, err)
-		}
+		require.NoError(t, err, "ladder %d after concurrent records", ladder)
+		require.Len(t, board, 1, "ladder %d after concurrent records", ladder)
+		require.Equal(t, int64(1000+n), board[0].Rating, "ladder %d after concurrent records", ladder)
+		require.Equal(t, int64(n), board[0].Matches, "ladder %d after concurrent records", ladder)
+		require.Equal(t, int64(n), board[0].Kills, "ladder %d after concurrent records", ladder)
 	}
 }

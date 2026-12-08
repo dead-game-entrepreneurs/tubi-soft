@@ -109,9 +109,8 @@ title composes the [chat service](chat.md).
 
 ## Tests
 
-`internal/service/gsconnect/gsconnect_test.go` (status lines, target parsing,
-health check) and `body_test.go` (dialects and the chat keys):
+`gsconnect`: black-box suites in `tests/service/gsconnect`.
 
 ```sh
-scripts/go test ./internal/service/gsconnect/...
+scripts/go test ./tests/service/gsconnect/...
 ```

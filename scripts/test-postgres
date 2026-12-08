@@ -3,7 +3,7 @@
 # Usage: scripts/test-postgres [go test arguments]  (default: the storage and import packages)
 # Packages run one at a time (-p 1) because they share the database.
 set -eu
-if [ "$#" -eq 0 ]; then set -- ./internal/storage/... ./cmd/tubisoft-import-sqlite/...; fi
+if [ "$#" -eq 0 ]; then set -- ./internal/storage/... ./tests/storage/... ./cmd/tubisoft-import-sqlite/...; fi
 cd "$(dirname "$0")/.."
 pg_name="tubisoft-storage-test-$$"
 trap 'docker rm -f "$pg_name" >/dev/null 2>&1 || true' EXIT HUP INT TERM

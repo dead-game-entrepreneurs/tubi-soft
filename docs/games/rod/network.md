@@ -370,7 +370,7 @@ For a local test, set the advertised address for your client and opt in:
 TUBISOFT_GAMES=xiii,rod docker compose config --quiet
 TUBISOFT_GAMES=xiii,rod docker compose up -d --build
 curl --noproxy '*' 'http://127.0.0.1:18080/gsinit.php?dp=RODPS2US'
-scripts/go test ./internal/games/rod/...
+scripts/go test ./tests/games/rod/...
 ```
 
 Use the existing platform DNS/DNAS service. Route `gsconnect.ubisoft.com` TCP 80

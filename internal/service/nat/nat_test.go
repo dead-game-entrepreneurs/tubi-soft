@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/srp"
 )
@@ -63,17 +66,11 @@ func controlRequest(requestID string, segment uint16) []byte {
 func fields(t *testing.T, packet []byte) (gs.Header, []gs.Value) {
 	t.Helper()
 	header, err := gs.DecodeHeader(packet[srp.HeaderSize : srp.HeaderSize+gs.HeaderSize])
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	plain, err := gs.XORDecrypt(packet[srp.HeaderSize+gs.HeaderSize : srp.HeaderSize+header.Size])
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	values, err := gs.Decode(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return header, values
 }
 
@@ -95,9 +92,7 @@ func tokenOf(t *testing.T, packet []byte) []byte {
 	t.Helper()
 	_, body := fields(t, packet)
 	n, err := strconv.ParseUint(body[1].Items[1].Text, 10, 32)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return binary.BigEndian.AppendUint32(nil, uint32(n))
 }
 
@@ -118,17 +113,15 @@ func TestOddSizedNATReplyIsAlignedWithoutChangingItsTokenOrDeclaredLength(t *tes
 	packet := h.last().packet
 	header, body := fields(t, packet)
 	declared, _ := srp.ParseHeader(packet)
-	if int(declared.Size) != header.Size || srp.HeaderSize+header.Size != 45 || len(packet) != 46 || packet[45] != 0 {
-		t.Fatalf("packet %x", packet)
-	}
+	require.Equal(t, header.Size, int(declared.Size), "packet %x", packet)
+	require.Equal(t, 45, srp.HeaderSize+header.Size, "packet %x", packet)
+	require.Len(t, packet, 46, "packet %x", packet)
+	require.Zero(t, packet[45], "packet %x", packet)
 	want := []gs.Value{gs.S("2"), gs.L(gs.S("7"), gs.S(strconv.FormatUint(uint64(binary.BigEndian.Uint32(token[:])), 10)), gs.S("30002"))}
-	if !gs.EqualValues(body, want) || !checksumValid(packet) {
-		t.Fatalf("body %v", body)
-	}
+	require.True(t, gs.EqualValues(body, want), "body %v", body)
+	require.True(t, checksumValid(packet), "checksum of %x", packet)
 	h.receive(token[:], gamePeer("192.0.2.2", 7777))
-	if len(h.last().packet)%2 != 0 {
-		t.Fatal("address reply is not aligned")
-	}
+	require.Zero(t, len(h.last().packet)%2, "address reply is not aligned")
 }
 
 func TestLostPortAndAddressRepliesAreRetriedIdenticallyUntilAcknowledged(t *testing.T) {
@@ -138,37 +131,29 @@ func TestLostPortAndAddressRepliesAreRetriedIdenticallyUntilAcknowledged(t *test
 	port := h.last()
 	count := len(h.sent)
 	h.retryPending()
-	if len(h.sent) != count {
-		t.Fatal("retried before the interval")
-	}
+	require.Len(t, h.sent, count, "retried before the interval")
 	h.now = h.now.Add(RetryInterval)
 	h.retryPending()
-	if len(h.sent) != count+1 || !bytes.Equal(h.last().packet, port.packet) || h.last().peer != port.peer {
-		t.Fatal("port reply not retried identically")
-	}
+	require.Len(t, h.sent, count+1, "port reply not retried")
+	require.Equal(t, port, h.last(), "port reply not retried identically")
 	h.ack(controlPeer, sequence(port.packet))
 	count = len(h.sent)
 	h.now = h.now.Add(RetryInterval)
 	h.retryPending()
-	if len(h.sent) != count {
-		t.Fatal("acknowledged port reply retried")
-	}
+	require.Len(t, h.sent, count, "acknowledged port reply retried")
 
 	h.receive(tokenOf(t, port.packet), gamePeer("192.0.2.2", 7777))
 	address := h.last()
 	count = len(h.sent)
 	h.now = h.now.Add(RetryInterval)
 	h.retryPending()
-	if len(h.sent) != count+1 || !bytes.Equal(h.last().packet, address.packet) || h.last().peer != address.peer {
-		t.Fatal("address reply not retried identically")
-	}
+	require.Len(t, h.sent, count+1, "address reply not retried")
+	require.Equal(t, address, h.last(), "address reply not retried identically")
 	h.ack(controlPeer, sequence(address.packet))
 	count = len(h.sent)
 	h.now = h.now.Add(RetryInterval)
 	h.retryPending()
-	if len(h.sent) != count {
-		t.Fatal("acknowledged address reply retried")
-	}
+	require.Len(t, h.sent, count, "acknowledged address reply retried")
 }
 
 func TestRetriesAreBoundedAndDoNotKeepDeadOrRemovedSessionsAlive(t *testing.T) {
@@ -182,31 +167,21 @@ func TestRetriesAreBoundedAndDoNotKeepDeadOrRemovedSessionsAlive(t *testing.T) {
 		h.now = h.now.Add(RetryInterval)
 		h.retryPending()
 	}
-	if len(h.sent) != count+MaxRetries {
-		t.Fatalf("sent %d retries", len(h.sent)-count)
-	}
+	require.Len(t, h.sent, count+MaxRetries, "sent %d retries", len(h.sent)-count)
 	for _, s := range h.sent[count:] {
-		if !bytes.Equal(s.packet, original.packet) || s.peer != original.peer {
-			t.Fatal("retry differs")
-		}
+		require.Equal(t, original, s, "retry differs")
 	}
-	if !h.sessions[controlPeer].lastSeen.Equal(lastSeen) {
-		t.Fatal("retries extended the session")
-	}
+	require.True(t, h.sessions[controlPeer].lastSeen.Equal(lastSeen), "retries extended the session")
 
 	h.handshake(controlPeer)
 	h.receive(controlRequest("7", 0), controlPeer)
 	count = len(h.sent)
 	h.now = h.now.Add(SessionLifetime + time.Second)
 	h.retryPending()
-	if len(h.sent) != count {
-		t.Fatal("dead session retried")
-	}
+	require.Len(t, h.sent, count, "dead session retried")
 	h.remove(controlPeer, "closed")
 	h.retryPending()
-	if len(h.sent) != count {
-		t.Fatal("removed session retried")
-	}
+	require.Len(t, h.sent, count, "removed session retried")
 }
 
 func TestCorrelatedGameProbeStopsPortRetriesEvenWithoutItsAck(t *testing.T) {
@@ -218,9 +193,8 @@ func TestCorrelatedGameProbeStopsPortRetriesEvenWithoutItsAck(t *testing.T) {
 	count := len(h.sent)
 	h.now = h.now.Add(RetryInterval)
 	h.retryPending()
-	if len(h.sent) != count+1 || !bytes.Equal(h.last().packet, address.packet) {
-		t.Fatalf("retries %d", len(h.sent)-count)
-	}
+	require.Len(t, h.sent, count+1, "retries %d", len(h.sent)-count)
+	require.Equal(t, address.packet, h.last().packet, "retry is not the address reply")
 }
 
 func TestDiagnosticsDistinguishUnacknowledgedAndCompletedLookupsWithoutLoggingTokens(t *testing.T) {
@@ -239,15 +213,11 @@ func TestDiagnosticsDistinguishUnacknowledgedAndCompletedLookupsWithoutLoggingTo
 	log := h.logs.String()
 	for _, want := range []string{"subtype=2 request=7", "port_acks=0 game_endpoints=0 address_acks=0",
 		"NAT port reply acknowledged", "NAT address reply acknowledged", "port_acks=1 game_endpoints=1 address_acks=1"} {
-		if !strings.Contains(log, want) {
-			t.Errorf("log lacks %q", want)
-		}
+		assert.Contains(t, log, want, "log lacks %q", want)
 	}
 	for _, private := range []string{fmt.Sprint(token[:]), fmt.Sprintf("%q", token[:]), hex.EncodeToString(token[:]),
 		strconv.FormatUint(uint64(binary.BigEndian.Uint32(token[:])), 10)} {
-		if strings.Contains(log, private) {
-			t.Errorf("log contains %q", private)
-		}
+		assert.NotContains(t, log, private, "log contains %q", private)
 	}
 }
 
@@ -257,54 +227,47 @@ func TestReportsGameSocketEndpointOnlyAfterItsCorrelatedProbe(t *testing.T) {
 	h.handshake(controlPeer)
 	request := controlRequest("7", 0)
 	h.receive(request, controlPeer)
-	if len(h.sent) != 2 {
-		t.Fatalf("sent %d", len(h.sent))
-	}
+	require.Len(t, h.sent, 2)
 	response := h.last()
 	header, body := fields(t, response.packet)
-	if header.MessageType != 0xdd || header.Sender != 2 || header.Receiver != 8 || !body[0].Is("2") ||
-		!body[1].Items[0].Is("7") || !body[1].Items[2].Is("30002") || !checksumValid(response.packet) ||
-		response.peer != controlPeer {
-		t.Fatalf("port reply %+v %v", header, body)
-	}
+	require.Equal(t, 0xdd, header.MessageType, "port reply %+v %v", header, body)
+	require.Equal(t, 2, header.Sender, "port reply %+v %v", header, body)
+	require.Equal(t, 8, header.Receiver, "port reply %+v %v", header, body)
+	require.True(t, body[0].Is("2"), "port reply %v", body)
+	require.True(t, body[1].Items[0].Is("7"), "port reply %v", body)
+	require.True(t, body[1].Items[2].Is("30002"), "port reply %v", body)
+	require.True(t, checksumValid(response.packet), "port reply checksum")
+	require.Equal(t, controlPeer, response.peer)
 	token := tokenOf(t, response.packet)
 	h.receive(token, gamePeer("192.0.2.3", 7777))
-	if len(h.sent) != 2 {
-		t.Fatal("probe from another address answered")
-	}
+	require.Len(t, h.sent, 2, "probe from another address answered")
 	h.receive(token, game)
-	if echo := h.sent[len(h.sent)-2]; !bytes.Equal(echo.packet, token) || echo.peer != game {
-		t.Fatal("probe not echoed")
-	}
+	require.Equal(t, sent{token, game}, h.sent[len(h.sent)-2], "probe not echoed")
 	address := h.last()
 	_, body = fields(t, address.packet)
-	if !body[0].Is("3") || !body[1].Items[0].Is("7") || !body[1].Items[2].Is("7777") || address.peer != controlPeer ||
-		!checksumValid(address.packet) {
-		t.Fatalf("address reply %v", body)
-	}
+	require.True(t, body[0].Is("3"), "address reply %v", body)
+	require.True(t, body[1].Items[0].Is("7"), "address reply %v", body)
+	require.True(t, body[1].Items[2].Is("7777"), "address reply %v", body)
+	require.Equal(t, controlPeer, address.peer)
+	require.True(t, checksumValid(address.packet), "address reply checksum")
 	n, _ := strconv.ParseUint(body[1].Items[1].Text, 10, 32)
-	if reported := netip.AddrFrom4([4]byte(binary.LittleEndian.AppendUint32(nil, uint32(n)))); reported != game.Addr() {
-		t.Fatalf("reported %v", reported)
-	}
+	reported := netip.AddrFrom4([4]byte(binary.LittleEndian.AppendUint32(nil, uint32(n))))
+	require.Equal(t, game.Addr(), reported)
 	// An unacknowledged lookup completion is retried with the same SRP
 	// sequence; once ACKed, periodic probes only keep the game port open.
 	h.receive(token, game)
-	if !bytes.Equal(h.last().packet, address.packet) || h.last().peer != controlPeer {
-		t.Fatal("address reply not repeated")
-	}
+	require.Equal(t, sent{address.packet, controlPeer}, h.last(), "address reply not repeated")
 	h.ack(controlPeer, sequence(address.packet))
 	count := len(h.sent)
 	h.receive(token, game)
-	if len(h.sent) != count+1 || !bytes.Equal(h.last().packet, token) || h.last().peer != game {
-		t.Fatal("acknowledged lookup answered more than the echo")
-	}
+	require.Len(t, h.sent, count+1, "acknowledged lookup answered more than the echo")
+	require.Equal(t, sent{token, game}, h.last(), "acknowledged lookup answered more than the echo")
 	// A retransmitted original request replays the original replies.
 	count = len(h.sent)
 	h.receive(request, controlPeer)
-	if len(h.sent) != count+2 || !bytes.Equal(h.sent[count].packet, response.packet) ||
-		!bytes.Equal(h.sent[count+1].packet, address.packet) || h.sent[count+1].peer != controlPeer {
-		t.Fatal("retransmitted request not replayed")
-	}
+	require.Len(t, h.sent, count+2, "retransmitted request not replayed")
+	require.Equal(t, response.packet, h.sent[count].packet, "retransmitted request not replayed")
+	require.Equal(t, sent{address.packet, controlPeer}, h.sent[count+1], "retransmitted request not replayed")
 }
 
 func TestSameRequestIDOnTwoPCsStaysSeparateAndStaleTokensExpire(t *testing.T) {
@@ -316,35 +279,22 @@ func TestSameRequestIDOnTwoPCsStaysSeparateAndStaleTokensExpire(t *testing.T) {
 		h.receive(controlRequest("7", 0), peer)
 		tokens = append(tokens, tokenOf(t, h.last().packet))
 	}
-	if bytes.Equal(tokens[0], tokens[1]) {
-		t.Fatal("tokens collide")
-	}
+	require.NotEqual(t, tokens[0], tokens[1], "tokens collide")
 	count := len(h.sent)
 	h.receive(tokens[0], gamePeer("192.0.2.3", 8888))
-	if len(h.sent) != count {
-		t.Fatal("other PC's token accepted")
-	}
+	require.Len(t, h.sent, count, "other PC's token accepted")
 	h.receive(tokens[1], gamePeer("192.0.2.3", 8888))
-	if h.last().peer != peers[1] {
-		t.Fatal("reply to the wrong PC")
-	}
-	if _, body := fields(t, h.last().packet); !body[1].Items[2].Is("8888") {
-		t.Fatalf("body %v", body)
-	}
+	require.Equal(t, peers[1], h.last().peer, "reply to the wrong PC")
+	_, body := fields(t, h.last().packet)
+	require.True(t, body[1].Items[2].Is("8888"), "body %v", body)
 	h.sessions[peers[0]].lastSeen = h.now.Add(-SessionLifetime - time.Second)
 	count = len(h.sent)
 	h.receive(tokens[0], gamePeer("192.0.2.2", 7777))
-	if len(h.sent) != count {
-		t.Fatal("stale session's token accepted")
-	}
+	require.Len(t, h.sent, count, "stale session's token accepted")
 	h.remove(peers[0], "closed")
-	if h.tokens[[4]byte(tokens[0])] != nil {
-		t.Fatal("removed session's token kept")
-	}
+	require.Nil(t, h.tokens[[4]byte(tokens[0])], "removed session's token kept")
 	h.receive([]byte("junk"), gamePeer("198.51.100.1", 7777))
-	if len(h.sent) != count {
-		t.Fatal("disallowed peer answered")
-	}
+	require.Len(t, h.sent, count, "disallowed peer answered")
 }
 
 func TestHostOrderTitlesGetTheFirstOctetInTheHighByte(t *testing.T) {
@@ -355,9 +305,8 @@ func TestHostOrderTitlesGetTheFirstOctetInTheHighByte(t *testing.T) {
 	h.receive(controlRequest("7", 0), controlPeer)
 	h.receive(tokenOf(t, h.last().packet), gamePeer("192.0.2.2", 7777))
 	_, body := fields(t, h.last().packet)
-	if !body[0].Is("3") || !body[1].Items[1].Is(strconv.Itoa(0xc0000202)) {
-		t.Fatalf("body %v", body)
-	}
+	require.True(t, body[0].Is("3"), "body %v", body)
+	require.True(t, body[1].Items[1].Is(strconv.Itoa(0xc0000202)), "body %v", body)
 }
 
 func TestMapperReplacesOrDeclinesTheReportedEndpoint(t *testing.T) {
@@ -366,9 +315,7 @@ func TestMapperReplacesOrDeclinesTheReportedEndpoint(t *testing.T) {
 	relay := netip.MustParseAddrPort("192.0.2.200:40000")
 	h := start(t, false, func(r Request, observed netip.AddrPort) (netip.AddrPort, bool) {
 		seen = append(seen, r)
-		if observed != gamePeer("192.0.2.2", 7777) {
-			t.Errorf("observed %v", observed)
-		}
+		assert.Equal(t, gamePeer("192.0.2.2", 7777), observed)
 		return relay, !decline
 	})
 	h.handshake(controlPeer)
@@ -376,21 +323,17 @@ func TestMapperReplacesOrDeclinesTheReportedEndpoint(t *testing.T) {
 	token := tokenOf(t, h.last().packet)
 	count := len(h.sent)
 	h.receive(token, gamePeer("192.0.2.2", 7777))
-	if len(h.sent) != count+1 || !bytes.Equal(h.last().packet, token) {
-		t.Fatal("declined lookup answered more than the echo")
-	}
+	require.Len(t, h.sent, count+1, "declined lookup answered more than the echo")
+	require.Equal(t, token, h.last().packet, "declined lookup answered more than the echo")
 	want := Request{Peer: controlPeer, ID: "7", Username: "XIIIPS2US", Product: "1.0", SDK: "XIIIPS21.0"}
-	if len(seen) != 1 || seen[0] != want {
-		t.Fatalf("mapper saw %+v", seen)
-	}
+	require.Equal(t, []Request{want}, seen, "mapper saw")
 	decline = false
 	h.receive(token, gamePeer("192.0.2.2", 7777))
 	_, body := fields(t, h.last().packet)
 	n, _ := strconv.ParseUint(body[1].Items[1].Text, 10, 32)
-	if reported := netip.AddrFrom4([4]byte(binary.LittleEndian.AppendUint32(nil, uint32(n)))); reported != relay.Addr() ||
-		!body[1].Items[2].Is("40000") {
-		t.Fatalf("body %v", body)
-	}
+	reported := netip.AddrFrom4([4]byte(binary.LittleEndian.AppendUint32(nil, uint32(n))))
+	require.Equal(t, relay.Addr(), reported, "body %v", body)
+	require.True(t, body[1].Items[2].Is("40000"), "body %v", body)
 }
 
 func TestInvalidControlRequestsAreIgnored(t *testing.T) {
@@ -400,40 +343,28 @@ func TestInvalidControlRequestsAreIgnored(t *testing.T) {
 	for i, id := range []string{"256", "-1", "", "x", strings.Repeat("1", 133)} {
 		h.receive(controlRequest(id, uint16(i+1)), controlPeer)
 	}
-	if len(h.sent) != count {
-		t.Fatal("invalid request answered")
-	}
+	require.Len(t, h.sent, count, "invalid request answered")
 	// Control traffic without IDENT, or from an unknown peer, is ignored.
 	h.receive(srp.Header{Flags: srp.SYN, Size: 8}.Append(make([]byte, 0, 20))[:12], controlPeer)
 	h.receive(controlRequest("7", 9), netip.MustParseAddrPort("192.0.2.9:1026"))
-	if len(h.sent) != count {
-		t.Fatal("ignored traffic answered")
-	}
+	require.Len(t, h.sent, count, "ignored traffic answered")
 	// The session table is bounded.
 	for i := range MaxSessions + 1 {
 		h.handshake(netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(i % 250)}), uint16(2000+i)))
 	}
-	if len(h.sessions) != MaxSessions {
-		t.Fatalf("sessions %d", len(h.sessions))
-	}
+	require.Len(t, h.sessions, MaxSessions)
 }
 
 func TestServeAnswersOverUDP(t *testing.T) {
 	d := New(Options{Allowed: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer server.Close()
 	control, err := net.DialUDP("udp4", nil, server.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer control.Close()
 	game, err := net.DialUDP("udp4", nil, server.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer game.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -444,9 +375,7 @@ func TestServeAnswersOverUDP(t *testing.T) {
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		buf := make([]byte, 2048)
 		n, err := conn.Read(buf)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return buf[:n]
 	}
 	_, _ = control.Write(srp.Window{10, 0x1234, 0, 536}.Append(srp.Header{Size: 8, Flags: srp.IDENT | srp.SYN}.Append(nil)))
@@ -454,30 +383,22 @@ func TestServeAnswersOverUDP(t *testing.T) {
 	_, _ = control.Write(controlRequest("7", 0))
 	port := read(control)
 	_, body := fields(t, port)
-	if !body[1].Items[2].Is(strconv.Itoa(server.LocalAddr().(*net.UDPAddr).Port)) {
-		t.Fatalf("advertised port %v", body)
-	}
+	require.True(t, body[1].Items[2].Is(strconv.Itoa(server.LocalAddr().(*net.UDPAddr).Port)), "advertised port %v", body)
 	token := tokenOf(t, port)
 	_, _ = game.Write(token)
-	if echo := read(game); !bytes.Equal(echo, token) {
-		t.Fatal("probe not echoed")
-	}
+	require.Equal(t, token, read(game), "probe not echoed")
 	_, body = fields(t, read(control))
-	if !body[0].Is("3") || !body[1].Items[2].Is(strconv.Itoa(game.LocalAddr().(*net.UDPAddr).Port)) {
-		t.Fatalf("address reply %v", body)
-	}
+	require.True(t, body[0].Is("3"), "address reply %v", body)
+	require.True(t, body[1].Items[2].Is(strconv.Itoa(game.LocalAddr().(*net.UDPAddr).Port)), "address reply %v", body)
 	cancel()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not stop")
+		require.FailNow(t, "Serve did not stop")
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.sessions) != 0 || len(d.tokens) != 0 {
-		t.Fatal("state kept after shutdown")
-	}
+	require.Empty(t, d.sessions, "sessions kept after shutdown")
+	require.Empty(t, d.tokens, "tokens kept after shutdown")
 }
