@@ -36,21 +36,9 @@ type AccessPolicy struct {
 	authenticated map[netip.Addr][]time.Time
 }
 
-// AccessOption adjusts an AccessPolicy for tests.
-type AccessOption func(*AccessPolicy)
-
-// WithConnectionLimits replaces the total and per-address connection limits.
-func WithConnectionLimits(total, perIP int) AccessOption {
-	return func(p *AccessPolicy) { p.maxConns, p.perIP = total, perIP }
-}
-
-// WithClock replaces the monotonic clock used for rate windows.
-func WithClock(now func() time.Time) AccessOption {
-	return func(p *AccessPolicy) { p.now = now }
-}
-
-func NewAccessPolicy(allowed []netip.Prefix, options ...AccessOption) *AccessPolicy {
-	p := &AccessPolicy{
+// NewAccessPolicy returns a policy admitting the allowed networks.
+func NewAccessPolicy(allowed []netip.Prefix) *AccessPolicy {
+	return &AccessPolicy{
 		allowed:       allowed,
 		maxConns:      maxConnections,
 		perIP:         connectionsPer,
@@ -60,10 +48,6 @@ func NewAccessPolicy(allowed []netip.Prefix, options ...AccessOption) *AccessPol
 		attempts:      map[netip.Addr][]time.Time{},
 		authenticated: map[netip.Addr][]time.Time{},
 	}
-	for _, option := range options {
-		option(p)
-	}
-	return p
 }
 
 // Allowed reports whether ip is an IPv4 address inside an allowed network.

@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/friends"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
 )
 
@@ -57,7 +59,13 @@ var exchangeKey = service.NewKey[exchange]("test.key-exchange")
 // Session.User). withLobby=false passes a nil Lobby.
 func newHarness(t *testing.T, opts friends.Options, withLobby bool) *harness {
 	t.Helper()
-	h := &harness{Harness: servicetest.New(t, game.Info{Slug: "fixture", Product: product}, nil)}
+	return newHarnessWithStore(t, opts, withLobby, nil)
+}
+
+// newHarnessWithStore is newHarness over store (nil: a fresh memory store).
+func newHarnessWithStore(t *testing.T, opts friends.Options, withLobby bool, store storage.Store) *harness {
+	t.Helper()
+	h := &harness{Harness: servicetest.New(t, game.Info{Slug: "fixture", Product: product}, store)}
 	rt := h.RT
 	key := servicetest.Key(t)
 	rt.Handle(0xdb, func(_ context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
@@ -439,6 +447,11 @@ func TestMessagesReportTheFirstUndeliveredRecipient(t *testing.T) {
 	sender.Send(0x58, strs("AbsentOne", "readerfixture", "AbsentTwo"), gs.S(text))
 	sender.Expect(0x27, b(0x58), gs.L(zero4(), gs.S("AbsentOne")))
 	reader.Expect(0x65, game.Strs("SenderFixture", strings.Repeat("a", 254), messageTime)...)
+	// An empty recipient is undelivered too; a non-empty one is named first.
+	sender.Send(0x58, strs(""), gs.S("text"))
+	sender.Expect(0x27, b(0x58), gs.L(zero4(), gs.S("")))
+	sender.Send(0x58, strs("", "AbsentOne"), gs.S("text"))
+	sender.Expect(0x27, b(0x58), gs.L(zero4(), gs.S("AbsentOne")))
 	// At most 20 recipients.
 	sender.Send(0x58, gs.L(game.Strs(strings.Split(strings.Repeat("x,", 21)[:41], ",")...)...), gs.S("text"))
 	sender.ExpectClosed()
@@ -575,4 +588,88 @@ func TestSignedInNeedsTheSameAddress(t *testing.T) {
 	friendsLogin(moved)
 	require.False(t, h.signedIn("SharedFixture", hostIP), "SignedIn after the channel moved")
 	require.True(t, h.signedIn("SharedFixture", guestIP), "SignedIn after the channel moved")
+}
+
+// TestReauthenticationEndsTheFormerFriendsChannel: once Session.User changes,
+// the former account's channel no longer reaches the connection, and the next
+// friends login or the close releases it.
+func TestReauthenticationEndsTheFormerFriendsChannel(t *testing.T) {
+	h := newHarness(t, friends.Options{Full: true}, false)
+	h.CreateAccount("LatterFixture", password)
+	c := h.account(hostIP, "FormerFixture")
+	watcher := h.account(guestIP, "WatcherFixture")
+	friendsLogin(watcher)
+	for _, name := range []string{"FormerFixture", "LatterFixture"} {
+		watcher.Send(0x4b, gs.S(name), gs.S("group"), zero4())
+		watcher.Expect(0x26, b(0x4b), gs.S(name))
+		watcher.Expect(0x4a, record(name, 1, "group", "")...)
+	}
+	friendsLogin(c)
+	watcher.Expect(0x4a, record("FormerFixture", 0, "group", "")...)
+
+	c.Send(0x4d, gs.S("LatterFixture"))
+	c.Expect(0x26, b(0x4d))
+	watcher.Send(0x58, strs("FormerFixture"), gs.S("text"))
+	watcher.Expect(0x27, b(0x58), gs.L(zero4(), gs.S("FormerFixture")))
+	c.ExpectSilence(quiet)
+	require.False(t, h.signedIn("FormerFixture", hostIP), "former account still signed in")
+	require.False(t, h.signedIn("LatterFixture", hostIP), "signed in without a friends login")
+
+	// The next friends login releases the former channel, then binds the new one.
+	c.Send(0x4e, zero4(), zero4())
+	watcher.Expect(0x4a, record("FormerFixture", 1, "group", "")...)
+	c.Expect(0x26, b(0x4e))
+	watcher.Expect(0x4a, record("LatterFixture", 0, "group", "")...)
+	require.Equal(t, []string{"formerfixture"}, h.signOuts(), "signed out")
+	require.True(t, h.signedIn("LatterFixture", hostIP), "new account not signed in")
+
+	// Closing after another reauthentication releases the channel it holds.
+	c.Send(0x4d, gs.S("FormerFixture"))
+	c.Expect(0x26, b(0x4d))
+	c.Close()
+	watcher.Expect(0x4a, record("LatterFixture", 1, "group", "")...)
+	require.Equal(t, []string{"formerfixture", "latterfixture"}, h.signOuts(), "signed out")
+}
+
+// gatedStore pauses the next Friends call, after its read, once armed.
+type gatedStore struct {
+	storage.Store
+	armed            atomic.Bool
+	entered, release chan struct{}
+}
+
+func (g *gatedStore) Friends(ctx context.Context, owner string) ([]storage.Friend, error) {
+	listed, err := g.Store.Friends(ctx, owner)
+	if g.armed.CompareAndSwap(true, false) {
+		g.entered <- struct{}{}
+		<-g.release
+	}
+	return listed, err
+}
+
+// TestFriendsLoginReloadsAfterAConcurrentAdd: another session of the account
+// adding a friend while a friends login reads keeps the friend in the list.
+func TestFriendsLoginReloadsAfterAConcurrentAdd(t *testing.T) {
+	store := &gatedStore{Store: storage.NewMemory(), entered: make(chan struct{}), release: make(chan struct{})}
+	h := newHarnessWithStore(t, friends.Options{Full: true}, false, store)
+	h.CreateAccount("FriendFixture", password)
+	first := h.account(hostIP, "SharedFixture")
+	friendsLogin(first)
+
+	store.armed.Store(true)
+	second := h.login(guestIP, "SharedFixture")
+	second.Send(0x4e, zero4(), zero4())
+	second.Expect(0x26, b(0x4e))
+	select {
+	case <-store.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("friends login did not read the list")
+	}
+	first.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
+	first.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
+	first.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
+	close(store.release)
+
+	second.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
+	require.True(t, h.isFriend("SharedFixture", "FriendFixture"), "added friend lost from the list")
 }

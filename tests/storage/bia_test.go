@@ -2,6 +2,8 @@ package storage_test
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -19,6 +21,7 @@ var biaTests = []struct {
 }{
 	{"VersusTotalsAndBoard", testBIAVersus},
 	{"SkirmishBoards", testEIBSkirmish},
+	{"ConcurrentReversedReports", testBIAConcurrentReversedReports},
 }
 
 func TestMemoryBIALadders(t *testing.T) {
@@ -132,4 +135,48 @@ func testEIBSkirmish(t *testing.T, store storage.BIALadders, accounts storage.Ac
 	empty, err := store.EIBSkirmishBoard(ctx, 1)
 	require.NoError(t, err, "empty board")
 	require.Empty(t, empty, "empty board")
+}
+
+// Reports naming the same accounts in opposite orders must not deadlock: rows
+// are locked in key order whatever the report's order.
+func testBIAConcurrentReversedReports(t *testing.T, store storage.BIALadders, accounts storage.Accounts) {
+	ctx := context.Background()
+	names := []string{"Able", "Baker", "Charlie", "Dog", "Easy", "Fox"}
+	biaAccounts(t, accounts, names...)
+	var versus []storage.BIAResult
+	var skirmish []storage.EIBSkirmishResult
+	for _, name := range names {
+		key := storage.Fold(name)
+		versus = append(versus, storage.BIAResult{Key: key, BIACounters: storage.BIACounters{Score: 1}})
+		skirmish = append(skirmish, storage.EIBSkirmishResult{Key: key, MapID: 15,
+			EIBSkirmishCounters: storage.EIBSkirmishCounters{Played: 1}})
+	}
+	reversedVersus, reversedSkirmish := slices.Clone(versus), slices.Clone(skirmish)
+	slices.Reverse(reversedVersus)
+	slices.Reverse(reversedSkirmish)
+	const rounds = 20
+	for range rounds {
+		var wg sync.WaitGroup
+		errs := make([]error, 4)
+		wg.Go(func() { _, errs[0] = store.BIAAddVersus(ctx, storage.BIALadder, versus) })
+		wg.Go(func() { _, errs[1] = store.BIAAddVersus(ctx, storage.BIALadder, reversedVersus) })
+		wg.Go(func() { _, errs[2] = store.EIBAddSkirmish(ctx, skirmish) })
+		wg.Go(func() { _, errs[3] = store.EIBAddSkirmish(ctx, reversedSkirmish) })
+		wg.Wait()
+		for i, err := range errs {
+			require.NoError(t, err, "report %d", i)
+		}
+	}
+	board, err := store.BIAVersusBoard(ctx, storage.BIALadder)
+	require.NoError(t, err)
+	require.Len(t, board, len(names))
+	for _, row := range board {
+		require.Equal(t, int64(2*rounds), row.Score, "row %+v", row)
+	}
+	skirmishBoard, err := store.EIBSkirmishBoard(ctx, 15)
+	require.NoError(t, err)
+	require.Len(t, skirmishBoard, len(names))
+	for _, row := range skirmishBoard {
+		require.Equal(t, int64(2*rounds), row.Played, "row %+v", row)
+	}
 }

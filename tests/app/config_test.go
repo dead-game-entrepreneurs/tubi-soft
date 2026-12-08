@@ -246,8 +246,35 @@ func TestNewsOverrides(t *testing.T) {
 	assert.Equal(t, [2]string{"XIII news", ""}, news(with(base(), "TUBISOFT_NEWS_1", "XIII news")), "XIII legacy prefix")
 	got := news(with(base(), "TUBISOFT_GAMES", "rod", "TUBISOFT_ROD_NEWS_1", "First item", "TUBISOFT_ROD_NEWS_2", "Second item"))
 	assert.Equal(t, [2]string{"First item", "Second item"}, got)
-	// Overrides never reach the registered definitions.
-	require.Equal(t, "R6 news 1", definitions()[2].News[0], "definition mutated")
+	// Overrides never reach the catalog LoadConfig was given.
+	catalog := definitions()
+	env := with(r6, "TUBISOFT_R6_NEWS_1", "Override")
+	c, err := app.LoadConfig(func(k string) (string, bool) { v, ok := env[k]; return v, ok }, catalog)
+	require.NoError(t, err)
+	require.Equal(t, "Override", c.Games[0].Info.News[0])
+	require.Equal(t, "R6 news 1", catalog[2].News[0], "catalog mutated")
+}
+
+func TestHTTPEndpointMatchesLoadConfig(t *testing.T) {
+	endpoint := func(env map[string]string) (netip.Addr, int, error) {
+		return app.HTTPEndpoint(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	}
+	bind, port, err := endpoint(nil)
+	require.NoError(t, err)
+	require.Equal(t, netip.MustParseAddr("127.0.0.1"), bind)
+	require.Equal(t, 8080, port)
+	env := with(base(), "TUBISOFT_HTTP_BIND", "0.0.0.0", "TUBISOFT_HTTP_PORT", " 18080 ")
+	bind, port, err = endpoint(env)
+	require.NoError(t, err)
+	require.Equal(t, netip.IPv4Unspecified(), bind)
+	require.Equal(t, 18080, port)
+	c := mustLoad(t, env)
+	require.Equal(t, c.HTTPBind, bind)
+	require.Equal(t, c.HTTPPort, port)
+	for _, bad := range [][]string{{"TUBISOFT_HTTP_PORT", "0"}, {"TUBISOFT_HTTP_PORT", "http"}, {"TUBISOFT_HTTP_BIND", ""}} {
+		_, _, err := endpoint(with(nil, bad...))
+		assert.ErrorContains(t, err, bad[0], "%v", bad)
+	}
 }
 
 func TestResultsAndRankings(t *testing.T) {

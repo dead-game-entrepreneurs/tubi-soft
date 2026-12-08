@@ -22,8 +22,10 @@ receiver 11, in a title with at least one service name; without service names
 the route does not exist and those messages go to the router.
 
 The client's sequence is: directory lookup and selection on the wait
-connection, then on a new connection a proxy login, redirect, ticket, and
-ranking queries with heartbeats.
+connection, then on a new connection a proxy login and redirect, then on a
+connection to the redirect address the ticket and ranking queries with
+heartbeats (a connection that already holds a proxy login cannot redeem a
+ticket).
 
 | Type | Taken when | Reply | Closes when |
 | --- | --- | --- | --- |
@@ -44,8 +46,8 @@ Each wait connection has its own `Directory`.
 | Request | Reply |
 | --- | --- |
 | `["1", [service, "0", "0"]]` with `service` in `Options.Services` (lookup) | `["38", ["1", [service, "0", "0", [["1", WaitHost, WaitPort]]]]]`; marks the service advertised |
-| `["2", ["1"]]` after a lookup (selection) | `["38", ["2", ["1"]]]`; then authorizes one proxy login for this IP, account and `Options.SDKVersion` (120 s) |
-| `[["3"|"4", "1"]]` after a lookup (the client's socket-result report) | no reply |
+| `["2", ["1"]]` after a lookup (selection; the operation is matched by number, so `"02"` counts) | `["38", ["2", ["1"]]]`; then authorizes one proxy login for this IP, account and `Options.SDKVersion` (120 s) |
+| `[["3"\|"4", "1"]]` after a lookup (the client's socket-result report) | no reply |
 | anything else | error: the connection closes |
 
 ### Ranking query envelope

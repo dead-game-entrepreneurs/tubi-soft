@@ -108,6 +108,42 @@ func TestPostgresAccounts(t *testing.T) {
 	}
 }
 
+// An add must not wait for a reciprocal add's owner lock: under FOR UPDATE
+// its foreign-key check blocked here, and two such adds deadlocked.
+func TestPostgresReciprocalAdd(t *testing.T) {
+	p := openTestPostgres(t)
+	ctx := context.Background()
+	insertAccounts(t, p, "Able", "Baker")
+	for _, add := range []struct {
+		name string
+		run  func(context.Context, string, string) (string, bool, error)
+	}{
+		{"friends", func(ctx context.Context, owner, other string) (string, bool, error) {
+			return p.AddFriend(ctx, owner, other, "")
+		}},
+		{"ignores", p.AddIgnored},
+	} {
+		t.Run(add.name, func(t *testing.T) {
+			tx, err := p.pool.Begin(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback(ctx)                       // frees the connection p.Close waits for
+			_, ok, err := pair(ctx, tx, "baker", "able") // Baker's add of Able is under way
+			check(t, "lock baker", ok, err, true)
+			bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_, ok, err = add.run(bounded, "able", "baker")
+			check(t, "add while the other owner is locked", ok, err, true)
+			_, err = tx.Exec(ctx, `INSERT INTO `+add.name+` VALUES ('baker', 'able')`)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit(ctx))
+		})
+	}
+	friends, err := p.Friends(ctx, "baker")
+	checkList(t, "baker's friends", friends, err, Friend{Name: "Able"})
+	ignored, err := p.Ignored(ctx, "able")
+	checkList(t, "able's ignores", ignored, err, "Baker")
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	require.NoError(t, err)

@@ -28,10 +28,8 @@ var (
 	_ relay.NATViewer = RelayCodec{}
 )
 
-// NATView reports the client's own address with its lease port: 0x0052b2c0
-// swaps a member address equal to the player's own NAT result (+0x68c) for
-// the member's LAN address on port 7777, and every relayed member appears at
-// the relay address.
+// NATView reports the client's own address with its lease port, since 0x0052b2c0 swaps a member
+// address equal to the player's own. See docs/games/bia/network.md#nat-reply-form-forced-mode.
 func (RelayCodec) NATView() relay.NATView { return relay.NATOwnAddress }
 
 // endpointAt reads a host-order IPv4 word (stored little-endian) and the
@@ -94,9 +92,8 @@ func (RelayCodec) MemberEvent(channel relay.Channel, event []gs.Value) (string, 
 	return event[1].Items[0].Text, event[1].Items[5].Bytes, true
 }
 
-// ViewMemberEvent: the member's own view keeps its real address with its
-// relay port (0x0052b2c0's own-address rule); others appear at the relay,
-// in both addresses and in the record PERMIT PING is sent to.
+// ViewMemberEvent shows a member itself at its real address and relay port, and others at the
+// relay. See docs/games/bia/network.md#fields-the-relay-rewrites.
 func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view relay.View) []gs.Value {
 	fields := append([]gs.Value(nil), event[1].Items...)
 	endpoint := view.Relay
@@ -116,8 +113,6 @@ func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view rela
 	return []gs.Value{event[0], gs.L(fields...)}
 }
 
-// Adaptive is the adaptive relay signal of Brothers in Arms and Earned in
-// Blood: operation 34 from a guest in a working match (EiB retail run 4); a
-// guest that cannot connect leaves after 60 s (retail run 6), so 90 s leaves
-// room for a slow load before the report.
+// Adaptive is BiA's and EiB's relay signal: operation 34 within 90 s, which leaves a slow load room
+// past a failing guest's own 60 s give-up. See docs/games/bia/network.md#adaptive-route.
 var Adaptive = relay.Adaptive{ConnectTimeout: 90 * time.Second, Success: relay.GameConnectedReport}

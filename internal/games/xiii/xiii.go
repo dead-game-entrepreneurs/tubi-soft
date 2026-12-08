@@ -23,9 +23,8 @@ var Info = game.Info{
 	RelayPool: [2]int{32000, 32099},
 }
 
-// Definition composes XIII: launcher-registered rooms on the lobby (no
-// lobby-created rooms or member announcements), the host's reliable UDP
-// channel and the default friends login.
+// Definition composes XIII: launcher-registered lobby rooms, the host's reliable UDP channel and
+// the default friends login. See docs/games/xiii/network-protocol.md#launcher-and-registration.
 func Definition() title.Definition {
 	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
 		return title.Services{
@@ -97,6 +96,9 @@ func (c *LobbyCodec) Registration(fields []gs.Value, peerIP string) (lobby.RoomS
 			return lobby.RoomSpec{}, errors.New("invalid registration numeric field")
 		}
 	}
+	if _, err := game.Unsigned(v[12], 32); err != nil {
+		return lobby.RoomSpec{}, errors.New("invalid registration flags")
+	}
 	if port, err := strconv.Atoi(v[14].Text); err != nil || port < 1 || port > 65535 {
 		return lobby.RoomSpec{}, errors.New("invalid registration game port")
 	}
@@ -128,17 +130,16 @@ func UsableIPv4(text, fallback string) string {
 
 // GroupFlags sets bit 0x08, which XIII's child-group callback requires.
 func (c *LobbyCodec) GroupFlags(flags string) (string, error) {
-	n, err := strconv.Atoi(flags)
+	n, err := game.Unsigned(gs.S(flags), 32)
 	if err != nil {
 		return "", err
 	}
-	return strconv.Itoa(n | 0x08), nil
+	return strconv.FormatUint(n|0x08, 10), nil
 }
 
 func (c *LobbyCodec) GameStartedFields(room *lobby.Room) ([]gs.Value, error) {
-	// The callback ignores the binary field. Both addresses stay usable: it
-	// can choose the second when public addresses match.
-	// A relayed room advertises the relay's address and port.
+	// 0x00382670 dials the second address when the first is its own; relayed rooms name the relay.
+	// See docs/games/xiii/network-protocol.md#owner-departure-and-the-two-join-addresses.
 	return []gs.Value{gs.S("56"), gs.L(gs.S(room.IDString()), gs.B(nil), gs.S(room.GamePort), gs.S(room.HostAddress()),
 		gs.S(room.HostLocalAddress()))}, nil
 }

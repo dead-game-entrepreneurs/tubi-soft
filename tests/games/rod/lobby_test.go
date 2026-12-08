@@ -293,10 +293,13 @@ func TestFullRoomRejectsExtraJoinPreservesOwnerSlotAndAllowsRetry(t *testing.T) 
 	// Both joiners race for the single non-owner slot before the owner
 	// self-joins. Account names differ but all share one observed IP.
 	var wg sync.WaitGroup
-	for _, c := range []*player{first, second} {
-		wg.Go(func() { c.Send(0xd1, request...) })
+	errs := make([]error, 2)
+	for i, c := range []*player{first, second} {
+		wg.Go(func() { errs[i] = c.TrySend(0xd1, request...) })
 	}
 	wg.Wait()
+	require.NoError(t, errs[0], "first join")
+	require.NoError(t, errs[1], "second join")
 	results := [][]gs.Value{operationReply(t, first.Client), operationReply(t, second.Client)}
 	accepted, refused := ok("24", gs.L(game.Strs(rid, "")...)), failed("24", game.Strs("7", rid, "")...)
 	winner, loser := first, second

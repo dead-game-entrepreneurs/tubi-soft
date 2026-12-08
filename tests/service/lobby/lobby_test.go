@@ -250,6 +250,33 @@ func TestHostRoomRemovalNotifiesGuestAndPreservesLobbySession(t *testing.T) {
 	})
 }
 
+func TestLateLeaveOfAClosedRoomKeepsTheCurrentRoom(t *testing.T) {
+	h := newXIII(t)
+	host := &lobbytest.HostChannel{}
+	h.Lobby.AttachHostChannel(host)
+	closed := activeRoom(t, h, "host", hostIP, lobbytest.XIIIRegistration("Closed", "info", hostIP))
+	current := activeRoom(t, h, "other", "192.0.2.9", lobbytest.XIIIRegistration("Current", "info", "192.0.2.9"))
+	guest := h.PlainLobbyLogin(guestIP, "guest")
+	guest.Send(0xd1, joinRequest(closed, xiiiProduct)...)
+	expectLobby(guest, ok38("24", gs.L(gs.S(closed.IDString()))))
+	guest.Receive()
+	h.Locked(func() { h.Lobby.Remove(closed.ID, closed.Owner, closed.PeerIP) })
+	expectLobby(guest, roomClosed(closed))
+	guest.Send(0xd1, joinRequest(current, xiiiProduct)...)
+	expectLobby(guest, ok38("24", gs.L(gs.S(current.IDString()))))
+	guest.Receive()
+	guest.Send(0xd1, op("8", gs.S(closed.IDString()))...)
+	expectLobby(guest, ok38("8", gs.L(gs.S(closed.IDString()))))
+	h.Locked(func() {
+		require.Len(t, current.Members, 1, "late leave removed the guest from its current room")
+	})
+	require.Empty(t, host.Calls(), "late leave notified a host")
+	// Leaving the current room still works.
+	guest.Send(0xd1, op("8", gs.S(current.IDString()))...)
+	expectLobby(guest, ok38("8", gs.L(gs.S(current.IDString()))))
+	h.Locked(func() { require.Empty(t, current.Members) })
+}
+
 // failingHost fails the test when the lobby notifies a host channel.
 type failingHost struct{ t *testing.T }
 

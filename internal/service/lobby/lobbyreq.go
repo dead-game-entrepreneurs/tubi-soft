@@ -676,12 +676,17 @@ func (l *Service) leave(s *service.Session, h gs.Header, group string) (bool, er
 	if st.joinedRoom != nil {
 		allowed[st.joinedRoom.IDString()] = true
 	}
-	if st.hasClosedRoom {
-		allowed[strconv.Itoa(st.closedRoomID)] = true
-	}
 	if st.hostRoom != nil {
 		// The owner may leave a room it created before its self-join.
 		allowed[st.hostRoom.IDString()] = true
+	}
+	if !allowed[group] && st.hasClosedRoom && group == strconv.Itoa(st.closedRoomID) {
+		// A late leave of the closed room is acknowledged; membership stays.
+		s.Log.Debug("room leave acknowledged", "group", group, "reason", "closed-room")
+		if err := s.Reply(h, 0xd1, Success("8", gs.L(gs.S(group)))...); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	if !allowed[group] {
 		s.Log.Debug("room leave ignored", "group", group, "reason", "not-joined")

@@ -41,7 +41,9 @@ write this file: it controls the endpoint given to players.
 ## Worker state contract
 
 `TUBISOFT_GR2_WORKER_STATE` selects the file. Without it, GR2 rooms stay disabled.
-`internal/games/gr2/worker.go` reads and validates it.
+`internal/games/gr2/worker.go` (ported from the Python service's `gr2_worker.py`)
+reads and validates it whenever the lobby looks up rooms, and the server also
+polls it every second.
 The producer atomically replaces a UTF-8 JSON document, at most 4096 bytes:
 
 ```json
@@ -64,8 +66,9 @@ The producer must set `ready` only after validating its prepared map, server
 role, bound gameplay socket, advancing world tick and actual player counts.
 The historical native adapter additionally validates original engine state.
 `updated` is Unix wall-clock seconds; replace the example with current time.
-The service checks every second and removes a record older than five seconds,
-with `ready: false`, or with malformed fields. A new 32-character hexadecimal
+The service removes a record older than five seconds or stamped in the future,
+with `ready: false`, or with malformed fields, and ignores a file that is not a
+regular file (a symbolic link or FIFO, for example) or is larger than 4096 bytes. A new 32-character hexadecimal
 `run_id` replaces the previous room and notifies its members. Counts come from
 the authoritative gameplay sessions; the worker is not a phantom player.
 
@@ -135,14 +138,16 @@ with:
 docker compose exec game-service /tubisoft-admin ladder -product GHOSTRECON2PS2 -mode assault
 ```
 
-`TUBISOFT_NATIVE_RANKINGS=1` separately enables the experimental populated
+`TUBISOFT_NATIVE_RANKINGS=1` in `.env` (Compose passes it through) separately enables the experimental populated
 ranking reply built from that board; a retail client has not accepted one yet.
 
 ## Map updates on an existing worker
 
 The worker schema accepts canonical `st01_map` through `st10_map`. The original
 UI map table at `0x58bbf0` and settings producer at `0x478170` establish wire
-field `+0x20` as the zero-based map selector (ST01=0, ST10=9). Dedicated travel
+field `+0x20` as the zero-based map selector (ST01=0, ST10=9). The UI object
+has a four-byte prefix before the 84-byte description, so its `+0x24` is wire
+`+0x20`. Dedicated travel
 `0x3cf530` updates that selector in the same 84-byte description. The previous
 assumption that this particular write selected a game mode was incorrect.
 

@@ -1,9 +1,7 @@
 package service_test
 
-// Dispatch precedence: handlers for one message type run in registration
-// order until one does not Pass; Keep keeps the connection, Close and errors
-// close it, and a message nobody takes closes it. Encrypted messages reach
-// only HandleEncrypted handlers, and only after a key exchange.
+// Dispatch precedence and outcomes, encrypted routing and session hooks of
+// service.Runtime (the named tests state each rule).
 
 import (
 	"context"
@@ -11,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,6 +53,19 @@ func handler(tr *trace, name string, outcome service.Outcome) service.Handler {
 	}
 }
 
+// receive reads one notification or fails naming what did not arrive.
+func receive[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, what+" did not arrive")
+		var zero T
+		return zero
+	}
+}
+
 func newHarness(t *testing.T) *servicetest.Harness {
 	return servicetest.New(t, game.Info{Slug: "dispatch", Product: "DISPATCH"}, nil)
 }
@@ -85,8 +97,14 @@ func TestCloseOutcomeSendsQueuedRepliesThenCloses(t *testing.T) {
 	c.SendEmpty(0x10)
 	c.Expect(service.Success, gs.S("closing"))
 	c.ExpectClosed()
-	<-c.Done
-	require.Equal(t, []string{"first", "second"}, []string{<-closed, <-closed}, "close hooks")
+	receive(t, c.Done, "session end")
+	// The hooks ran before the session ended: both are already buffered.
+	close(closed)
+	var hooks []string
+	for name := range closed {
+		hooks = append(hooks, name)
+	}
+	require.Equal(t, []string{"first", "second"}, hooks, "close hooks")
 	require.Equal(t, []string{"closing"}, tr.get())
 }
 
@@ -195,8 +213,8 @@ func TestSessionStateIsPerSessionAndHooksSeeIt(t *testing.T) {
 	})
 	a := h.Connect(peer, servicetest.WaitPort)
 	b := h.Connect(peer, servicetest.WaitPort)
-	<-opened
-	<-opened
+	receive(t, opened, "first open hook")
+	receive(t, opened, "second open hook")
 	a.SendEmpty(0x10)
 	a.Expect(service.Success, gs.S("x"))
 	a.SendEmpty(0x10)

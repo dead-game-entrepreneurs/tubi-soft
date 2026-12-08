@@ -129,7 +129,7 @@ func lobbyLogin(h *titletest.Harness, user string) *servicetest.Client {
 	c := h.Connect(clientIP, servicetest.WaitPort)
 	c.Handshake()
 	c.Send(0xd2, game.Strs(user, "1", "192.0.2.5", "0.0.0.0", "0")...)
-	expect(c, gs.S("210"), strs("1"))
+	c.Expect(0x26, gs.S("210"), strs("1"))
 	return c
 }
 

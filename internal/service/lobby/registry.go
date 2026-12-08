@@ -255,18 +255,25 @@ func (l *Service) Register(owner, peerIP string, fields []gs.Value) (*Room, erro
 	return room, nil
 }
 
-// Activate marks the owner's pending room active.
+// Activate marks the owner's pending room active. A relay that cannot
+// advertise a launcher room leaves it pending and returns nil.
 func (l *Service) Activate(id int, owner, peerIP string) *Room {
 	l.expirePending(l.rt.Now())
 	room := l.rooms[id]
 	if room == nil || room.Dedicated || room.Owner != owner || room.PeerIP != peerIP || room.Product != l.rt.Info.Product {
 		return nil
 	}
+	wasActive := room.Active
 	room.Active = true
 	if l.relay != nil && !l.opts.LobbyCreate {
 		// Launcher-registered rooms are advertised from activation on; a
 		// lobby-created room was rewritten before activation (createRoom).
 		if err := l.relay.Room(room); err != nil {
+			if !wasActive {
+				room.Active = false
+				l.rt.Log.Info("room activation refused", "room", room.ID, "owner", room.OwnerLabel(), "reason", err.Error())
+				return nil
+			}
 			l.rt.Log.Info("room not relayed", "room", room.ID, "owner", room.OwnerLabel(), "reason", err.Error())
 		}
 	}

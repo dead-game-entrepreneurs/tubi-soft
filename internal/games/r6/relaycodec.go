@@ -100,7 +100,6 @@ func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view rela
 	return []gs.Value{event[0], gs.L(fields...)}
 }
 
-// Adaptive is R6's adaptive relay signal: operation 34, accepted as a room
-// notice (the owner sends it while its match loads; a guest's report is
-// unverified, and a guest that never sends it relays its host after 90 s).
+// Adaptive is R6's adaptive relay signal: operation 34, accepted as a room notice; without it a
+// host is relayed after 90 s. See docs/games/r6/network.md#adaptive-route.
 var Adaptive = relay.Adaptive{ConnectTimeout: 90 * time.Second, Success: relay.GameConnectedReport}

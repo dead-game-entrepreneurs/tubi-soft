@@ -12,9 +12,12 @@ Copy `.env.example` to the ignored `.env`, set its permissions to 0600, and repl
 its example values:
 
 - `TUBISOFT_ADVERTISE_IP` must be the IPv4 address the games reach, not a wildcard.
-- `POSTGRES_PASSWORD` is the database password. Compose builds
-  `TUBISOFT_DATABASE_URL` from it; the database is reached on
-  `127.0.0.1:${TUBISOFT_PG_PORT}` (default 55440).
+- `POSTGRES_PASSWORD` is the database password. Compose passes it as
+  `PGPASSWORD` beside a `TUBISOFT_DATABASE_URL` without a password, so any
+  character works in it; the database is reached on
+  `127.0.0.1:${TUBISOFT_PG_PORT}` (default 55440). Startup gives up after one
+  minute if the database or its migration lock is not ready; a URL that does
+  not parse exits with `database configuration invalid`.
 - `TUBISOFT_ALLOWED_CIDRS` defaults to `0.0.0.0/0` for open access. A private
   installation can set a comma-separated list of IPv4 CIDRs; router TCP
   connections and NAT discovery both use it.
@@ -206,6 +209,7 @@ import reads the database. Do these steps in order.
    checkout, before updating it:
 
    ```sh
+   mkdir -m 700 -p ../tubisoft-private-backups
    docker compose exec game-service tubisoft-admin backup \
      --database /state/accounts.sqlite3 --output /state/backups/accounts-YYYYMMDD.sqlite3
    docker compose cp game-service:/state/backups/accounts-YYYYMMDD.sqlite3 ../tubisoft-private-backups/
@@ -233,6 +237,11 @@ import reads the database. Do these steps in order.
    `TUBISOFT_HTTP_PUBLISH_PORT` to `TUBISOFT_HTTP_PORT` (keep 18080 so the
    reverse proxy needs no change); replace `TUBISOFT_PUBLISH_IP` with
    `TUBISOFT_BIND_IP`; remove `TUBISOFT_HOST_ALIAS` and `TUBISOFT_STATE_DIR`.
+   For 187, rename `TUBISOFT_ROD_RELAY_ADVERTISE_IP` and
+   `TUBISOFT_ROD_RELAY_BIND_IP` to `TUBISOFT_RELAY_ADVERTISE_IP` and
+   `TUBISOFT_RELAY_BIND_IP` (now shared by every title), and note that its pool
+   moved from UDP 30400-30431 to 32400-32499 and its default mode from `relay`
+   to `adaptive` ([go-port](go-port.md)).
    Open the enabled game ports in the host firewall (see [Firewall](#firewall)).
 
 6. **Build the image and start only PostgreSQL**, so no game service creates
@@ -285,7 +294,9 @@ import reads the database. Do these steps in order.
    and archive until the Go service has run for a while.
 
 **Rollback.** Stop the Go service (`docker compose stop game-service`), check out
-the old revision and start the old image against the untouched old volume, for
+the old revision, restore the old `.env` kept in step 1 (the old Compose file
+reads `TUBISOFT_PUBLISH_IP` and `TUBISOFT_HTTP_PUBLISH_PORT`, not the new
+names), and start the old image against the untouched old volume, for
 example with the old checkout's `docker compose up -d --no-build game-service`
 (retag `tubisoft-game-service:python-rollback` as `tubisoft-game-service:beta`
 if needed). PostgreSQL can be left running or stopped; the old Compose file does

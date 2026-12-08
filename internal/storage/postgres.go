@@ -14,9 +14,17 @@ type Postgres struct{ pool *pgxpool.Pool }
 
 var _ Store = (*Postgres)(nil)
 
+// ErrDatabaseURL reports an unparsable connection string. The driver's own
+// parse error is dropped because it can quote the password.
+var ErrDatabaseURL = errors.New("storage: the database URL is not a valid PostgreSQL connection string")
+
 // OpenPostgres connects, checks the connection and applies pending migrations.
 func OpenPostgres(ctx context.Context, url string) (*Postgres, error) {
-	pool, err := pgxpool.New(ctx, url)
+	config, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, ErrDatabaseURL
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, err
 	}
@@ -133,10 +141,11 @@ func (p *Postgres) Friends(ctx context.Context, owner string) ([]Friend, error) 
 }
 
 // pair locks the owner's account row (serializing list-size checks for that
-// owner) and returns the other account's display name.
+// owner) and returns the other account's display name. NO KEY UPDATE leaves
+// the foreign-key share lock free for a concurrent reciprocal add.
 func pair(ctx context.Context, tx pgx.Tx, owner, other string) (string, bool, error) {
 	var ignored string
-	err := tx.QueryRow(ctx, `SELECT name FROM accounts WHERE name_key = $1 FOR UPDATE`, owner).Scan(&ignored)
+	err := tx.QueryRow(ctx, `SELECT name FROM accounts WHERE name_key = $1 FOR NO KEY UPDATE`, owner).Scan(&ignored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	} else if err != nil {

@@ -20,16 +20,16 @@ closes.
 
 | Request | Response |
 | --- | --- |
-| first line not `GET <target> <version>` | `400 Bad Request`, body `Bad request` |
+| first line not `GET <target> <version>` | `400 Bad Request`, body `Bad request\r\n` |
 | target with a non-ASCII byte, or one Python's `urlsplit` rejects (bad IPv6 brackets) | connection closed without a response |
 | `GET /healthz` | `200 OK`, body `ok\n` |
 | `GET /gsinit.php?dp=<product>` with exactly one `dp` value naming a configured product | `200 OK`, that title's body |
-| anything else (other path, missing or repeated `dp`, unknown product) | `404 Not Found`, body `Not found` |
+| anything else (other path, missing or repeated `dp`, unknown product) | `404 Not Found`, body `Not found\r\n` |
 
 Every response is `HTTP/1.0 <status>`, `Content-Type: text/plain`,
 `Content-Length`, `Connection: close`. Query parsing reproduces
 `urllib.parse.parse_qs` defaults (items without `=` or with an empty value are
-dropped, `+` is a space, `%XX` is decoded). `Healthcheck(addr, timeout)` is the
+dropped, `+` is a space, `%XX` is decoded in names and values). `Healthcheck(addr, timeout)` is the
 client the container health check uses.
 
 ### The bootstrap body

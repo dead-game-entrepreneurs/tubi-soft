@@ -1,10 +1,5 @@
-// Package rod is the 187 Ride or Die USA (RODPS2US) title: opt-in
-// experimental GS matchmaking, lobby-created rooms and the UDP peer relay
-// (internal/service/relay with RelayCodec).
-//
-// Native addresses refer to SLUS-21116, SHA-256 in the protocol notes. Keep
-// the 36-byte game settings and 12-byte player data distinct from other
-// titles. See docs/games/rod/network.md for the traces and test coverage.
+// Package rod is the 187 Ride or Die USA (RODPS2US) title: experimental GS matchmaking,
+// lobby-created rooms and the UDP peer relay (SLUS-21116 addresses). See docs/games/rod/network.md.
 package rod
 
 import (
@@ -44,10 +39,8 @@ var Info = game.Info{
 // RoomNoticeSubtypes are 187's one-way in-room reports (RoomNotice).
 var RoomNoticeSubtypes = []int{34, 35, 44, 45, 70}
 
-// Definition composes 187's services: the router with its account failures
-// and news, full friends, the lobby with lobby-created rooms and member
-// announcements, match-start events, host-order NAT addresses and the
-// adaptive peer relay.
+// Definition composes 187's router, full friends, lobby, match-start events, host-order NAT
+// addresses and the adaptive peer relay. See docs/games/rod/network.md.
 func Definition() title.Definition {
 	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
 		return title.Services{
@@ -69,9 +62,8 @@ func Definition() title.Definition {
 func LobbyOptions(info game.Info) *lobby.Options {
 	return &lobby.Options{
 		Codec: NewLobbyCodec(info), Discovery: true, Rooms: true, LobbyCreate: true, Members: true,
-		// NAT completion 0x0043eda0 -> 0x003b6580 needs the client's own
-		// member entry before it can publish player data. Seed it after the
-		// parent join.
+		// NAT completion 0x0043eda0 needs the client's own member entry; seed it after parent join.
+		// See docs/games/rod/network.md#discovery-and-room-records.
 		SelfMemberEvent: true, SelfRoomMemberEvent: true, ProductRoomCatalog: true,
 		NoRoomJoinMemberResend: true, CreatorRoomListing: true, NegativeRoomIDs: true,
 		NoGameStarted: true, NoOwnerGameStarted: true,
@@ -108,9 +100,8 @@ func text(v gs.Value) bool {
 	return true
 }
 
-// SessionPort is the owner's game port in the 36-byte session settings.
-// CreateRoom 0x0041e580 stores the owner's NAT port at +0x20; the direct
-// endpoint path uses 3658 (0x0041ea10).
+// SessionPort is the owner's NAT port at +0x20 of the 36-byte session settings, else 3658.
+// See docs/games/rod/network.md#session-data-nat-and-gameplay-endpoints.
 func SessionPort(info []byte) (int, error) {
 	if len(info) != SessionInfoBytes {
 		return 0, errors.New("invalid 187 session info")
@@ -146,9 +137,8 @@ func putAddress(info []byte, address netip.Addr) {
 	info[4], info[5], info[6], info[7] = octets[3], octets[2], octets[1], octets[0]
 }
 
-// Notices answers login notices with news: 0x00367820 sends one language
-// string. Reader 0x0036a800 requires two nested strings, each in a
-// 0x201-byte buffer.
+// Notices answers login notices (0x00367820, one language string) with two news strings.
+// See docs/games/rod/network.md#bootstrap-and-accounts.
 func Notices(news [2]string) func([]gs.Value) ([]gs.Value, error) {
 	return func(fields []gs.Value) ([]gs.Value, error) {
 		if len(fields) != 1 || !fields[0].IsString() {
@@ -162,10 +152,8 @@ func Notices(news [2]string) func([]gs.Value) ([]gs.Value, error) {
 	}
 }
 
-// AccountFailure (0x00368a20): original operation byte, then a nested
-// four-byte little-endian error. 0x003b4010 / menu 0x0033f580 map 4 to
-// InvalidName and 15 to InvalidPassword. Create callback 0x003b3f00 maps 1
-// to AccountExist.
+// AccountFailure (0x00368a20): operation byte, then a nested LE error (4 InvalidName,
+// 15 InvalidPassword, 1 AccountExist). See docs/games/rod/network.md#bootstrap-and-accounts.
 func AccountFailure(messageType int, reason string) []gs.Value {
 	var code byte
 	switch {
@@ -181,9 +169,8 @@ func AccountFailure(messageType int, reason string) []gs.Value {
 	return []gs.Value{gs.B([]byte{byte(messageType)}), gs.L(gs.B([]byte{code, 0, 0, 0}))}
 }
 
-// MatchCodec is 187's match events (internal/service/match). Results
-// (operation 30) have no verified event, so they are acknowledged and
-// dropped, as rod.py inherited.
+// MatchCodec is 187's match events. Results (operation 30) have no verified event, so they
+// are acknowledged and dropped. See docs/games/rod/network.md#room-updates-and-match-transitions.
 type MatchCodec struct{}
 
 var _ match.Codec = MatchCodec{}

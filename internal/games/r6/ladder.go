@@ -1,17 +1,7 @@
 package r6
 
-// Rainbow Six 3 ladders: stored per-account statistics and a Tubisoft Elo
-// rating (the Python service's games/r6_ladder.py).
-//
-// Ubisoft's server computed RATING and LEVEL; its formula is not in the game.
-// The rating here is Tubisoft's own Elo variant, chosen by the project owner,
-// and is documented in docs/games/r6/network.md. It is not the original.
-//
-// Ladder indices follow the ranking query's fourth value (0x00427770 stores
-// it at +0x30): sign-in asks for ladders 0-3 and for LEVEL on ladders 1-3.
-// Ladders 1-3 are taken to be the game modes in the order of the ladder names
-// in MP.SOZ (SURVIVAL, TEAM SURVIVAL, SHARP SHOOTER), which is also the
-// operation 17 mode number. Ladder 0 combines every mode.
+// Rainbow Six 3 ladders: per-account statistics and Tubisoft's own Elo rating, not Ubisoft's
+// formula. See docs/games/r6/network.md#ladders-and-the-tubisoft-elo-rating.
 
 import (
 	"context"
@@ -47,9 +37,8 @@ var (
 var Columns = []string{"GLOBAL_RANK", "ALIAS", "LEVEL", "RATING", "FRAGSCORE", "KILLS", "DEATHS", "RATIO",
 	"TEAMKILLS", "ROUND", "TEAMROUND", "TEAMWIN", "TEAMRATIO", "TIMEPLAYED", "COUNTRY_ID"}
 
-// A ranking filter is a 0x8c-byte binary (0x00518af0 -> 0x004863f0, sent as
-// the query's third column list by 0x004379d0): a field name padded to 0x84
-// bytes, then two little-endian words, operator (0 = equals) and value.
+// A ranking filter is a 0x8c-byte binary (0x004863f0): a field name padded to 0x84 bytes, then
+// LE operator and value words. See docs/games/r6/network.md#country-ids-and-the-country-filter.
 const (
 	FilterSize     = 0x8c
 	FilterNameSize = 0x84
@@ -75,11 +64,8 @@ type Summary struct {
 	TeamRounds, TeamWins, Seconds                     int
 }
 
-// fieldLimits is the upper bound of each operation 30 value by field ID. The
-// game only counts up (team, kills by victim level, deaths, team kills,
-// seconds), so negative values are rejected; the bounds are far above any
-// real round (61 retail reports never exceeded a few hundred) and keep a
-// forged report from swamping the stored counters and ratings.
+// fieldLimits bounds each operation 30 value by field ID; the game only counts up, so negative
+// values are rejected. See docs/games/r6/network.md#ladders-and-the-tubisoft-elo-rating.
 var fieldLimits = func() [20]int {
 	var l [20]int
 	l[0] = 255
@@ -107,9 +93,8 @@ func fieldValue(v gs.Value, fieldID int) (int, error) {
 	return n, nil
 }
 
-// unicodeDecimal is Python's str.isdecimal() with a length bound in code
-// points, for text decoded from the wire with surrogateescape (invalid UTF-8
-// becomes surrogates, which are not decimal).
+// unicodeDecimal is Python's str.isdecimal() with a code-point bound; invalid UTF-8 (surrogates
+// under surrogateescape) is never decimal.
 func unicodeDecimal(text string, maxRunes int) bool {
 	if text == "" || !utf8.ValidString(text) || utf8.RuneCountInString(text) > maxRunes {
 		return false
@@ -129,13 +114,8 @@ func modeText(mode gs.Value) (string, bool) {
 	return mode.Text, true
 }
 
-// Summarize parses operation 30 entries (0x00457370): name, highest field ID,
-// field count, field-ID mask and the values by field ID. Kill recorder
-// 0x004006d0 fills them: field 0 is the team; a kill of another team adds one
-// to field 1 + the victim's level (0-15) for the room's ladder, so fields
-// 1-16 are kills by victim level; field 17 counts deaths; a same-team kill (a
-// suicide included) adds a death (17) and a team kill (18) to the killer.
-// 0x00400610 sets field 19, the seconds played. The zero mode is no mode.
+// Summarize parses operation 30 entries (0x00457370) into per-player totals; the zero mode is no
+// mode. Field meanings: docs/games/r6/network.md#match-start-and-results.
 func Summarize(entries []gs.Value, mode gs.Value) ([]Summary, error) {
 	if len(entries) > 64 {
 		return nil, errors.New("R6 match results exceed local limit")
@@ -247,14 +227,8 @@ func outcome(mine, other Summary, mode string) (float64, bool) {
 	return compare(mine.FragScore, other.FragScore), true
 }
 
-// EloChanges returns the rating change per player key (case-folded name).
-//
-// Every pair of rated players is an Elo game; a player's change is K x (sum
-// of score - expected score) / number of opponents, rounded half to even.
-// Sharpshooter compares frag scores (kills - team kills); Survival first
-// rewards surviving, then frag score; Team Survival compares only players on
-// different teams by the round's winning team. Players without a rating are
-// neither rated nor opponents.
+// EloChanges returns the rating change per player key (case-folded name), one Elo game per pair
+// of rated players. See docs/games/r6/network.md#ladders-and-the-tubisoft-elo-rating.
 func EloChanges(players []Summary, ratings map[string]int, mode gs.Value) map[string]int {
 	text, _ := modeText(mode)
 	changes := map[string]int{}
@@ -464,10 +438,8 @@ func unranked(alias gs.Value, columns []string) []gs.Value {
 
 func cells(row BoardRow, columns []string) []gs.Value {
 	c := row.R6Counters
-	// Every cell but ALIAS must be a whole integer: the int getter (0x00427530
-	// -> 0x0043c650, strtol) throws CLadderResults::NonNumericValue otherwise,
-	// and My Rank (0x004849b0) reads every column as an integer. Ratios are
-	// therefore sent x100, rounded down (retail run 21: "1.50" left it blank).
+	// Every cell but ALIAS must be an integer (int getter 0x00427530 throws otherwise), so ratios
+	// are sent x100, rounded down. See docs/games/r6/network.md#ladders-and-the-tubisoft-elo-rating.
 	ratio := c.Kills * 100
 	if c.Deaths != 0 {
 		ratio = floorDiv64(c.Kills*100, c.Deaths)
@@ -489,6 +461,13 @@ func cells(row BoardRow, columns []string) []gs.Value {
 		out[i] = gs.S(values[column])
 	}
 	return out
+}
+
+// rowBudget is how many full rows fit gs.MaxItems beside the table header and
+// proxy.QueryReply's five-item envelope.
+func rowBudget(columns int) int {
+	const envelope, header = 5, 5
+	return (gs.MaxItems - envelope - header - (1 + 3*columns)) / (1 + columns)
 }
 
 func floorDiv64(a, b int64) int64 {
@@ -521,11 +500,8 @@ func (l *Ladder) RankingTable(ctx context.Context, product string, fields []gs.V
 	}
 	query := fields[1].Items
 	selection, values := query[4].Items[0], query[4].Items[1].Items
-	// Every column is returned, the requested ones first. The My Rank (type
-	// 1) and ladder browsing (type 3) screens send no column names (retail
-	// run 20), and top-list parser 0x00485410 also reads COUNTRY_ID
-	// (0x00486210), which the sign-in query (0x00485db0) does not request; a
-	// missing column fails the parse.
+	// Every column is returned, requested ones first: some screens request none, and parser
+	// 0x00485410 needs COUNTRY_ID. See docs/games/r6/network.md#ladders-and-the-tubisoft-elo-rating.
 	requested := query[5].Items[0].Items
 	ladder, ok := count(query[3])
 	if !ok || ladder > 3 {
@@ -538,7 +514,7 @@ func (l *Ladder) RankingTable(ctx context.Context, product string, fields []gs.V
 	var columns []string
 	listed := map[string]bool{}
 	for _, c := range requested {
-		if !c.IsString() || !known[c.Text] {
+		if !c.IsString() || !known[c.Text] || listed[c.Text] {
 			return def, nil
 		}
 		columns = append(columns, c.Text)
@@ -557,6 +533,7 @@ func (l *Ladder) RankingTable(ctx context.Context, product string, fields []gs.V
 	if err != nil {
 		return nil, err
 	}
+	pageRows := min(100, rowBudget(len(columns)))
 	if selection.Is("2") {
 		// Sign-in parser 0x00485250 needs a row for each requested alias.
 		byKey := make(map[string]BoardRow, len(board))
@@ -607,7 +584,7 @@ func (l *Ladder) RankingTable(ctx context.Context, product string, fields []gs.V
 		if position < 0 {
 			return def, nil
 		}
-		n = max(1, min(n, 100))
+		n = max(1, min(n, pageRows))
 		start := max(0, min(position-n/2, len(board)-n))
 		selected = board[start:min(start+n, len(board))]
 	case selection.Is("3") && len(values) == 2:
@@ -616,7 +593,7 @@ func (l *Ladder) RankingTable(ctx context.Context, product string, fields []gs.V
 		if !ok1 || !ok2 {
 			return def, nil
 		}
-		n = max(0, min(n, 100))
+		n = max(0, min(n, pageRows))
 		if start < len(board) {
 			selected = board[start:min(start+n, len(board))]
 		}

@@ -1,16 +1,5 @@
-// Package r6 is the Rainbow Six 3 (PS2, SLUS-20883) title: sign-in,
-// discovery, ranking, the parent lobby, lobby-created rooms and matches whose
-// results feed Tubisoft's own Elo ladder (ladder.go), and the adaptive peer
-// relay (relaycodec.go).
-//
-// Addresses refer to the expanded multiplayer image (MP.SOZ inflated to
-// 0x00100000; GP 0x0065cf70). See docs/games/r6/network.md for the
-// evidence and the remaining gaps. The title is experimental and opt-in.
-// Two retail clients have created and joined lobby rooms (operations 12 and
-// 24), played rounds whose results feed the ladder, and used friends,
-// messages, the ignore list and the profile country. Remaining gaps: only
-// two-player games have been tested, the DEDICATE sign-in stages are
-// untraced, and the lobby player count is not pushed live.
+// Package r6 is the experimental Rainbow Six 3 (PS2, SLUS-20883) title: lobby rooms, Elo-rated
+// matches and the adaptive relay. Addresses are in expanded MP.SOZ; see docs/games/r6/network.md.
 package r6
 
 import (
@@ -50,23 +39,16 @@ var Info = game.Info{
 // ProxyServices is the proxy directory: the ranking service.
 var ProxyServices = []string{"ladderquery"}
 
-// RoomNoticeSubtypes: senders 0x00419440 (34), 0x00419270 (35), 0x004184b0
-// (44), 0x00418320 (45) and 0x00418640 (70) each send only the room ID. The
-// host sends 34 about three seconds after creating a room, while its match
-// loads; 44 follows operation 62 (0x00402100) and the round-end handler
-// 0x00475e50 sends 70 (0x004020c0) and, from the owner, 45 (0x00402860).
-// Only 45 has a completion reader (dispatcher 0x0040e470 -> 0x00424410).
+// RoomNoticeSubtypes are the one-way room reports that carry only the room ID; only 45 has a
+// completion reader. See docs/games/r6/network.md#creating-a-game-lobby-operation-12.
 var RoomNoticeSubtypes = []int{34, 35, 44, 45, 70}
 
 // Languages are the codes login state machine 0x00541c70 selects. Its two
 // branches use "ge" (0x005129a8) and "de" (0x00542dd4) respectively for German.
 var Languages = map[string]bool{"en": true, "ge": true, "de": true, "fr": true, "es": true, "it": true}
 
-// Definition composes R6: router notices, the proxy's ranking service
-// answered from the stored ladder, the full friends service with the
-// profile country, the lobby's parent lobby, lobby-created rooms and member
-// announcements, and matches rated on the ladder. env.Store must implement
-// storage.R6Ladders.
+// Definition composes R6's router, ladder-backed proxy, friends, lobby, match and relay services;
+// env.Store must implement storage.R6Ladders. See docs/games/r6/network.md#implemented-profile.
 func Definition() title.Definition {
 	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
 		store, ok := env.Store.(storage.R6Ladders)
@@ -86,29 +68,23 @@ func Definition() title.Definition {
 			Friends: &friends.Options{Full: true, ProfileCountryUpdate: true},
 			Lobby: &lobby.Options{Codec: NewLobbyCodec(env.Info), Discovery: true, Rooms: true, LobbyCreate: true,
 				Members: true,
-				// Game rooms have non-positive IDs: member callbacks
-				// 0x004034a0/0x00403220 count players (entry +0xcc, shown as
-				// the list's current players) and set the in-room state only
-				// for IDs <= 0, and the group-change callback 0x00401dd0
-				// files IDs <= 0 as games.
+				// Game rooms have IDs <= 0: the member callbacks count players only for
+				// those. See docs/games/r6/network.md#player-counts-and-joining.
 				NegativeRoomIDs: true,
 				// The GAME_STARTED callback (0x00402520, via reader
 				// 0x004168e0) is empty, so it is sent to nobody.
 				NoGameStarted: true, NoOwnerGameStarted: true,
 				RoomNoticeSubtypes: RoomNoticeSubtypes},
 			Match: &match.Options{Codec: MatchCodec{}, Ladder: ladder},
-			// Adaptive: operation 34 reports a working join; a host that
-			// fails is relayed through the lease its sign-in NAT proof holds
-			// (network.md#connectivity).
+			// Adaptive: operation 34 reports a working join; a failed host is relayed through
+			// its sign-in NAT proof's lease. See docs/games/r6/network.md#adaptive-route.
 			Connectivity: title.Connectivity{Relay: RelayCodec{}, Adaptive: &Adaptive},
 		}, nil
 	}}
 }
 
-// notices answers 0xde. 0x00410aa0 sends it with one language string. Reader
-// 0x00411f80 requires a nested list at field 1 holding two strings, each
-// bounded to a 0x201-byte buffer. The game lists them as "Latest News" items
-// 1 and 2 (retail run 22 showed both numbers with empty text).
+// notices answers 0xde (sender 0x00410aa0, reader 0x00411f80) with two strings, the game's
+// "Latest News" items 1 and 2. See docs/games/r6/network.md#latest-news.
 func notices(news [2]string) func([]gs.Value) ([]gs.Value, error) {
 	return func(fields []gs.Value) ([]gs.Value, error) {
 		if len(fields) != 1 || !fields[0].IsString() || !Languages[fields[0].Text] {
@@ -149,12 +125,8 @@ func encodedLen(text string) (int, bool) {
 	return len(text), utf8.ValidString(text)
 }
 
-// Registration ports lobby operation 12, sender 0x00417dd0: parent ID, room
-// name, product, three u16 values, game data, password, two version strings
-// and additional data. Caller 0x00404080 passes the new room's group type
-// (its entry +0x00, 5 in retail), the player limit (entry +0xc8, shown as
-// the list's maximum) and a constant 0 (spectators, entry +0xd0). The
-// launcher 0xd5 path (0x00453ca0) is not used by the retail Create Game menu.
+// Registration ports lobby operation 12 (sender 0x00417dd0): eleven values whose u16s are group
+// type, player limit and 0. See docs/games/r6/network.md#creating-a-game-lobby-operation-12.
 func (c *LobbyCodec) Registration(fields []gs.Value, peerIP string) (lobby.RoomSpec, error) {
 	binary := [11]bool{6: true, 10: true}
 	if len(fields) != len(binary) {
@@ -226,9 +198,8 @@ func (c *LobbyCodec) RoomNotice(room *lobby.Room, _ int, values []gs.Value) erro
 	return nil
 }
 
-// RoomNoticeReply: reader 0x00424410 reads ["38", ["45", [number]]] and
-// callback slot +0x4c (0x004027e0) completes the owner's end-of-round request
-// state (+0x15c), which 0x00402860 left pending.
+// RoomNoticeReply completes the owner's round-end operation 45 (reader 0x00424410, callback
+// 0x004027e0). See docs/games/r6/network.md#match-start-and-results.
 func (c *LobbyCodec) RoomNoticeReply(room *lobby.Room, subtype int) []gs.Value {
 	if subtype == 45 {
 		return []gs.Value{gs.S("38"), gs.L(gs.S("45"), gs.L(gs.S(room.IDString())))}
@@ -240,10 +211,8 @@ func (c *LobbyCodec) RoomNoticeReply(room *lobby.Room, subtype int) []gs.Value {
 // 192.0.2.100 (documentation range), never a reachable LAN address.
 var emulatedNet = netip.MustParsePrefix("192.0.2.0/24")
 
-// RoomUpdate ports the owner-only room operations issued through 0x0042a1d0.
-// Their readers (15: 0x0041f1e0, 17: 0x0041c0a0, 30: 0x0041e8c0, 31:
-// 0x0041e420, 33: 0x0041f680) each check the envelope and read only the
-// room ID.
+// RoomUpdate ports owner-only room operations 15, 17, 30, 31 and 33 (via 0x0042a1d0); each reader
+// reads only the room ID. See docs/games/r6/network.md#creating-a-game-lobby-operation-12.
 func (c *LobbyCodec) RoomUpdate(room *lobby.Room, subtype int, values []gs.Value) ([]gs.Value, error) {
 	if len(values) == 0 || !values[0].Is(room.IDString()) {
 		return nil, errors.New("R6 room update does not name the owner's room")
@@ -298,14 +267,8 @@ func (c *LobbyCodec) RoomUpdate(room *lobby.Room, subtype int, values []gs.Value
 	return game.Strs(room.IDString()), nil
 }
 
-// LobbyMemberEvent: reader 0x004237f0 (operation 50) -> callback 0x004034a0
-// takes a name, a flag character, one group ID, two address strings, binary
-// player data and a u16. The callback files the member with that group and
-// the connection's lobby server ID. Match-list filler 0x004e1ea0 hides a
-// player-hosted game (game data +0x48 nonzero) unless 0x00401720 finds its
-// owner among the members with the room's ID. With 24 bytes of data (IPv4 +
-// port, from 0x004013a0) a room owner sends "PERMIT PING" (0x0050e2a0) to the
-// member's game socket.
+// LobbyMemberEvent builds operation 50 (reader 0x004237f0 -> 0x004034a0); a player-hosted game is
+// listed only once its owner is a member. See docs/games/r6/network.md#listing-a-hosted-game.
 func (c *LobbyCodec) LobbyMemberEvent(member *lobby.LobbyMember) ([]gs.Value, error) {
 	local := member.LocalAddress
 	if local == "" {
@@ -329,23 +292,15 @@ func (c *LobbyCodec) DiscoveryLogin(fields []gs.Value) error {
 	return nil
 }
 
-// ParentLobby: folder reader 0x00416f00 consumes 14 fields: u32 ID, name
-// (33), four numbers, u32, strings of 16/132/99 bytes, binary data, then
-// three numbers. The 20-field child-game reader is 0x00416c20. Its last three
-// numbers line up with the child record's fields 11-13, so field 13 carries
-// the players in the lobby (field 12 the limit). Member events (0x004034a0)
-// count only games (IDs <= 0), so the lobby list shows this number as sent.
-// Updates (operation 54, 0x00421cd0) go to callback slot +0x24, which R6
-// never registers: the count changes when the list is fetched again.
+// ParentLobby is the 14-field folder record (reader 0x00416f00); field 13 is the lobby's player
+// count, shown only as fetched. See docs/games/r6/network.md#lobby-player-count.
 func (c *LobbyCodec) ParentLobby(players int) ([]gs.Value, error) {
 	return []gs.Value{gs.S("0"), gs.S(c.Info.DisplayName), gs.S("1"), gs.S("1"), gs.S("0"), gs.S("0"), gs.S("1"),
 		gs.S(""), gs.S(""), gs.S(c.Info.Product), gs.B(nil), gs.S("0"), gs.S("8"), gs.S(strconv.Itoa(players))}, nil
 }
 
-// JoinParentLobby: sender 0x004177e0 issues operation 23 through 0x0042a1d0
-// with group ID, password and a numeric option. Completion reader 0x0041a730
-// checks the operation-23 envelope, then reads the group ID and an optional
-// string (default empty) from the nested list.
+// JoinParentLobby answers operation 23 (sender 0x004177e0; reader 0x0041a730 reads the group ID
+// and an optional string). See docs/games/r6/network.md#entering-the-parent-lobby.
 func (c *LobbyCodec) JoinParentLobby(fields []gs.Value) ([]gs.Value, error) {
 	if len(fields) != 3 || !game.AllStrings(fields) || !fields[0].Is("1") || !fields[1].Is("") {
 		return nil, errors.New("unsupported R6 parent lobby join")
@@ -356,10 +311,8 @@ func (c *LobbyCodec) JoinParentLobby(fields []gs.Value) ([]gs.Value, error) {
 	return game.Strs("1", ""), nil
 }
 
-// ParentPlayerInfo: game function 0x004013a0 publishes 0x18 bytes from its
-// GS player record (via 0x0040b4a0 -> 0x00419980, operation 42) after
-// joining the parent and marks completion at offset 0x184. Reader 0x00421710
-// only checks the operation-42 success envelope.
+// ParentPlayerInfo reads operation 42's 24-byte player record (0x004013a0 -> 0x00419980; reader
+// 0x00421710 checks only the envelope). See docs/games/r6/network.md#entering-the-parent-lobby.
 func (c *LobbyCodec) ParentPlayerInfo(fields []gs.Value) ([]byte, error) {
 	if len(fields) != 1 || !fields[0].IsBinary() || len(fields[0].Bytes) != 24 {
 		return nil, errors.New("invalid R6 parent player data")
@@ -370,32 +323,14 @@ func (c *LobbyCodec) ParentPlayerInfo(fields []gs.Value) ([]byte, error) {
 // MatchCodec is R6's match events.
 type MatchCodec struct{}
 
-// MatchStartedEvent: reader 0x0041e1b0 (operation 62) -> callback 0x00402320
-// takes the room ID and match ID. The callback stores the match ID (+0x10c)
-// and sets the flag (+0x18d) that end-of-match handler 0x00400520 requires
-// before it submits operation 30. The owner's operation 17 (0x00402990)
-// clears that flag, so every member needs this event per match.
+// MatchStartedEvent builds operation 62 (reader 0x0041e1b0 -> 0x00402320), which every member
+// needs per match before it submits results. See docs/games/r6/network.md#match-start-and-results.
 func (MatchCodec) MatchStartedEvent(room *lobby.Room, matchID int) ([]gs.Value, error) {
 	return []gs.Value{gs.S("62"), gs.L(gs.S(room.IDString()), gs.S(strconv.Itoa(matchID)))}, nil
 }
 
-// MatchResultsEvent builds pushed operation 71 (reader 0x00426040 -> callback
-// slot +0xb4, 0x00400c40): [match ID, result, [[name, [values]], ...]]. The
-// callback ignores a match ID other than the one from operation 62 (+0x10c),
-// keeps the records (+0x200), copies the first 12 values (0x30 bytes,
-// whatever the count) into the player's statistics (+0x1c8 entry +0x24,
-// 0x00400e10) and completes the results request (+0x17c). Value 0 is added
-// to the player's level for the room's ladder (+0x1f8), clamped to 0-15. The
-// scoreboard row filler 0x00478590 shows value 3 (0x00400300, KILLS, the
-// operative column in retail run 19) and value 1 (0x00400410, RATING);
-// 0x003f63b0 picks the player with the highest value 3. The values follow
-// the ladder columns after GLOBAL_RANK and ALIAS (table 0x0058f4c0): LEVEL,
-// RATING, FRAGSCORE, KILLS, DEATHS, RATIO, TEAMKILLS, ROUND, TEAMROUND,
-// TEAMWIN, TEAMRATIO, TIMEPLAYED. LEVEL and RATING carry this match's
-// changes from the ladder; the per-match ratios are 0.
-//
-// changes is nil or the Changes that Ladder.Provisional or Ladder.Record
-// returned.
+// MatchResultsEvent builds operation 71 (reader 0x00426040); changes is nil or the Changes from
+// Ladder.Provisional or Ladder.Record. See docs/games/r6/network.md#match-start-and-results.
 func (MatchCodec) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.Value, changes any) ([]gs.Value, error) {
 	if _, err := decimal(gs.S(matchID), 0xffffffff); err != nil {
 		return nil, err
@@ -426,13 +361,8 @@ func (MatchCodec) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.
 	return []gs.Value{gs.S("71"), gs.L(gs.S(matchID), gs.S("38"), gs.L(records...))}, nil
 }
 
-// DefaultRanking validates operation 1 and answers it without stored
-// results. Serializer 0x004379d0 builds it with a six-field query:
-// application ID, product (copied by 0x00427d30), two unsigned ladder/table
-// values, [selection type 0-3, values] and three column/sort/filter lists.
-// Selection setters: type 1 [alias, count] (0x00427910), type 2 [aliases]
-// (0x00427a00), type 3 [start, count] (0x00427b20). The transport envelope
-// is the shared SDK form.
+// DefaultRanking validates operation 1 (serializer 0x004379d0) and answers it without stored
+// results. See docs/games/r6/network.md#ladder-stage-requirements.
 func DefaultRanking(product string, fields []gs.Value) ([]gs.Value, error) {
 	if len(fields) != 2 || !fields[0].Is("1") || !fields[1].IsList() || len(fields[1].Items) != 6 {
 		return nil, errors.New("unsupported R6 ranking request")
@@ -461,17 +391,20 @@ func DefaultRanking(product string, fields []gs.Value) ([]gs.Value, error) {
 	}
 	selection, values := query[4].Items[0], query[4].Items[1].Items
 	columns := query[5].Items[0].Items
-	if selection.Is("2") && len(columns) > 0 {
-		// Sign-in callback 0x00485940 accepts an empty table as native status
-		// -10 only for the type-1 "around player" and type-3 top list
-		// queries. The three type-2 self queries (0x00485f50, columns ALIAS
-		// and LEVEL) must parse a row in 0x00485250, otherwise the LADDER
-		// stage of 0x00541c70 fails ("service not available").
-		bad := len(values) == 0 || len(values) > 16 || len(columns) > 32
+	if selection.Is("2") {
+		bad := len(values) == 0 || len(values) > 16
 		for _, v := range values {
 			n, ok := encodedLen(v.Text)
 			bad = bad || !v.IsString() || !ok || n == 0 || n >= 0x81
 		}
+		if bad {
+			return nil, errors.New("unsupported R6 ranking player selection")
+		}
+	}
+	if selection.Is("2") && len(columns) > 0 {
+		// Sign-in's type-2 self queries (0x00485f50) must parse a row in 0x00485250, or the
+		// LADDER stage fails. See docs/games/r6/network.md#ladder-stage-requirements.
+		bad := len(columns) > 32
 		seen := map[string]bool{}
 		for _, c := range columns {
 			n, ok := encodedLen(c.Text)
@@ -481,10 +414,8 @@ func DefaultRanking(product string, fields []gs.Value) ([]gs.Value, error) {
 		if bad {
 			return nil, errors.New("unsupported R6 ranking player selection")
 		}
-		// Deserializer 0x0043d330: version "1", then [query ID, total, columns
-		// as [field, name] pairs, rows of strings]. Field lookup (0x0043d190)
-		// uses the first string; both carry the name. Without stored results
-		// every non-alias field is an unranked 0.
+		// Rows for deserializer 0x0043d330, one per alias, every cell but ALIAS an unranked 0.
+		// See docs/games/r6/network.md#ladder-stage-requirements.
 		rows := make([]gs.Value, len(values))
 		for i, alias := range values {
 			cells := make([]gs.Value, len(columns))

@@ -66,7 +66,8 @@ func TestStaticSignInSequenceReachesTheParentLobby(t *testing.T) {
 	wait.SendEmpty(0x54)
 	wait.Expect(0x26, gs.B([]byte{0x54}))
 	wait.Send(0x13, gs.S(user))
-	_, fields := wait.Receive()
+	header, fields := wait.Receive()
+	require.Equal(t, 0x26, header.MessageType, "player info %s", servicetest.Show(fields))
 	require.Len(t, fields, 2, "player info %s", servicetest.Show(fields))
 	titletest.RequireValue(t, gs.B([]byte{0x13}), fields[0], "player info")
 	require.Len(t, fields[1].Items, 7, "player info %s", servicetest.Show(fields))
@@ -133,7 +134,8 @@ func member(t *testing.T, h *titletest.Harness, ip, user, lobbyID string) (*serv
 	c.Expect(0x26, gs.S("210"), gs.L(gs.S("1")))
 	c.Send(0xd1, gs.S("23"), gs.L(game.Strs(lobbyID, "", "256")...))
 	c.Expect(0xd1, gs.S("38"), gs.L(gs.S("23"), gs.L(game.Strs(lobbyID, "")...)))
-	_, fields := c.Receive()
+	header, fields := c.Receive()
+	require.Equal(t, 0xd1, header.MessageType, "parent record %s", servicetest.Show(fields))
 	require.Len(t, fields, 2, "parent record %s", servicetest.Show(fields))
 	require.True(t, fields[0].Is("53") && fields[1].Items[0].Is(lobbyID), "parent record %s", servicetest.Show(fields))
 	return c, wait
@@ -145,7 +147,8 @@ func memberEvent(name, group, ip string, info []byte) []gs.Value {
 
 func receive(t *testing.T, c *servicetest.Client) []gs.Value {
 	t.Helper()
-	_, fields := c.Receive()
+	header, fields := c.Receive()
+	require.Equal(t, 0xd1, header.MessageType, "lobby event %s", servicetest.Show(fields))
 	require.Len(t, fields, 2, "lobby event %s", servicetest.Show(fields))
 	require.True(t, fields[1].IsList(), "lobby event %s", servicetest.Show(fields))
 	return fields
@@ -297,12 +300,15 @@ func TestPlayersSeeThemselvesAndEachOtherOnce(t *testing.T) {
 	// Starting a match tells everyone in the room (operation 62).
 	first.Send(0xd1, gs.S("17"), gs.L(game.Strs(roomID, "1")...))
 	first.Expect(0xd1, gs.S("38"), gs.L(gs.S("17"), gs.L(gs.S(roomID))))
-	var matchID string
+	var ids []string
 	for _, c := range []*servicetest.Client{first, second} {
 		fields := receive(t, c)
 		require.True(t, fields[0].Is("62") && fields[1].Items[0].Is(roomID), "match start %s", servicetest.Show(fields))
-		matchID = fields[1].Items[1].Text
+		ids = append(ids, fields[1].Items[1].Text)
 	}
+	matchID := ids[0]
+	require.NotEmpty(t, matchID, "owner's match ID")
+	require.Equal(t, matchID, ids[1], "guest's match ID")
 	// Retail run 8: both players report 44; the owner then sends results
 	// (30) and the round end (45). Neither closes the connection.
 	second.Send(0xd1, gs.S("44"), gs.L(gs.S(roomID)))

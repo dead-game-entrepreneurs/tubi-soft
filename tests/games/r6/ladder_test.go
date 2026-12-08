@@ -7,13 +7,10 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"net/url"
-	"os"
 	"strconv"
+	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
@@ -22,6 +19,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/proxy"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/storagetest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
 )
 
@@ -150,26 +148,7 @@ type ladderStore interface {
 
 func testPostgres(t *testing.T) *storage.Postgres {
 	t.Helper()
-	base := os.Getenv("TUBISOFT_TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("TUBISOFT_TEST_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, base)
-	require.NoError(t, err)
-	schema := fmt.Sprintf("r6_test_%d", time.Now().UnixNano())
-	_, err = conn.Exec(ctx, "CREATE SCHEMA "+schema)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		conn.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
-		conn.Close(ctx)
-	})
-	u, err := url.Parse(base)
-	require.NoError(t, err)
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	p, err := storage.OpenPostgres(ctx, u.String())
+	p, err := storage.OpenPostgres(context.Background(), storagetest.SchemaURL(t))
 	require.NoError(t, err)
 	t.Cleanup(p.Close)
 	return p
@@ -398,4 +377,51 @@ func TestRankingQueriesReadTheStoredLadder(t *testing.T) {
 		_, err = rankings(h)(ctx, query(1, "GHOSTRECON2PS2", "2", "ALIAS"), "x")
 		require.Error(t, err, "foreign product answered")
 	})
+}
+
+func TestFullBoardPagesFitTheProxyEncoder(t *testing.T) {
+	ctx := context.Background()
+	store := storage.NewMemory()
+	h, l := ladderTitle(t, store)
+	for i := 0; i < 100; i += 2 {
+		a, b := fmt.Sprintf("Board%03d", i), fmt.Sprintf("Board%03d", i+1)
+		for _, name := range []string{a, b} {
+			ok, err := store.CreateAccount(ctx, name, "fixture-only")
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
+		_, err := l.Record(ctx, []gs.Value{entry(a, 5, entryOpts{kills: 3}), entry(b, 6, entryOpts{deaths: 3})}, gs.S("3"))
+		require.NoError(t, err)
+	}
+	pages := map[string][]gs.Value{
+		"top":    setSelection(setLadder(rankingQuery(6, "3", "ALIAS"), "3"), "0", "100"),
+		"around": setSelection(setLadder(rankingQuery(7, "1"), "3"), "Board050", "100"),
+	}
+	for name, fields := range pages {
+		reply, err := proxy.QueryReply(ctx, []gs.Value{gs.S("1281"), gs.S("4"), gs.L(fields...)}, "x", rankings(h))
+		require.NoError(t, err, name)
+		_, err = gs.Encode(reply)
+		require.NoError(t, err, "%s page does not encode", name)
+		inner := reply[2].Items[1].Items[1].Items
+		titletest.RequireValue(t, gs.S("100"), inner[1], "%s total", name)
+		require.Len(t, inner[2].Items, len(r6.Columns), "%s columns", name)
+		require.NotEmpty(t, inner[3].Items, name)
+		require.Less(t, len(inner[3].Items), 100, "%s rows", name)
+	}
+	// Duplicate requested columns fall back to the empty table.
+	dup := setLadder(rankingQuery(8, "3", "ALIAS", "ALIAS"), "3")
+	titletest.RequireValues(t, []gs.Value{gs.S("1"), gs.L(gs.S("8"), gs.S("0"), gs.L(), gs.L())}, table(t, h, dup))
+}
+
+func TestSelfQueriesValidateAliasesWithoutColumns(t *testing.T) {
+	h, _ := ladderTitle(t, storage.NewMemory())
+	for name, aliases := range map[string][]string{"empty alias": {""}, "none": {}, "too long": {strings.Repeat("a", 0x81)}} {
+		fields := setSelection(setLadder(rankingQuery(5, "2"), "3"), aliases...)
+		_, err := rankings(h)(context.Background(), fields, "x")
+		require.Error(t, err, name)
+		_, err = r6.DefaultRanking(r6.Info.Product, fields)
+		require.Error(t, err, name)
+	}
+	ok := setSelection(setLadder(rankingQuery(5, "2"), "3"), "LadderOne")
+	require.Len(t, table(t, h, ok)[1].Items[3].Items, 1, "valid self query")
 }

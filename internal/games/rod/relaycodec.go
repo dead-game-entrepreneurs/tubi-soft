@@ -11,9 +11,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
 )
 
-// RelayCodec is 187's endpoint codec for the peer relay
-// (internal/service/relay): the 12-byte player data, the 36-byte session
-// settings and lobby member event 50. 187 has no host channel.
+// RelayCodec is 187's peer relay endpoint codec: 12-byte player data, 36-byte session settings
+// and lobby member event 50; no host channel. See docs/games/rod/network.md#forced-udp-relay.
 type RelayCodec struct{}
 
 var _ relay.Codec = RelayCodec{}
@@ -40,9 +39,8 @@ func (RelayCodec) WithPlayerEndpoint(info []byte, endpoint netip.AddrPort) ([]by
 	return out, nil
 }
 
-// RelayRoom stores the owner's relay port at +0x20 of a copy of the session
-// settings (CreateRoom 0x0041e580; see SessionPort). The group record's
-// addresses and game port are the relay's.
+// RelayRoom stores the owner's relay port at +0x20 of a copy of the session settings (see
+// SessionPort); the group record's addresses and game port are the relay's.
 func (RelayCodec) RelayRoom(room *lobby.Room, host netip.AddrPort) error {
 	if len(room.Info) < 34 {
 		return errors.New("invalid 187 session info")
@@ -63,14 +61,8 @@ func (RelayCodec) MemberEvent(channel relay.Channel, event []gs.Value) (string, 
 	return event[1].Items[0].Text, event[1].Items[5].Bytes, true
 }
 
-// ViewMemberEvent copies event 50. The member's own view keeps its real
-// address in the player data with its relay port: 187's 0x00463560 compares
-// the SDK's NAT words, including self, and equal relay IPs make it announce
-// a direct local endpoint after joining. Other members' views carry the
-// relay address in both address fields, matching UDP sources and the native
-// member-to-address callback 0x0041f270, and their relay endpoint in the
-// player data (already canonical in forced mode; in adaptive mode the
-// stored data names the member's NAT-observed endpoint).
+// ViewMemberEvent copies event 50: the self view keeps its real address with its relay port,
+// others get the relay address and endpoint. See docs/games/rod/network.md#forced-udp-relay.
 func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view relay.View) []gs.Value {
 	fields := append([]gs.Value(nil), event[1].Items...)
 	endpoint := view.Relay
@@ -90,8 +82,6 @@ func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view rela
 	return []gs.Value{event[0], gs.L(fields...)}
 }
 
-// Adaptive is 187's adaptive relay signal. 187 sends no game-connected
-// report; failed retail joins left the room after about 15 s
-// (network.md#retail-validation-and-remaining-checks), so a guest still in
-// the room after 30 s counts as connected.
+// Adaptive counts a guest still in the room after 30 s as connected: 187 sends no game-connected
+// report and failed joins left after ~15 s. See docs/games/rod/network.md#forced-udp-relay.
 var Adaptive = relay.Adaptive{ConnectTimeout: 30 * time.Second, Success: relay.StayedInRoom}

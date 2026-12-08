@@ -1,6 +1,5 @@
-// Package gr2 is the Ghost Recon 2 adapter: bootstrap, shared authentication,
-// parent-lobby discovery, the ladderquery proxy and, with a validated worker
-// directory, joining a dedicated gameplay worker. See docs/games/gr2/network.md.
+// Package gr2 is the Ghost Recon 2 adapter: bootstrap, shared authentication, parent-lobby
+// discovery, the ladderquery proxy and dedicated worker rooms. See docs/games/gr2/network.md.
 package gr2
 
 import (
@@ -24,18 +23,15 @@ var Info = game.Info{
 	BootstrapKeys:    []string{"RouterIP0", "RouterPort0", "RouterLauncherPort0", "NATServerIP0", "NATServerPort0"},
 }
 
-// WorkerStateSetting names the worker directory file. When it is set, GR2
-// lists and joins the dedicated worker it advertises; otherwise GR2 is
-// discovery-only.
+// WorkerStateSetting names the worker directory file; unset, GR2 is discovery-only.
+// See docs/games/gr2/workers.md#worker-state-contract.
 const WorkerStateSetting = "TUBISOFT_GR2_WORKER_STATE"
 
 // ProxyServices are the proxy directory's service names.
 var ProxyServices = []string{"ladderquery"}
 
-// Definition composes GR2: login notices, the ladderquery proxy (native
-// rankings when the shared ladder is enabled), the default friends login and
-// parent-lobby discovery, with dedicated worker rooms when WorkerStateSetting
-// is configured.
+// Definition composes GR2: login notices, the ladderquery proxy (optionally shared-ladder
+// rankings), default friends, parent-lobby discovery and worker rooms with WorkerStateSetting.
 func Definition() title.Definition {
 	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
 		path, _ := env.Getenv(WorkerStateSetting)

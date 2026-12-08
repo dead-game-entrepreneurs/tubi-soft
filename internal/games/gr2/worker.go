@@ -1,10 +1,7 @@
 package gr2
 
-// Trusted GR2 worker advertisements, driven by fresh native-runtime health
-// (the Python service's gr2_worker.py). A local gameplay worker rewrites a
-// small JSON state file at least every MaxWorkerAge; the lobby reads it
-// through lobby.Options.Dedicated whenever it looks up rooms, and the server
-// polls it every second (lobby.Service.PollDedicated).
+// Trusted GR2 worker advertisements: a JSON state file the worker rewrites at least every
+// MaxWorkerAge, reread each second. See docs/games/gr2/workers.md#worker-state-contract.
 
 import (
 	"bytes"
@@ -19,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -87,13 +85,8 @@ func gameDescription(ip netip.Addr, port int, template []byte, mapID, mode strin
 		return nil, errors.New("unsupported original GR2 map/mode combination")
 	}
 	result := slices.Clone(template)
-	// Original settings producer 0x478170 uses the ST01..ST10 table at
-	// 0x58bbf0. The UI object has a four-byte prefix before this 84-byte
-	// description: object +0x24 is wire +0x20, the zero-based map selector.
-	// 0x3cf530 updates that same field on dedicated map changes. Native
-	// child reader 0x3e3010 consumes +0x2c as the game enum. Keep the legacy
-	// Assault +0x30 adjustment; its adjacent field is not established as
-	// another mode enum, so other modes preserve the template.
+	// +0x20 is the map selector (0x478170), +0x2c the mode enum (0x3e3010); +0x30 changes only for
+	// Assault. See docs/games/gr2/workers.md#map-updates-on-an-existing-worker.
 	clear(result[0x10:0x20]) // the join password
 	// +0x48 selects peer-hosted discovery when nonzero. The dedicated path is
 	// zero; 0x004669a0 otherwise requires an owner membership from 0x003ddeb0.
@@ -112,10 +105,8 @@ func gameDescription(ip netip.Addr, port int, template []byte, mapID, mode strin
 
 var runIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
-// ReadWorker returns the worker advertised in the state file at path as a
-// dedicated room of info's product, or nil when the file is missing, a
-// symbolic link, oversized, malformed, stopped or expired (updated more than
-// MaxWorkerAge before now, or after now).
+// ReadWorker returns the worker advertised in the state file at path as a dedicated room of info's
+// product, or nil if it is missing, a symlink, oversized, malformed, stopped or not fresh.
 func ReadWorker(path string, info game.Info, now time.Time) *lobby.Dedicated {
 	raw, ok := readWorkerFile(path)
 	if !ok || !utf8.Valid(raw) {
@@ -186,17 +177,20 @@ func ReadWorker(path string, info game.Info, now time.Time) *lobby.Dedicated {
 }
 
 // readWorkerFile reads a regular, non-symlink file of at most maxWorkerFile
-// bytes.
+// bytes. A FIFO or device is refused without blocking in open.
 func readWorkerFile(path string) ([]byte, bool) {
 	st, err := os.Lstat(path)
-	if err != nil || st.Mode()&os.ModeSymlink != 0 || st.Size() > maxWorkerFile {
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxWorkerFile {
 		return nil, false
 	}
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
+		return nil, false
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxWorkerFile+1))
 	if err != nil || len(raw) > maxWorkerFile {
 		return nil, false

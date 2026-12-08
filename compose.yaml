@@ -59,7 +59,9 @@ services:
     pids_limit: 128
     mem_limit: 256m
     environment:
-      TUBISOFT_DATABASE_URL: postgres://tubisoft:${POSTGRES_PASSWORD}@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      # The password travels separately so URL syntax characters in it work.
+      TUBISOFT_DATABASE_URL: postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD}
       TUBISOFT_ADVERTISE_IP: ${TUBISOFT_ADVERTISE_IP:?Set the server IPv4 address}
       TUBISOFT_ALLOWED_CIDRS: ${TUBISOFT_ALLOWED_CIDRS:-0.0.0.0/0}
       TUBISOFT_BIND_IP: ${TUBISOFT_BIND_IP:-0.0.0.0}
@@ -79,6 +81,7 @@ services:
       TUBISOFT_GR2_LAUNCHER_PORT: ${TUBISOFT_GR2_LAUNCHER_PORT:-30011}
       TUBISOFT_GR2_NAT_PORT: ${TUBISOFT_GR2_NAT_PORT:-30012}
       TUBISOFT_GR2_WORKER_STATE: ${TUBISOFT_GR2_WORKER_DIR:+/run/gr2-worker/current.json}
+      TUBISOFT_NATIVE_RANKINGS: ${TUBISOFT_NATIVE_RANKINGS:-0}
       TUBISOFT_R6_ROUTER_PORT: ${TUBISOFT_R6_ROUTER_PORT:-30020}
       TUBISOFT_R6_LAUNCHER_PORT: ${TUBISOFT_R6_LAUNCHER_PORT:-30021}
       TUBISOFT_R6_NAT_PORT: ${TUBISOFT_R6_NAT_PORT:-30022}
@@ -144,7 +147,8 @@ services:
     security_opt: [no-new-privileges:true]
     entrypoint: ["/tubisoft-import-sqlite", "-sqlite", "/state/accounts.sqlite3", "-router-key", "/state/router-private.pem"]
     environment:
-      TUBISOFT_DATABASE_URL: postgres://tubisoft:${POSTGRES_PASSWORD}@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      TUBISOFT_DATABASE_URL: postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - tubisoft-state:/state
 

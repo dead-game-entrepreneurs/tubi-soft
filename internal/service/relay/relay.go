@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -858,9 +859,11 @@ func observedAt(l *lease, e Endpoint) bool {
 // admit confirms l for peer, binding a held lease, and retires the player's
 // older confirmed or held leases.
 func (r *Relay) admit(l *lease, peer lobby.Peer) {
+	var replaced []string
 	for _, port := range append([]int(nil), r.order...) {
 		if previous := r.leases[port]; previous != l && holder(previous, peer) && (previous.confirmed || held(previous)) {
 			r.retire(port, "replaced")
+			replaced = append(replaced, strconv.Itoa(port))
 		}
 	}
 	if held(l) {
@@ -869,6 +872,31 @@ func (r *Relay) admit(l *lease, peer lobby.Peer) {
 	if !l.confirmed {
 		l.confirmed = true
 		r.leaseLog(l).Info("relay lease confirmed")
+	}
+	if len(replaced) > 0 {
+		r.readvertise(peer, replaced)
+	}
+}
+
+// readvertise moves the player's relayed rooms off its replaced lease ports
+// onto its confirmed lease, so the next join reads a live endpoint.
+func (r *Relay) readvertise(peer lobby.Peer, replaced []string) {
+	owner := storage.Fold(peer.Name)
+	seen := map[*lobby.Room]bool{}
+	for _, p := range r.lobby.RelayPeers() {
+		room := p.Room
+		if room == nil || seen[room] || !room.Relayed() || room.Owner != owner || room.PeerIP != peer.Address ||
+			!slices.Contains(replaced, room.GamePort) || r.lobby.ActiveRoom(room.ID) != room {
+			continue
+		}
+		seen[room] = true
+		if err := r.Room(room); err != nil {
+			r.log.Warn("room not relayed", "room", room.ID, "owner", room.OwnerLabel(), "err", err)
+			continue
+		}
+		r.log.Info("room relayed", "room", room.ID, "owner", room.OwnerLabel(), "ip", room.PeerIP,
+			"game_port", room.GamePort, "reason", "lease-replaced")
+		r.lobby.RelayedRoom(room)
 	}
 }
 

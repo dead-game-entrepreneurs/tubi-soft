@@ -41,7 +41,9 @@ once; header 8,192 bytes, body 1 to 65,536 bytes, 10 s read deadlines.
 ### Report validation (`ladder`)
 
 `ladder.Parse` decodes strictly (UTF-8, one value, no duplicate fields, no
-non-finite numbers) and normalizes:
+unpaired `\uD800`-`\uDFFF` escapes, no non-finite numbers) and normalizes. An
+account name folded by parsing may reach up to 3×128 characters when recorded,
+since folding can expand a character; typed reports keep the 128 limit:
 
 | Field | Rule |
 | --- | --- |

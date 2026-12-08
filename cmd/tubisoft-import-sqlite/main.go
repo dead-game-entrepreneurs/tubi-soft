@@ -291,8 +291,8 @@ func verifyCount(ctx context.Context, src *sql.DB, tx pgx.Tx, imp importer, copi
 // from before timestamps were recorded) stays the Unix epoch, meaning unknown.
 func epoch(seconds int64) time.Time { return time.Unix(seconds, 0).UTC() }
 
-// copyQuery reads every row of query, converts it with scan and writes the
-// results to table with COPY.
+// copyQuery streams every row of query, converted with scan, into table with
+// COPY.
 func copyQuery(ctx context.Context, src *sql.DB, tx pgx.Tx, query, table string, columns []string,
 	scan func(*sql.Rows) ([]any, error)) (int, error) {
 	rows, err := src.QueryContext(ctx, query)
@@ -300,19 +300,39 @@ func copyQuery(ctx context.Context, src *sql.DB, tx pgx.Tx, query, table string,
 		return 0, err
 	}
 	defer rows.Close()
-	var values [][]any
-	for rows.Next() {
-		row, err := scan(rows)
-		if err != nil {
-			return 0, err
-		}
-		values = append(values, row)
+	source := &rowSource{rows: rows, scan: scan}
+	n, err := tx.CopyFrom(ctx, pgx.Identifier{table}, columns, source)
+	if source.err != nil { // COPY reports it only as text
+		return 0, source.err
 	}
-	if err := rows.Err(); err != nil {
-		return 0, err
+	if err == nil {
+		err = rows.Err()
 	}
-	n, err := tx.CopyFrom(ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(values))
 	return int(n), err
+}
+
+// rowSource is a pgx.CopyFromSource converting SQLite rows as COPY reads them.
+type rowSource struct {
+	rows *sql.Rows
+	scan func(*sql.Rows) ([]any, error)
+	err  error // the first scan error
+}
+
+func (s *rowSource) Next() bool { return s.err == nil && s.rows.Next() }
+
+func (s *rowSource) Values() ([]any, error) {
+	values, err := s.scan(s.rows)
+	if err != nil {
+		s.err = err
+	}
+	return values, err
+}
+
+func (s *rowSource) Err() error {
+	if s.err != nil {
+		return s.err
+	}
+	return s.rows.Err()
 }
 
 func copyAccounts(ctx context.Context, src *sql.DB, tx pgx.Tx) (int, error) {

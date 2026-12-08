@@ -290,9 +290,10 @@ func (p *Postgres) BIAAddVersus(ctx context.Context, table BIATable, results []B
 		ON CONFLICT (name_key) DO UPDATE SET ` + strings.Join(updates, ", ") + `,
 		matches = l.matches + 1, updated_at = excluded.updated_at
 		RETURNING ` + columns
-	totals := map[string]BIACounters{}
+	rows := make([]*BIACounters, len(results))
 	err = p.biaTx(ctx, func(tx pgx.Tx) error {
-		for _, r := range results {
+		for _, i := range lockOrder(results, func(a, b BIAResult) int { return cmp.Compare(a.Key, b.Key) }) {
+			r := results[i]
 			if !biaValidKey(r.Key) {
 				continue
 			}
@@ -304,14 +305,31 @@ func (p *Postgres) BIAAddVersus(ctx context.Context, table BIATable, results []B
 			} else if err != nil {
 				return err
 			}
-			totals[r.Key] = row
+			rows[i] = &row
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	totals := map[string]BIACounters{}
+	for i, row := range rows {
+		if row != nil {
+			totals[results[i].Key] = *row
+		}
+	}
 	return totals, nil
+}
+
+// lockOrder returns the indices of results sorted by their row key, so
+// concurrent transactions lock ladder rows in one order and cannot deadlock.
+func lockOrder[T any](results []T, compare func(a, b T) int) []int {
+	order := make([]int, len(results))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return compare(results[a], results[b]) })
+	return order
 }
 
 func (p *Postgres) BIAVersusBoard(ctx context.Context, table BIATable) ([]BIARow, error) {
@@ -356,9 +374,13 @@ func (p *Postgres) EIBAddSkirmish(ctx context.Context, results []EIBSkirmishResu
 		ON CONFLICT (name_key, map_id) DO UPDATE SET ` + strings.Join(updates, ", ") + `,
 		updated_at = excluded.updated_at
 		RETURNING ` + columns
-	totals := map[string]EIBSkirmishCounters{}
+	rows := make([]*EIBSkirmishCounters, len(results))
+	byRow := func(a, b EIBSkirmishResult) int {
+		return cmp.Or(cmp.Compare(a.Key, b.Key), cmp.Compare(a.MapID, b.MapID))
+	}
 	err := p.biaTx(ctx, func(tx pgx.Tx) error {
-		for _, r := range results {
+		for _, i := range lockOrder(results, byRow) {
+			r := results[i]
 			if !biaValidKey(r.Key) {
 				continue
 			}
@@ -373,12 +395,18 @@ func (p *Postgres) EIBAddSkirmish(ctx context.Context, results []EIBSkirmishResu
 			} else if err != nil {
 				return err
 			}
-			totals[r.Key] = row
+			rows[i] = &row
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	totals := map[string]EIBSkirmishCounters{}
+	for i, row := range rows {
+		if row != nil {
+			totals[results[i].Key] = *row
+		}
 	}
 	return totals, nil
 }

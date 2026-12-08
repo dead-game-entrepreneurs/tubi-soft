@@ -372,7 +372,7 @@ round the owner sent operation 30 with R6's layout,
 `[match ID, 0, entries]`, each entry being name, highest field ID (7), field
 count (8), field mask (255) and eight values by field ID.
 `SubmitMatchResults` (`0x00524570`) prints them in field order: status (1
-win, -1 loss), kills, deaths, shots fired, hits, time, team and match type.
+win, -1 loss, or 0), kills, deaths, shots fired, hits, time, team and match type.
 Run 8's two entries were `[1, 0, 5, 35, 2, 600, 1, 0]` and
 `[-1, 1, 5, 27, 3, 600, 0, 0]`.
 
@@ -526,7 +526,7 @@ as `relay proof declined reason=not-signed-in` in forced mode.
 | Part | What |
 | --- | --- |
 | Success signal | operation 34 (`GameConnectedReport`). The GAME_STARTED callback (`0x0052d6f0`) sends it (`0x0050b5b0`) for the current room; this title gets no GAME_STARTED, yet Earned in Blood's players sent it in a working match (its retail run 4), so another caller sends it; its exact moment is **Pending** |
-| Failure | no operation 34 within 90 s, or the guest leaving first: a guest that cannot connect gives up after 60 s and sends operation 8 (retail run 6) |
+| Failure | no operation 34 within 90 s, or the guest leaving first: a guest that cannot connect gives up after 60 s and sends operation 8 (retail run 6), so 90 s leaves room for a slow load before the report |
 | Relay after a failure | every player's sign-in proof leased a pool port in reserve while NAT reported its observed endpoint, and its operation-42 record (naming that endpoint) confirmed it. The failure re-advertises the open room: session info bytes 4-11 and the room record name the host's relay endpoint, the room is listed again to parent members outside it and the host's member event is re-sent. The next guest's join reads the relayed session info, and host and guest see each other's records (PERMIT PING targets) at their leases. The relay forwards to the endpoints the sign-in proofs observed. No game probes again |
 | Kept direct | guests that joined the room while it was direct, both ways |
 

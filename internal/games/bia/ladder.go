@@ -12,15 +12,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
-// The ladder keeps per-account totals and a Tubisoft SCORE. Ubisoft's server
-// computed SCORE and its formula is not in the game; Tubisoft's, chosen by
-// the project owner, is 3 points for a Ladder win and 1 for any other Ladder
-// match. Friendly matches add to the totals but not to SCORE.
-//
-// Operation 30 values come from SubmitMatchResults (0x00524570): status (1
-// win, -1 loss, 0), kills, deaths, shots fired, hits, time, team and match
-// type. Retail run 8 showed match type 0 for Friendly and team 1 for the Axis
-// side; type 1 is taken to be Ladder.
+// Match types and teams in SubmitMatchResults (0x00524570) values, and Tubisoft's own SCORE rule:
+// 3 points per Ladder win, 1 per other Ladder match. See docs/games/bia/network.md#ladder-1.
 const (
 	friendly, ladderMatch = 0, 1
 	allies                = 0
@@ -137,9 +130,8 @@ func FinalValues(t storage.BIACounters) []int64 {
 		t.FriendRounds, t.FriendWins, t.AllyMatches, t.AxisMatches, t.PlayTime}
 }
 
-// Ladder is a stored versus ladder: Road to Hill 30's bia_ladder, or Earned in
-// Blood's eib_ladder (the same totals in their own table). It is the match
-// service's ladder.
+// Ladder is the match service's stored versus ladder: Road to Hill 30's bia_ladder or Earned in
+// Blood's eib_ladder (the same totals in their own table).
 type Ladder struct {
 	Store storage.BIALadders
 	Table storage.BIATable
@@ -190,9 +182,8 @@ func (l *Ladder) Board(ctx context.Context) ([]storage.BIARow, error) {
 	return l.Store.BIAVersusBoard(ctx, l.Table)
 }
 
-// Window picks the board rows a ranking query asks for: type 1 [alias,
-// count] around a player (ok false when the player is unranked), or type 3
-// [start, count]. names lists the board's names in rank order.
+// Window picks the board rows a ranking query asks for: type 1 [alias, count] around a player (ok
+// false when unranked) or type 3 [start, count]. names lists the board's names in rank order.
 func Window(selection gs.Value, values []gs.Value, names []string) (start, count int, ok bool) {
 	switch {
 	case selection.Is("1") && len(values) == 2 && values[0].IsString() && values[1].IsString() &&
@@ -224,9 +215,8 @@ func saturating(digits string, limit int) int {
 	return n
 }
 
-// OrderColumns puts every column after the requested ones: the game's column
-// tables are read by name, and R6 showed that a parser can read a column it
-// did not request.
+// OrderColumns puts every column after the requested ones, since parsers read columns by name, even
+// unrequested ones. See docs/games/r6/network.md#ladders-and-the-tubisoft-elo-rating.
 func OrderColumns(requested []gs.Value, all []string) []string {
 	columns := make([]string, 0, len(requested)+len(all))
 	asked := map[string]bool{}

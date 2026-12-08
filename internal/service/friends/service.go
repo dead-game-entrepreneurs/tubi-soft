@@ -1,20 +1,5 @@
-// Package friends is the wait module's friends and presence service: friends
-// login (0x4e), stored friend lists (0x4b add, 0x4c remove), friend messages
-// (0x58), the ignore list (0x4f/0x50/0x54), friends disconnect (0x5c), player
-// search (0x08), player info (0x13) and the encrypted profile update (0x62).
-//
-// It owns the signed-in friends channels (one per account, with the address it
-// connected from), the stored friend lists of signed-in watchers, and presence:
-// watchers get a fresh 0x4a friend record whenever a friend signs in or out of
-// the friends service or moves in the parent lobby (lobby.MemberChanged).
-//
-// Every handler requires the session's wait-module or lobby identity
-// (Session.User). Without Options.Full only the friends login acknowledgement,
-// the empty ignore list, friends disconnect and the player's own info are
-// served, as titles without parent-lobby members had them.
-//
-// Exports for other services: IsFriend (lobby.Friends, operation 106),
-// SignedIn and PlayerInfoID (chat), and the SignedOut topic.
+// Package friends is the wait module's friends, presence, messages and ignore
+// list service; messages and collaborators: docs/services/friends.md.
 package friends
 
 import (
@@ -32,9 +17,8 @@ import (
 
 // Options configure the friends service for one title.
 type Options struct {
-	// Full enables the parent-lobby members behaviors: stored friends,
-	// presence pushes, messages, ignore add/remove and list entries, player
-	// search, other players' info and the 0x62 password-change decline.
+	// Full enables the parent-lobby members behaviors (stored friends, presence,
+	// messages, ignores, search); docs/services/friends.md#configuration.
 	Full bool
 	// ProfileCountryUpdate: encrypted 0x62 is the personal-info update whose
 	// sixth field is the country (R6).
@@ -70,8 +54,9 @@ type channel struct {
 }
 
 type sessionState struct {
-	// loggedIn: this connection completed friends login (0x4e).
-	loggedIn bool
+	// account is the case-folded identity this connection's friends login
+	// (0x4e) is bound to; "" before it and after sign-out.
+	account string
 }
 
 var stateKey = service.NewKey[sessionState]("friends")
@@ -87,11 +72,13 @@ type Service struct {
 	channels map[string]channel
 	// lists: stored friends of each signed-in watcher, friend key -> entry.
 	lists map[string]map[string]storage.Friend
+	// listWrites counts stored friend-list changes; a friends login reloads
+	// when one lands while it reads.
+	listWrites uint64
 }
 
 // New registers the friends handlers, close hook and presence subscription in
-// rt. members may be nil (a nil interface, not a typed nil pointer) for titles
-// without parent-lobby members.
+// rt. members is a nil interface for titles without parent-lobby members.
 func New(rt *service.Runtime, opts Options, members Lobby) *Service {
 	f := &Service{rt: rt, opts: opts, lobby: members,
 		channels: map[string]channel{}, lists: map[string]map[string]storage.Friend{}}
@@ -124,7 +111,7 @@ func (f *Service) IsFriend(owner, target string) bool {
 
 // SignedIn reports a friends channel for user that connected from address.
 func (f *Service) SignedIn(user, address string) bool {
-	ch, ok := f.channels[storage.Fold(user)]
+	ch, ok := f.channel(storage.Fold(user))
 	return ok && ch.host == address
 }
 
@@ -140,6 +127,13 @@ func (f *Service) PlayerInfoID(name string) string {
 // --- helpers ---------------------------------------------------------------
 
 func (f *Service) slug() string { return f.rt.Info.Slug }
+
+// channel returns key's friends channel while its connection still has that
+// identity (a reauthentication may have changed it).
+func (f *Service) channel(key string) (channel, bool) {
+	ch, ok := f.channels[key]
+	return ch, ok && storage.Fold(ch.s.User) == key
+}
 
 func (f *Service) members() []*lobby.LobbyMember {
 	if f.lobby == nil {
@@ -167,7 +161,7 @@ func (f *Service) presence(name string) (int, string) {
 			return f.memberPresence(m.InRoom())
 		}
 	}
-	if _, ok := f.channels[key]; ok {
+	if _, ok := f.channel(key); ok {
 		return 0, ""
 	}
 	return 1, ""
@@ -199,7 +193,7 @@ func (f *Service) notifyPresence(name string) {
 	sent := 0
 	for watcher, friends := range f.lists {
 		entry, ok := friends[key]
-		ch, open := f.channels[watcher]
+		ch, open := f.channel(watcher)
 		if !ok || !open {
 			continue
 		}
@@ -213,8 +207,7 @@ func (f *Service) notifyPresence(name string) {
 }
 
 // memberChanged follows the lobby: an announced member joining, moving,
-// updating its data or leaving changes its presence. Members that were never
-// announced are not reported, as the lobby did not report them.
+// updating or leaving changes its presence; unannounced members are skipped.
 func (f *Service) memberChanged(change lobby.MemberChange) {
 	if change.Member == nil || !change.Member.Announced {
 		return
@@ -225,26 +218,35 @@ func (f *Service) memberChanged(change lobby.MemberChange) {
 // releaseFriendChannel is the close hook: it signs the connection out.
 func (f *Service) releaseFriendChannel(s *service.Session) { f.signOut(s, "closed") }
 
-// signOut ends this connection's friends login and its friends channel (if
-// it still holds it): the watcher's list is forgotten, chat is told
-// (SignedOut) and watchers get the new presence.
+// signOut ends this connection's friends login and the channel it still holds
+// for that account (docs/services/friends.md#collaborators, close hook).
 func (f *Service) signOut(s *service.Session, reason string) {
-	if s.User == "" {
+	st := service.State(s, stateKey)
+	key := st.account
+	if key == "" {
 		return
 	}
-	if st := service.State(s, stateKey); st.loggedIn {
-		st.loggedIn = false
-		s.Log.Info("friends sign-out", "reason", reason)
-	}
-	key := storage.Fold(s.User)
+	st.account = ""
+	s.Log.Info("friends sign-out", "reason", reason, "account", key)
 	ch, ok := f.channels[key]
 	if ok && ch.s == s {
 		delete(f.channels, key)
 		delete(f.lists, key)
 		service.Publish(f.rt, SignedOut, key)
-		f.notifyPresence(s.User)
+		f.notifyPresence(key)
 	}
 }
+
+// bound returns the session's friends state after signing out a friends login
+// bound to a former identity (Session.User changed by a reauthentication).
+func (f *Service) bound(s *service.Session) *sessionState {
+	if st := service.State(s, stateKey); st.account != "" && st.account != storage.Fold(s.User) {
+		f.signOut(s, "identity-changed")
+	}
+	return service.State(s, stateKey)
+}
+
+func (f *Service) loggedIn(s *service.Session) bool { return f.bound(s).account != "" }
 
 func (f *Service) messageTime() string {
 	// 0x003fef10: year-1900 (3 digits), month-1, day, hour, minute, second.
@@ -297,7 +299,7 @@ func (f *Service) disconnect(_ context.Context, s *service.Session, m *service.M
 // ignoreList is 0x54: GSSUCCESS with only the operation ID completes it;
 // with Full, each stored entry follows as 0x55 [name].
 func (f *Service) ignoreList(ctx context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
-	if !m.Empty() || s.User == "" || !service.State(s, stateKey).loggedIn {
+	if !m.Empty() || s.User == "" || !f.loggedIn(s) {
 		return service.Pass, nil
 	}
 	if err := s.Reply(m.Header, opSuccess, op(0x54)); err != nil {
@@ -440,15 +442,15 @@ func (f *Service) search(ctx context.Context, s *service.Session, m *service.Mes
 	return service.Keep, nil
 }
 
-// friendsLogin is 0x4e (two 4-byte binaries). With Full it registers the
-// friends channel, lists the stored friends as 0x4a records and tells
-// watchers.
+// friendsLogin is 0x4e (two 4-byte binaries); with Full it also registers the
+// channel and lists the stored friends (docs/services/friends.md).
 func (f *Service) friendsLogin(ctx context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
 	fields, ok, err := plainFields(m)
 	if !ok || s.User == "" || len(fields) != 2 || !isBinary4(fields[0]) || !isBinary4(fields[1]) {
 		return service.Pass, err
 	}
 	key := storage.Fold(s.User)
+	f.bound(s).account = key
 	if f.opts.Full {
 		// Registered before the reply so a message sent right after is deliverable.
 		f.channels[key] = channel{s: s, host: s.Peer}
@@ -458,12 +460,17 @@ func (f *Service) friendsLogin(ctx context.Context, s *service.Session, m *servi
 	}
 	if f.opts.Full {
 		var listed []storage.Friend
-		if err := s.Storage(ctx, func(ctx context.Context) error {
-			var err error
-			listed, err = f.rt.Store.Friends(ctx, s.User)
-			return err
-		}); err != nil {
-			return service.Close, err
+		for loaded := false; !loaded; {
+			writes := f.listWrites
+			if err := s.Storage(ctx, func(ctx context.Context) error {
+				var err error
+				listed, err = f.rt.Store.Friends(ctx, s.User)
+				return err
+			}); err != nil {
+				return service.Close, err
+			}
+			// Another session's add or remove may have landed after this read.
+			loaded = f.listWrites == writes
 		}
 		entries := map[string]storage.Friend{}
 		for _, friend := range listed {
@@ -478,14 +485,13 @@ func (f *Service) friendsLogin(ctx context.Context, s *service.Session, m *servi
 	} else {
 		s.Log.Info("friends sign-in")
 	}
-	service.State(s, stateKey).loggedIn = true
 	return service.Keep, nil
 }
 
 // fullFields decodes a message for the Full handlers that need friends login.
 func (f *Service) fullFields(s *service.Session, m *service.Message) ([]gs.Value, bool, error) {
 	fields, ok, err := plainFields(m)
-	if !ok || s.User == "" || !service.State(s, stateKey).loggedIn || !f.opts.Full {
+	if !ok || s.User == "" || !f.opts.Full || !f.loggedIn(s) {
 		return nil, false, err
 	}
 	return fields, true, nil
@@ -514,6 +520,7 @@ func (f *Service) addFriend(ctx context.Context, s *service.Session, m *service.
 		if err := s.Reply(m.Header, opSuccess, op(0x4b), gs.S(added)); err != nil {
 			return service.Close, err
 		}
+		f.listWrites++
 		key := storage.Fold(s.User)
 		if f.lists[key] == nil {
 			f.lists[key] = map[string]storage.Friend{}
@@ -531,9 +538,8 @@ func (f *Service) addFriend(ctx context.Context, s *service.Session, m *service.
 	return service.Keep, nil
 }
 
-// message is 0x58 [[recipients (1-20)], text]: delivered as 0x65 [sender,
-// text, time] to recipients with a friends channel who do not ignore the
-// sender.
+// message is 0x58 [[recipients (1-20)], text], pushed as 0x65 to recipients
+// with a channel who do not ignore the sender (docs/services/friends.md).
 func (f *Service) message(ctx context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
 	fields, ok, err := f.fullFields(s, m)
 	if !ok || len(fields) != 2 || !fields[0].IsList() || len(fields[0].Items) == 0 || len(fields[0].Items) > 20 ||
@@ -542,14 +548,16 @@ func (f *Service) message(ctx context.Context, s *service.Session, m *service.Me
 	}
 	recipients := fields[0].Items
 	text := truncateUTF8(fields[1].Text, 255)
-	undelivered := ""
+	// undelivered names the first missing recipient, preferring a non-empty name.
+	undelivered, missed := "", false
 	withheld := 0
 	for _, r := range recipients {
-		ch, ok := f.channels[storage.Fold(r.Text)]
+		ch, ok := f.channel(storage.Fold(r.Text))
 		if !ok {
 			if undelivered == "" {
 				undelivered = r.Text
 			}
+			missed = true
 			continue
 		}
 		var ignoring map[string]bool
@@ -567,7 +575,7 @@ func (f *Service) message(ctx context.Context, s *service.Session, m *service.Me
 		}
 		ch.push(0x65, game.Strs(s.User, text, f.messageTime()))
 	}
-	if undelivered == "" {
+	if !missed {
 		err = s.Reply(m.Header, opSuccess, op(0x58), recipients[0])
 	} else {
 		err = s.Reply(m.Header, opFailure, op(0x58), gs.L(zero4(), gs.S(undelivered)))
@@ -579,8 +587,8 @@ func (f *Service) message(ctx context.Context, s *service.Session, m *service.Me
 	for i, r := range recipients {
 		to[i] = r.Text
 	}
-	s.Log.Info("message sent", "recipients", len(recipients), "to", to, "undelivered", undelivered,
-		"withheld", withheld)
+	s.Log.Info("message sent", "recipients", len(recipients), "to", to, "delivered", !missed,
+		"undelivered", undelivered, "withheld", withheld)
 	return service.Keep, nil
 }
 
@@ -642,6 +650,7 @@ func (f *Service) removeFriend(ctx context.Context, s *service.Session, m *servi
 		return service.Close, err
 	}
 	if removed {
+		f.listWrites++
 		if list := f.lists[storage.Fold(s.User)]; list != nil {
 			delete(list, storage.Fold(name))
 		}
@@ -660,9 +669,8 @@ func (f *Service) removeFriend(ctx context.Context, s *service.Session, m *servi
 	return service.Keep, nil
 }
 
-// profileUpdate is encrypted 0x62 with six strings: R6's personal-info update
-// (only the country, field 5, is stored), or Brothers in Arms' password
-// change, which is declined (GSFAIL completes it).
+// profileUpdate is encrypted 0x62 with six strings: a country update or a
+// declined password change (docs/services/friends.md).
 func (f *Service) profileUpdate(ctx context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
 	fields, err := m.Fields()
 	if err != nil || s.User == "" || len(fields) != 6 || !game.AllStrings(fields) {

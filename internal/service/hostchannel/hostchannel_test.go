@@ -19,10 +19,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/hostchanneltest"
 )
 
-// Ports internal/srp's probe tests against a fake lobby registry (the
-// datagram tests live in internal/protocol/srp). These read the channel's
-// session state; the tests that only use its in-process hooks live in
-// tests/service/hostchannel.
+// Ports internal/srp's probe tests that read the channel's session state;
+// tests/service/hostchannel drives it over UDP.
 
 var (
 	hdr      = hostchanneltest.Hdr
@@ -54,8 +52,9 @@ func newHarness(t *testing.T) *harness {
 	h.rooms = hostchanneltest.NewRooms(h.rt)
 	h.handoffs = router.NewHandoffs(h.rt.Now)
 	h.probe = New(h.rt, h.handoffs, h.rooms, hostchanneltest.XIIICodec{})
-	detach := h.probe.Attach(func(packet []byte, peer netip.AddrPort) { h.sent = append(h.sent, sent{packet, peer}) })
-	t.Cleanup(detach)
+	// Record sends and follow room removals, as Serve does.
+	h.probe.send = func(packet []byte, peer netip.AddrPort) { h.sent = append(h.sent, sent{packet, peer}) }
+	t.Cleanup(service.Subscribe(h.rt, lobby.RoomRemoved, h.probe.roomRemoved))
 	return h
 }
 

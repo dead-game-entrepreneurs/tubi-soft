@@ -30,7 +30,10 @@ failure.
 | `d1` lobby operation | `Session.User` set, body `[subtype (1-3 digits), [values...]]` | per subtype, below | per subtype, below; any operation not taken |
 
 A successful `d2` host login (2 fields) activates the owner's registered room
-and binds this connection as a host connection of it.
+and binds this connection as a host connection of it. The login redeems the
+handoff first; if `Activate` refuses (not the owner, or a forced relay without
+the owner's lease) the connection closes (`lobby login rejected`, reason
+`not-room-owner`).
 
 ### `d1` subtypes, in dispatch order
 
@@ -49,7 +52,7 @@ row handles the request:
 | 6 | 23 parent join | requires the lobby-server login (else close); `Codec.JoinParentLobby(values)`; `["38", ["23", [result]]]`, then `["53", [lobby, "256", parent, [children]]]`. With `Members`: joins the member list (moving lobbies departs the old one first), sends every announced peer's member event, and with `SelfMemberEvent` the joiner's own event last |
 | 7 | 42 after a parent join, not in a room (parent player data) | `Codec.ParentPlayerInfo(values)`; relay `Confirm` when a relay is attached; `["38", ["42"]]`; with `Members`: stores the data and announces the member (`LobbyMemberEvent` the first time, `LobbyPlayerUpdate` after), publishing `MemberChanged` |
 | 8 | 12, `LobbyCreate` (create a room) | requires lobby login, a parent join and no hosted room (else close); multi-lobby titles must name their own lobby; `Register`, relay `Room` (before activation), activate, bind the creator as host; `["38", ["12", [Codec.LobbyCreateResult()]]]`. With `Members`: pushes the room listing `["53", [lobby, "256", parent, [[group]]]]` to the lobby's peers (and the creator with `CreatorRoomListing`) and moves the creator into the room |
-| 9 | 30, `Members` and a match service attached, `values[0]` a room number | handed to [match](match.md) `Results` |
+| 9 | 30, `Members` and a match service attached, `values[0]` a match ID (string) | handed to [match](match.md) `Results` |
 | 10 | 15, 17, 30, 31, 33 from a connection hosting a room, `LobbyCreate` | room update: `Codec.RoomUpdate`, relay `Room`, `["38", [subtype, [reply]]]`; with `Members` a non-nil `Codec.RoomUpdateEvent` goes to the room's lobby; 17 then calls match `RoundStarted` |
 | 11 | a subtype in `RoomNoticeSubtypes`, `LobbyCreate` (one-way room report) | in an active joined room: `Codec.RoomNotice`; a non-nil `Codec.RoomNoticeReply` is sent and then match `NoticeCompleted` runs; a report naming the connection's last closed room is ignored; otherwise close |
 | 12 | 24 with 5 strings (join a room) | see *Joining* below |
@@ -98,7 +101,9 @@ same product who do not own it. Member events, departures and listings are
 **Relay hooks.** With a relay attached: parent and room player data pass
 through `Confirm(peer, info)`; a lobby-created room through `Room` before
 activation and after each update; a launcher-registered room through `Room`
-on activation (a failure leaves it direct and is logged `room not relayed`);
+on activation (a failure refuses the activation, `room activation refused`:
+the room stays pending and unlisted and `Activate` returns nil; re-activating
+an active room only logs `room not relayed`);
 room moves call `MembershipChanged(peer.Key)` (from the member's group change
 with `Members`, else on join, leave and room removal). `RelayPeers` lists the
 players a relay may lease to (`lobby.Peer{Key, Name, Address, Room}`): parent
@@ -199,7 +204,7 @@ the connection, as `UnsupportedOperation` did in Python.
 | --- | --- |
 | needs | router `*Handoffs` (required at construction) |
 | attaches (optional) | `Match` (`Results`, `RoundStarted`, `NoticeCompleted`), `HostChannel` (`MemberInfo`, `MemberLeft`), `Relay` (`MemberEvent`, `MembershipChanged(key)`, `Confirm(peer, info)`, `Room`), `Friends` (`IsFriend`) |
-| provides | `HostRoom`, `JoinedRoom`, `Member`, `LobbyMembers`, `RelayPeers`, `SignedIn(address, account)` (any signed-in connection of the title, for a relay's sign-in NAT proof), `RelayedRoom(room)` (with `Members`: lists a room the relay advertised again after a direct failure to the parent members outside it and re-sends its owner's member event), `InRoom`, `ActiveRoom`, `Activate`, `Remove`, `ExpirePending`, `BindHost`/`UnbindHost`, `Children`, `GroupFields`, `SyncDedicated`, `PollDedicated` |
+| provides | `HostRoom`, `JoinedRoom`, `Member`, `LobbyMembers`, `RelayPeers`, `SignedIn(address, account)` (any signed-in connection of the title, for a relay's sign-in NAT proof), `RelayedRoom(room)` (with `Members`: lists a room the relay advertised again, after a direct failure or a replaced lease, to the parent members outside it and re-sends its owner's member event), `InRoom`, `ActiveRoom`, `Activate`, `Remove`, `ExpirePending`, `BindHost`/`UnbindHost`, `Children`, `GroupFields`, `SyncDedicated`, `PollDedicated` |
 | publishes | `lobby.RoomRemoved` (`*Room`, after it leaves the registry), `lobby.MemberChanged` (`MemberChange{Member, Left, Session}` on announce, move, update, departure), and for an adaptive relay `lobby.GuestJoined`, `lobby.GameConnected`, `lobby.GuestLeft` (`RoomGuest{Room, Member, Name, Reason}`: a non-owner joins a hosted room; an operation 34 is accepted, as a game report or a room notice; a guest leaves, moves, disconnects or loses its room) |
 | subscribes | none |
 | per-session state | lobby login, parent join and data, hosted and joined room, GAME_STARTED and host-notified flags, last closed room (`service.State` key `lobby`); service-wide rooms, members in join order and open sessions |

@@ -14,11 +14,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
 )
 
-// RelayCodec is XIII's endpoint codec for the relay
-// (docs/games/xiii/network-protocol.md#connectivity): the guest's four-byte
-// port, the registration's host description and host-channel events 50 and
-// 66. GAME_STARTED and the group record read the room's relayed addresses
-// and game port through the lobby's Room helpers.
+// RelayCodec is XIII's relay endpoint codec: guest four-byte port, registration description and
+// host-channel events 50 and 66. See docs/games/xiii/network-protocol.md#connectivity.
 type RelayCodec struct{}
 
 var _ relay.Codec = RelayCodec{}
@@ -48,17 +45,15 @@ func (RelayCodec) WithPlayerEndpoint(info []byte, endpoint netip.AddrPort) ([]by
 	return binary.LittleEndian.AppendUint32(nil, uint32(endpoint.Port())), nil
 }
 
-// RelayRoom stores the relay port in the registration description's
-// ":port" suffix (HostDescription), which the room-list callback 0x00381a80
-// keeps as the server record's port. Other descriptions are left alone.
+// RelayRoom stores the relay port in the description's ":port" suffix (read by 0x00381a80);
+// other descriptions are left alone. See docs/games/xiii/network-protocol.md#connectivity.
 func (RelayCodec) RelayRoom(room *lobby.Room, host netip.AddrPort) error {
 	room.Info = descriptionWithPort(room.Info, int(host.Port()))
 	return nil
 }
 
-// descriptionWithPort returns a copy of registration info whose single
-// ":port" suffix (before any trailing NULs) names port; info without one is
-// returned unchanged.
+// descriptionWithPort returns a copy of info whose single ":port" suffix (before trailing NULs)
+// names port; info without one is returned unchanged.
 func descriptionWithPort(info []byte, port int) []byte {
 	text := strings.TrimRight(string(info), "\x00")
 	body, old, ok := strings.Cut(text, ":")
@@ -87,10 +82,8 @@ func (RelayCodec) MemberEvent(channel relay.Channel, event []gs.Value) (string, 
 	return "", nil, false
 }
 
-// ViewMemberEvent copies event 50 with the relay address in both address
-// fields, so whichever one 0x00383400 uses is the relay (the host's own NAT
-// address is the relay's too), and event 66 with the guest's relay port,
-// where 0x00383b00 sends its NAT\0 peer-opening packets.
+// ViewMemberEvent puts the relay address in both event-50 address fields (0x00383400) and the
+// guest relay port in event 66 (0x00383b00). See docs/games/xiii/network-protocol.md#connectivity.
 func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view relay.View) []gs.Value {
 	if view.Self || !view.Relay.Addr().Is4() {
 		return event
@@ -110,8 +103,6 @@ func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view rela
 	return []gs.Value{event[0], gs.L(fields...)}
 }
 
-// Adaptive is XIII's adaptive relay signal. XIII sends no game-connected
-// report; a guest whose connection fails shows "connection failed" and
-// leaves its room (operation 8), so a guest still in the room after 60 s
-// counts as connected (pending a retail trace of the failure timing).
+// Adaptive counts a guest still in the room after 60 s as connected (failed guests leave first).
+// See docs/games/xiii/network-protocol.md#connectivity.
 var Adaptive = relay.Adaptive{ConnectTimeout: 60 * time.Second, Success: relay.StayedInRoom}

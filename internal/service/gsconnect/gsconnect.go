@@ -1,8 +1,5 @@
-// Package gsconnect is GSConnect: it serves gsinit.php, the HTTP request a
-// title makes to learn its router, launcher and NAT addresses (the Python
-// service's bootstrap.py). Retail PS2 HTTP parsers see the exact response,
-// so this is a raw TCP server writing fixed HTTP/1.0 bytes rather than
-// net/http.
+// Package gsconnect serves gsinit.php as raw HTTP/1.0 over TCP, not net/http,
+// for retail PS2 parsers; see docs/services/gsconnect.md.
 package gsconnect
 
 import (
@@ -240,8 +237,7 @@ func isScheme(s string) bool {
 }
 
 // queryValues returns key's values as urllib.parse.parse_qs finds them with
-// its defaults: '&'-separated, items without '=' or with an empty value
-// dropped, '+' as space and percent-escapes decoded in names and values.
+// its defaults (docs/services/gsconnect.md#request-flow).
 func queryValues(query, key string) []string {
 	var values []string
 	for _, item := range strings.Split(query, "&") {

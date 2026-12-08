@@ -261,7 +261,7 @@ func (r *relayHarness) joinParent(wait *servicetest.Client, name string) *servic
 	lob := h.Connect(loopbackIP, servicetest.WaitPort)
 	lob.Handshake()
 	lob.Send(0xd2, game.Strs(name, "1", "192.0.2.100", "0.0.0.0", "0")...)
-	expect(lob, gs.S("210"), strs("1"))
+	lob.Expect(0x26, gs.S("210"), strs("1"))
 	send(lob, "23", game.Strs("1", "", "256")...)
 	expect(lob, gs.S("38"), gs.L(gs.S("23"), strs("1", "")))
 	expectPrefix(lob, "53", "1", "256")

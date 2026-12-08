@@ -5,6 +5,7 @@
 package servicetest
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -63,11 +64,12 @@ func (c *Clock) Advance(d time.Duration) {
 
 // Harness is one game runtime without network listeners.
 type Harness struct {
-	T     testing.TB
-	RT    *service.Runtime
-	Store storage.Store
-	Clock *Clock
-	ctx   context.Context
+	T      testing.TB
+	RT     *service.Runtime
+	Store  storage.Store
+	Clock  *Clock
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // New builds an empty runtime for info; register services into h.RT before
@@ -84,7 +86,7 @@ func New(t testing.TB, info game.Info, store storage.Store) *Harness {
 	rt.Timeout = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	return &Harness{T: t, RT: rt, Store: store, Clock: clock, ctx: ctx}
+	return &Harness{T: t, RT: rt, Store: store, Clock: clock, ctx: ctx, cancel: cancel}
 }
 
 // Locked runs fn with the runtime's state lock held.
@@ -107,26 +109,84 @@ var nextPort = struct {
 	n int
 }{n: 40000}
 
-// Connect opens a connection from ip to the router (localPort WaitPort) or
-// launcher (LauncherPort) listener.
-func (h *Harness) Connect(ip string, localPort int) *Client {
+// pipe returns the server end (from ip to localPort) and the client end of
+// an in-memory connection.
+func pipe(ip string, localPort int) (server, client net.Conn) {
 	nextPort.Lock()
 	nextPort.n++
 	port := nextPort.n
 	nextPort.Unlock()
-	server, client := net.Pipe()
-	conn := addrConn{server,
+	server, client = net.Pipe()
+	return addrConn{server,
 		&net.TCPAddr{IP: net.ParseIP(WaitHost), Port: localPort},
-		&net.TCPAddr{IP: net.ParseIP(ip), Port: port}}
+		&net.TCPAddr{IP: net.ParseIP(ip), Port: port}}, client
+}
+
+// Connect opens a connection from ip to the router (localPort WaitPort) or
+// launcher (LauncherPort) listener. Cleanup stops it and waits for its close hooks.
+func (h *Harness) Connect(ip string, localPort int) *Client {
+	conn, client := pipe(ip, localPort)
 	done := make(chan struct{})
 	go func() {
 		h.RT.ServeConn(h.ctx, conn)
 		close(done)
 	}()
 	c := &Client{T: h.T, Conn: client, Key: []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, Sender: 1, Receiver: 2, Done: done}
-	h.T.Cleanup(func() { client.Close() })
+	h.T.Cleanup(func() {
+		h.cancel()
+		client.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			h.T.Errorf("session from %s did not finish", ip)
+		}
+	})
 	return c
 }
+
+// Listener is an in-memory net.Listener: Dial queues a connection for
+// Accept, and Fail makes the next Accept return an error.
+type Listener struct {
+	conns  chan net.Conn
+	fail   chan error
+	closed chan struct{}
+	once   sync.Once
+}
+
+func NewListener() *Listener {
+	return &Listener{conns: make(chan net.Conn, 16), fail: make(chan error, 1), closed: make(chan struct{})}
+}
+
+// Dial queues a connection from ip to localPort and returns its client end.
+func (l *Listener) Dial(ip string, localPort int) net.Conn {
+	server, client := pipe(ip, localPort)
+	l.conns <- server
+	return client
+}
+
+// Fail makes a pending or the next Accept return err.
+func (l *Listener) Fail(err error) { l.fail <- err }
+
+func (l *Listener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case err := <-l.fail:
+		return nil, err
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *Listener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+// Closed is closed once Close has been called.
+func (l *Listener) Closed() <-chan struct{} { return l.closed }
+
+func (l *Listener) Addr() net.Addr { return &net.TCPAddr{IP: net.ParseIP(WaitHost), Port: WaitPort} }
 
 // Client is a test GS client.
 type Client struct {
@@ -245,30 +305,41 @@ func (c *Client) ExpectClosed() {
 	}
 }
 
-// ReceiveAll reads frames until the server closes the connection.
+// ReceiveAll reads frames until the server closes the connection cleanly
+// between frames; a timeout, truncated or malformed frame fails the test.
 func (c *Client) ReceiveAll() ([]gs.Header, [][]gs.Value) {
 	c.T.Helper()
 	var headers []gs.Header
 	var replies [][]gs.Value
 	for {
 		h, fields, err := c.TryReceive(3 * time.Second)
-		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				c.T.Fatalf("connection stayed open after %d frames", len(replies))
-			}
+		if errors.Is(err, io.EOF) {
 			return headers, replies
+		}
+		if err != nil {
+			c.T.Fatalf("after %d frames: %v", len(replies), err)
 		}
 		headers = append(headers, h)
 		replies = append(replies, fields)
 	}
 }
 
-// ExpectSilence asserts nothing arrives within d.
+// ExpectSilence asserts the connection stays open with nothing arriving
+// within d.
 func (c *Client) ExpectSilence(d time.Duration) {
 	c.T.Helper()
-	if h, fields, err := c.TryReceive(d); err == nil {
-		c.T.Fatalf("unexpected frame type 0x%02x %v", h.MessageType, Show(fields))
+	c.Conn.SetReadDeadline(time.Now().Add(d))
+	buf := make([]byte, 1)
+	n, err := c.Conn.Read(buf)
+	var ne net.Error
+	switch {
+	case n > 0:
+		c.Conn.SetReadDeadline(time.Now().Add(time.Second))
+		h, body, err := gs.ReadFrame(io.MultiReader(bytes.NewReader(buf), c.Conn), gs.MaxFrameSize)
+		c.T.Fatalf("unexpected frame type 0x%02x (%d body bytes, %v)", h.MessageType, len(body), err)
+	case errors.As(err, &ne) && ne.Timeout():
+	default:
+		c.T.Fatalf("expected silence, got %v", err)
 	}
 }
 

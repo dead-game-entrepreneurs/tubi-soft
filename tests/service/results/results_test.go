@@ -134,7 +134,11 @@ func TestSuccessDuplicateConflictAndUnknownAccount(t *testing.T) {
 
 func TestMalformedAndDuplicateJSONFieldsDoNotPersist(t *testing.T) {
 	f := newFixture(t, nil)
-	for _, raw := range []string{`{`, `{"schema":"one","schema":"two"}`, `[]`, `{"kills":NaN}`} {
+	valid, err := json.Marshal(report("GHOSTRECON2PS2", 1))
+	require.NoError(t, err)
+	// A valid report whose winner also appears earlier: last-wins decoding would accept it.
+	duplicate := `{"winner":3,` + string(valid[1:])
+	for _, raw := range []string{`{`, duplicate, `[]`, `{"kills":NaN}`} {
 		status, value := f.request([]byte(raw), nil)
 		expect(t, status, value, 400, `{"error":"invalid-result"}`)
 	}

@@ -18,6 +18,10 @@ func Decode(raw []byte) (any, error) {
 	if !utf8.Valid(raw) {
 		return nil, invalid("result document is not UTF-8")
 	}
+	// Go would decode these as U+FFFD; Python's store refused them (400).
+	if unpairedSurrogate(raw) {
+		return nil, invalid("unpaired surrogate escape in result document")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	value, err := decodeValue(dec)
@@ -28,6 +32,44 @@ func Decode(raw []byte) (any, error) {
 		return nil, invalid("trailing data after result document")
 	}
 	return value, nil
+}
+
+// unpairedSurrogate reports a \uD800-\uDFFF escape inside a JSON string that
+// is not a high surrogate escape followed by a low one.
+func unpairedSurrogate(raw []byte) bool {
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case !inString:
+			inString = c == '"'
+		case c == '"':
+			inString = false
+		case c == '\\':
+			unit, ok := escapeUnit(raw[i:])
+			if !ok {
+				i++ // a one-character escape
+				continue
+			}
+			if unit >= 0xd800 && unit <= 0xdfff {
+				low, ok := escapeUnit(raw[i+6:])
+				if unit >= 0xdc00 || !ok || low < 0xdc00 || low > 0xdfff {
+					return true
+				}
+				i += 6
+			}
+			i += 5
+		}
+	}
+	return false
+}
+
+// escapeUnit parses a leading \uXXXX escape.
+func escapeUnit(b []byte) (uint16, bool) {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+	return uint16(n), err == nil
 }
 
 func decodeValue(dec *json.Decoder) (any, error) {
@@ -168,7 +210,7 @@ func Normalize(document any) (Report, error) {
 		p.Slot = int(slot)
 		if row["account"] != nil {
 			account, ok := row["account"].(string)
-			if !ok || !validAccount(account) {
+			if !ok || !validAccount(account, maxAccount) {
 				return Report{}, invalid("invalid account identity")
 			}
 			p.Account = account

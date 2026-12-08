@@ -136,12 +136,15 @@ func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
 	}
 	first.Send(0xd1, gs.S("17"), gs.L(game.Strs(roomID, "1")...))
 	first.Expect(0xd1, gs.S("38"), gs.L(gs.S("17"), gs.L(gs.S(roomID))))
-	var matchID string
+	var ids []string
 	for _, c := range []*servicetest.Client{first, second} {
 		_, fields := c.Receive()
 		require.True(t, fields[0].Is("62"), "match start %s", servicetest.Show(fields))
-		matchID = fields[1].Items[1].Text
+		ids = append(ids, fields[1].Items[1].Text)
 	}
+	matchID := ids[0]
+	require.NotEmpty(t, matchID, "host's match ID")
+	require.Equal(t, matchID, ids[1], "guest's match ID")
 	// An out-of-range report (map 256) is acknowledged but not kept, and the
 	// room stays open (retail run 5 closed it).
 	first.Send(0xd1, gs.S("30"), gs.L(gs.S(matchID), gs.S("0"), skirmish("FirstFixture", 1, 256, 0, 0, 0, 0, 0, 10, 40, 3, 0)))

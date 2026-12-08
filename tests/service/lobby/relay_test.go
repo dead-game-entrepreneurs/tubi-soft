@@ -7,6 +7,7 @@ package lobby_test
 // published.
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -200,5 +201,51 @@ func TestMembersRoomSignalsIncludeGameConnectedNotices(t *testing.T) {
 	h.Locked(func() {
 		require.Equal(t, []guestStep{{"joined", "Second", "", 1000}, {"connected", "Second", "", 1000},
 			{"left", "Second", "disconnected", 1000}}, *steps)
+	})
+}
+
+// refusingRelay fails every room advertisement, as a forced relay does for
+// an owner without a confirmed lease; with direct set it leaves rooms
+// alone, as adaptive mode does for a direct room.
+type refusingRelay struct {
+	recordingRelay
+	direct bool
+}
+
+func (r *refusingRelay) Room(room *lobby.Room) error {
+	r.rooms = append(r.rooms, room)
+	if r.direct {
+		return nil
+	}
+	return errors.New("relay room owner has no confirmed endpoint")
+}
+
+func TestLauncherRoomActivationNeedsTheRelaysAdvertisement(t *testing.T) {
+	h := newXIII(t)
+	r := &refusingRelay{}
+	h.Locked(func() { h.Lobby.AttachRelay(r) })
+	var room *lobby.Room
+	h.Locked(func() {
+		var err error
+		room, err = h.Lobby.Register("host", hostIP, lobbytest.XIIIRegistration("Example", "description:7777", hostIP))
+		require.NoError(t, err)
+		require.Nil(t, h.Lobby.Activate(room.ID, room.Owner, room.PeerIP), "activated without the relay")
+		require.False(t, room.Active)
+		require.Nil(t, h.Lobby.ActiveRoom(room.ID))
+		require.Len(t, r.rooms, 1)
+	})
+	guest := h.PlainLobbyLogin(guestIP, "guest")
+	guest.Send(0xd1, op("9", gs.S("1"))...)
+	expectLobby(guest, parentRefresh(t, h.Lobby.Codec()))
+
+	// The registration stays pending: the direct path (adaptive) activates it.
+	h.Locked(func() {
+		r.direct = true
+		require.Same(t, room, h.Lobby.Activate(room.ID, room.Owner, room.PeerIP))
+		require.False(t, room.Relayed())
+		// An active room is not deactivated by a later refusal.
+		r.direct = false
+		require.Same(t, room, h.Lobby.Activate(room.ID, room.Owner, room.PeerIP))
+		require.True(t, room.Active)
 	})
 }

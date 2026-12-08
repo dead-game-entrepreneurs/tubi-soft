@@ -28,14 +28,14 @@ closes it.
 
 | Type | Taken when | Reply | Side effects |
 | --- | --- | --- | --- |
-| `4e` friends login | `[bin4, bin4]` | `26 [bin 4e]`; with Full, then one `4a` friend record per stored friend | Full: registers the friends channel before replying, remembers the list, pushes this player's presence to watchers. Marks the connection logged in. |
+| `4e` friends login | `[bin4, bin4]` | `26 [bin 4e]`; with Full, then one `4a` friend record per stored friend | Full: registers the friends channel before replying (so a message sent right after the reply is deliverable), binds it to the account it signed in under, remembers the list (re-read if a friend add or remove landed during the read), pushes this player's presence to watchers. Marks the connection logged in. |
 | `54` ignore list | empty, logged in | `26 [bin 54]`; with Full, then one `55 [name]` per stored ignore | |
 | `5c` friends disconnect | empty | none | ends the friends channel (see close hook); the sign-in stays |
 | `13` player info | one string | own name: `26 [bin 13, [id, name, "", "", country, "", ""]]` (country only with Full). Another name (Full only): the same for a lobby member or stored account, or `27 [bin 13, [bin4 0]]` | |
 | `08` player search | Full, 7 strings | one `26 [bin 08, [name, u32 status, product]]` per match except the searcher (at most 20 searched), then `27 [bin 08, [u32 0x30]]` | |
 | `4b` add friend | Full, logged in, `[name, group, bin4]` | `26 [bin 4b, name]` then a `4a` record; or `27 [bin 4b, [bin4 0]]` | stored and added to the watcher's list |
 | `4c` remove friend | Full, logged in, `[name]` | `26 [bin 4c, name]` or `27 [bin 4c, [bin4 0]]` | |
-| `58` message | Full, logged in, `[[1-20 recipient names], text]` | `26 [bin 58, first recipient]` when every recipient has a channel; else `27 [bin 58, [bin4 0, first undelivered]]` | pushes `65 [sender, text (at most 255 bytes), time]` to each recipient with a friends channel that does not ignore the sender (ignored ones are dropped silently) |
+| `58` message | Full, logged in, `[[1-20 recipient names], text]` | `26 [bin 58, first recipient]` when every recipient has a channel; else `27 [bin 58, [bin4 0, first undelivered]]`; an empty name counts as undelivered, but a non-empty missing name is reported first | pushes `65 [sender, text (at most 255 bytes), time]` to each recipient with a friends channel that does not ignore the sender (ignored ones are dropped silently) |
 | `4f` / `50` ignore add / remove | Full, logged in, `[name]` | `26 [op, [name]]` or `27 [op, [bin4 0, [name]]]` | stored |
 | `62` profile update (encrypted) | six strings | `ProfileCountryUpdate`: stores field 5 as the country, `26 [bin 62]`. Otherwise with Full: `27 [bin 62]` (password change declined). Otherwise passes (closes). | |
 
@@ -66,12 +66,12 @@ defaults given.
 
 | Direction | What |
 | --- | --- |
-| needs (`friends.Lobby`) | `LobbyMembers() []*lobby.LobbyMember`, through a lazy adapter in `title.Assemble` (friends is built before the lobby so its close hook runs first); nil for titles without a lobby |
+| needs (`friends.Lobby`) | `LobbyMembers() []*lobby.LobbyMember`, through a lazy adapter in `title.Assemble` (friends is built before the lobby so its close hook runs first); a nil interface (not a typed nil pointer) for titles without a lobby |
 | provides | `IsFriend(owner, target)` (`lobby.Friends`, operation 106), `SignedIn(user, address)` and `PlayerInfoID(name)` ([chat](chat.md)) |
 | publishes | `friends.SignedOut` (case-folded account) when a channel ends |
 | subscribes | `lobby.MemberChanged`: an announced member joining, moving, updating or leaving pushes its new record to watchers (Full) |
 | per-session state | the logged-in flag (`service.State` key `friends`); service-wide maps of channels and watcher lists |
-| close hook | if this session still holds its account's channel: forget the channel and list, publish `SignedOut`, push the offline presence. Runs before the lobby's. |
+| close hook | if this session still holds its account's channel: forget the channel and list, publish `SignedOut`, push the offline presence. Runs before the lobby's. A reauthentication to another account does the same for the former account (reason `identity-changed`) on the connection's next friends message or at close; until then the former channel receives no messages or presence. |
 
 ## Titles using it
 

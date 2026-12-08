@@ -88,6 +88,9 @@ type Report struct {
 	Winner  int
 	Ranked  bool
 	Players []Player
+	// folded: Normalized produced this report, so its accounts are already
+	// case-folded and their input spelling was length-checked.
+	folded bool
 }
 
 // Receipt reports what Record did: whether the round was newly stored, and
@@ -98,12 +101,13 @@ func counterValues(s Stats) [8]int64 {
 	return [8]int64{s.Kills, s.Deaths, s.TeamKills, s.Suicides, s.Shots, s.Hits, s.PlayMS, s.RoundsWon}
 }
 
-func validAccount(account string) bool {
+// validAccount checks an account spelling of at most limit characters.
+func validAccount(account string, limit int) bool {
 	if !utf8.ValidString(account) {
 		return false
 	}
 	n := utf8.RuneCountInString(account)
-	if n < 1 || n > maxAccount {
+	if n < 1 || n > limit {
 		return false
 	}
 	for _, c := range account {
@@ -152,7 +156,12 @@ func (r Report) Normalized() (Report, error) {
 		}
 		slots[p.Slot] = true
 		if p.Account != "" {
-			if !validAccount(p.Account) {
+			// Folding expands a character to at most three.
+			limit := maxAccount
+			if r.folded {
+				limit = 3 * maxAccount
+			}
+			if !validAccount(p.Account, limit) {
 				return Report{}, invalid("invalid account identity")
 			}
 			p.Account = storage.Fold(p.Account)
@@ -178,6 +187,7 @@ func (r Report) Normalized() (Report, error) {
 		return Report{}, invalid("ranked rounds require verified accounts on both sides")
 	}
 	sortPlayers(out.Players)
+	out.folded = true
 	return out, nil
 }
 

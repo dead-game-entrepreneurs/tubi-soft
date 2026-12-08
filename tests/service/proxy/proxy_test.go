@@ -167,6 +167,18 @@ func TestDirectorySelectionGrantsOneProxyLoginAndTicket(t *testing.T) {
 	ranking.ExpectClosed()
 }
 
+// TestZeroPaddedSelectionGrantsTheProxyLogin: Reply accepts operation "02"
+// as selection, so it authorizes the login like "2".
+func TestZeroPaddedSelectionGrantsTheProxyLogin(t *testing.T) {
+	h, r, _ := compose(t, gr2Info, gr2Options())
+	wait := waitLogin(h, r, "Fixture")
+	wait.Send(0xcc, gs.S("1"), gs.L(game.Strs("ladderquery", "0", "0")...))
+	wait.Receive()
+	wait.Send(0xcc, gs.S("02"), gs.L(gs.S("1")))
+	wait.Expect(0xcc, gs.S("38"), gs.L(gs.S("2"), gs.L(gs.S("1"))))
+	redirect(t, h, "Fixture")
+}
+
 func TestProxyRouteRequiresEachStep(t *testing.T) {
 	for name, scenario := range map[string]func(t *testing.T, h *servicetest.Harness, r *router.Service){
 		"login without selection": func(t *testing.T, h *servicetest.Harness, r *router.Service) {

@@ -10,9 +10,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
 )
 
-// LobbyCodec is 187's lobby codec: the parent folder, the 11-field lobby
-// room creation, the 36-byte session settings, the 12-byte player data and
-// member events 50/51/66.
+// LobbyCodec is 187's lobby codec: parent folder, 11-field room creation, 36-byte session
+// settings, 12-byte player data and member events 50/51/66. See docs/games/rod/network.md.
 type LobbyCodec struct {
 	lobby.Base
 	info game.Info
@@ -89,9 +88,8 @@ func (c *LobbyCodec) PlayerEndpoint(info []byte, peerIP string) string {
 	return lobby.EndpointShape(info[4:10], peerIP, c.BigEndianAddresses)
 }
 
-// LobbyMemberEvent: 0x0037ec00 -> 0x003b5280: seven fields, one group
-// normalized to an array by the SDK. Empty data is allowed for the initial
-// self event.
+// LobbyMemberEvent: seven fields for 0x0037ec00 -> 0x003b5280; empty data only in the initial
+// self event. See docs/games/rod/network.md#creation-joins-and-peer-membership.
 func (c *LobbyCodec) LobbyMemberEvent(m *lobby.LobbyMember) ([]gs.Value, error) {
 	if len(m.Info) > 0 {
 		if _, err := DecodePlayerInfo(m.Info); err != nil {
@@ -151,9 +149,8 @@ func (c *LobbyCodec) Registration(fields []gs.Value, peerIP string) (lobby.RoomS
 	if err != nil {
 		return lobby.RoomSpec{}, err
 	}
-	// Browser 0x00346df0 calls 0x003b64f0: room flags & 1 controls the
-	// password prompt. A checked password without this flag cannot be
-	// entered through the normal retail join flow.
+	// Room flags & 1 makes browser 0x00346df0 prompt for the password.
+	// See docs/games/rod/network.md#creation-joins-and-peer-membership.
 	flags := "0"
 	if password.Text != "" {
 		flags = strconv.Itoa(PasswordFlag)
@@ -196,9 +193,8 @@ func (c *LobbyCodec) GroupFlags(flags string) (string, error) {
 	return flags, nil
 }
 
-// GroupRefresh: parent joins already seed all members. 0x003b4f90 retains
-// them on a game leave, and repeating joins duplicates 0x0041ea10 peers.
-// An unsupported refresh closes the connection, as rod.py raised.
+// GroupRefresh never resends members (repeated joins duplicate 0x0041ea10 peers); an unsupported
+// refresh closes the connection. See docs/games/rod/network.md#creation-joins-and-peer-membership.
 func (c *LobbyCodec) GroupRefresh(values []gs.Value) (bool, bool, error) {
 	mask, ok := refreshMask(values)
 	if !ok {

@@ -7,10 +7,11 @@ package xiii_test
 // exactly as the server composes them.
 
 import (
+	"context"
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -28,11 +29,10 @@ import (
 )
 
 const (
-	hostIP  = "192.0.2.2"
+	// hostIP is loopback: the host's reliable-UDP socket is a real one.
+	hostIP  = loopbackIP
 	guestIP = "192.0.2.3"
 )
-
-var hostPeer = netip.MustParseAddrPort("192.0.2.2:1024")
 
 func strs(texts ...string) []gs.Value { return game.Strs(texts...) }
 
@@ -128,6 +128,39 @@ func TestPlayerPortAndHostOperations(t *testing.T) {
 	require.Nil(t, reply, "inactive room answered")
 }
 
+func TestRegistrationFlagsFitTheWireField(t *testing.T) {
+	c := xiii.NewLobbyCodec(xiii.Info)
+	withFlags := func(flags string) []gs.Value {
+		fields := registration("Example", "info", hostIP)
+		fields[2].Items[12] = gs.S(flags)
+		return fields
+	}
+	for _, bad := range []string{"4294967296", "99999999999999999999", "-1", "x"} {
+		_, err := c.Registration(withFlags(bad), hostIP)
+		require.Error(t, err, "flags %q accepted", bad)
+		_, err = c.GroupFlags(bad)
+		require.Error(t, err, "flags %q rendered", bad)
+	}
+	spec, err := c.Registration(withFlags("4294967295"), hostIP)
+	require.NoError(t, err)
+	flags, err := c.GroupFlags(spec.Flags)
+	require.NoError(t, err)
+	require.Equal(t, "4294967295", flags)
+	flags, err = c.GroupFlags("8208")
+	require.NoError(t, err)
+	require.Equal(t, strconv.Itoa(0x2018), flags)
+
+	// A rejected registration never reaches another player's room list.
+	h := newHarness(t)
+	h.Locked(func() {
+		_, err := h.Title.Lobby.Register("host", hostIP, withFlags("4294967296"))
+		require.Error(t, err)
+	})
+	guest := h.PlainLobbyLogin(guestIP, "guest", strs("1", "", "", "")...)
+	guest.Send(0xd1, op("9", gs.S("1"))...)
+	expectLobby(guest, parentRefresh())
+}
+
 func TestGameAndHostDescriptionsRoundTrip(t *testing.T) {
 	h, err := xiii.ParseHostDescription("2?17?20?10?N?8:7777")
 	require.NoError(t, err)
@@ -147,40 +180,78 @@ func TestGameAndHostDescriptionsRoundTrip(t *testing.T) {
 	require.Error(t, err, "separator accepted")
 }
 
-// harness is the XIII title with its host channel sending into a recorder.
+// harness is the XIII title with its host channel served on a loopback UDP
+// socket, and the host's socket.
 type harness struct {
 	*titletest.Harness
-	mu   sync.Mutex
-	sent []datagram
-}
-
-type datagram struct {
-	packet []byte
-	peer   netip.AddrPort
+	t      *testing.T
+	server netip.AddrPort
+	host   *net.UDPConn
 }
 
 func newHarness(t *testing.T) *harness {
-	h := &harness{Harness: titletest.New(t, xiii.Definition(), nil)}
-	h.Locked(func() {
-		detach := h.Title.HostChannel.Attach(func(packet []byte, peer netip.AddrPort) {
-			h.mu.Lock()
-			h.sent = append(h.sent, datagram{append([]byte(nil), packet...), peer})
-			h.mu.Unlock()
-		})
-		t.Cleanup(func() { h.Locked(detach) })
+	h := &harness{Harness: titletest.New(t, xiii.Definition(), nil), t: t}
+	conn := loopbackUDP(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Title.HostChannel.Serve(ctx, conn) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-done)
 	})
+	h.server, h.host = loopbackEndpoint(udpPort(conn)), loopbackUDP(t)
 	return h
 }
 
-func (h *harness) datagrams() []datagram {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]datagram(nil), h.sent...)
+// send delivers one host datagram to the host channel.
+func (h *harness) send(packet []byte) {
+	h.t.Helper()
+	sendUDP(h.t, h.host, finished(h.t, packet), h.server)
 }
 
-// receive delivers one host datagram to the host channel.
-func (h *harness) receive(packet []byte) {
-	h.Locked(func() { h.Title.HostChannel.Receive(packet, hostPeer) })
+// next is the host channel's next datagram to the host.
+func (h *harness) next() []byte {
+	h.t.Helper()
+	packet, from := mustRecvUDP(h.t, h.host)
+	require.Equal(h.t, h.server, from, "datagram source")
+	return packet
+}
+
+// hostLogin opens the host's reliable-UDP session and signs it in for room
+// id, returning the login reply.
+func (h *harness) hostLogin(id string) []gs.Value {
+	h.t.Helper()
+	h.send(syn())
+	h.next()
+	h.send(hostRequest(0, 0xd2, strs("Host", id)))
+	_, headers, replies := frames(h.t, [][]byte{h.next()})
+	require.Len(h.t, replies, 1, "host login")
+	require.Equal(h.t, 0x26, headers[0].MessageType, "host login")
+	return replies[0]
+}
+
+// requireNoHostSession checks that an empty reliable segment, which a host
+// session acknowledges, goes unanswered.
+func (h *harness) requireNoHostSession() {
+	h.t.Helper()
+	h.send(srpHeader(srp.Header{Flags: srp.IDENT, Segment: 30}))
+	expectNoUDP(h.t, h.host)
+}
+
+// hostedRoom registers the host's launcher room 1000 and signs the host in
+// on the host channel, as the retail host does.
+func hostedRoom(t *testing.T, h *harness, info string) *lobby.Room {
+	t.Helper()
+	h.CreateAccount("host", "fixture-password")
+	l := launcher(h, hostIP, "host", "fixture-password")
+	l.Expect(0x26, gs.B([]byte{0x66}), gs.L(gs.S("")))
+	l.Send(0xd5, registration("Example", info, hostIP)...)
+	expectRegistered(l, "1000")
+	titletest.RequireValues(t, []gs.Value{gs.S("210"), gs.L(strs("1", "1000")...)}, h.hostLogin("1000"), "host login")
+	var room *lobby.Room
+	h.Locked(func() { room = h.Title.Lobby.ActiveRoom(1000) })
+	require.NotNil(t, room, "host login did not activate the room")
+	return room
 }
 
 func registration(name, info, ip string) []gs.Value {
@@ -248,17 +319,16 @@ func hostRequest(segment uint16, messageType int, payload []gs.Value) []byte {
 	return append(srpHeader(srp.Header{Size: uint16(len(frame)), Flags: srp.IDENT, Segment: segment}), frame...)
 }
 
-// frames decodes the GS frames of the host-channel datagrams sent to
-// hostPeer, returning each datagram's segment and the frames' fields.
-func frames(t *testing.T, sent []datagram) (segments []uint16, headers []gs.Header, events [][]gs.Value) {
+// frames decodes the GS frames of host-channel datagrams, returning each
+// datagram's segment and the frames' headers and fields.
+func frames(t *testing.T, packets [][]byte) (segments []uint16, headers []gs.Header, events [][]gs.Value) {
 	t.Helper()
-	for _, d := range sent {
-		require.Equal(t, hostPeer, d.peer, "datagram peer")
-		require.Zero(t, len(d.packet)%2, "datagram of %d bytes", len(d.packet))
-		udp, err := srp.ParseHeader(d.packet)
+	for _, packet := range packets {
+		require.Zero(t, len(packet)%2, "datagram of %d bytes", len(packet))
+		udp, err := srp.ParseHeader(packet)
 		require.NoError(t, err)
 		segments = append(segments, udp.Segment)
-		body := d.packet[srp.HeaderSize : srp.HeaderSize+int(udp.Size)]
+		body := packet[srp.HeaderSize : srp.HeaderSize+int(udp.Size)]
 		for len(body) > 0 {
 			gh, err := gs.DecodeHeader(body[:gs.HeaderSize])
 			require.NoError(t, err)
@@ -371,12 +441,7 @@ func TestHostedRoomJoinAndRemoval(t *testing.T) {
 	expectRegistered(l, "1000")
 
 	// The launcher's handoff admits the host's UDP login for its room.
-	h.receive(syn())
-	h.receive(hostRequest(0, 0xd2, strs("Host", "1000")))
-	_, headers, replies := frames(t, h.datagrams()[1:])
-	require.Len(t, replies, 1, "host login")
-	require.Equal(t, 0x26, headers[0].MessageType, "host login")
-	titletest.RequireValues(t, []gs.Value{gs.S("210"), gs.L(strs("1", "1000")...)}, replies[0], "host login")
+	titletest.RequireValues(t, []gs.Value{gs.S("210"), gs.L(strs("1", "1000")...)}, h.hostLogin("1000"), "host login")
 	var room *lobby.Room
 	h.Locked(func() { room = h.Title.Lobby.ActiveRoom(1000) })
 	require.NotNil(t, room, "host login did not activate the room")
@@ -394,8 +459,7 @@ func TestHostedRoomJoinAndRemoval(t *testing.T) {
 	guest.Send(0xd1, op("42", gs.B(info))...)
 	expectLobby(guest, op("38", gs.S("42")))
 	expectLobby(guest, []gs.Value{gs.S("56"), gs.L(gs.S("1000"), gs.B(nil), gs.S("7777"), gs.S(hostIP), gs.S(hostIP))})
-	before := len(h.datagrams())
-	_, _, events := frames(t, h.datagrams()[2:])
+	_, _, events := frames(t, [][]byte{h.next()})
 	want := [][]gs.Value{
 		{gs.S("50"), gs.L(gs.S("guest"), gs.S("0"), gs.S("1000"), gs.S(guestIP), gs.S(""), gs.B(nil), gs.S("0"))},
 		{gs.S("66"), gs.L(gs.S("guest"), gs.B(info))},
@@ -407,27 +471,26 @@ func TestHostedRoomJoinAndRemoval(t *testing.T) {
 
 	// The host channel closing removes the room and tells the guest, whose
 	// sign-in survives.
-	h.receive(srpHeader(srp.Header{Flags: srp.IDENT | srp.FIN, Segment: 1, Ack: 1}))
+	h.send(srpHeader(srp.Header{Flags: srp.IDENT | srp.FIN, Segment: 1, Ack: 1}))
+	ack, err := srp.ParseHeader(h.next())
+	require.NoError(t, err)
+	require.Equal(t, uint16(1), ack.Ack, "FIN acknowledgement")
 	expectLobby(guest, []gs.Value{gs.S("55"), gs.L(gs.S("1000"))})
 	guest.Send(0xd1, op("8", gs.S("1000"))...)
 	expectLobby(guest, op("38", gs.S("8"), gs.L(gs.S("1000"))))
 	guest.Send(0xd1, op("9", gs.S("1"))...)
 	expectLobby(guest, parentRefresh())
 	var active *lobby.Room
-	var session bool
-	h.Locked(func() { active, session = h.Title.Lobby.ActiveRoom(1000), h.Title.HostChannel.HasSession(hostPeer) })
+	h.Locked(func() { active = h.Title.Lobby.ActiveRoom(1000) })
 	require.Nil(t, active, "room survived its host")
-	require.False(t, session, "host session survived FIN")
-	// Only the FIN's acknowledgement followed; no leave event for a room
-	// that is gone.
-	require.Len(t, h.datagrams(), before+1, "datagrams after FIN")
+	// No leave event for a room that is gone, and no session survived FIN.
+	h.requireNoHostSession()
 	guest.ExpectSilence(50 * time.Millisecond)
 }
 
 func TestOwnerRoomDisconnectClearsUDPSessionAndNotifiesGuestWithoutLogout(t *testing.T) {
 	h := newHarness(t)
-	room := activeRoom(t, h, "host", hostIP, registration("Example", "info", hostIP))
-	h.Locked(func() { h.Title.HostChannel.AddHostSession(hostPeer, 0x1234, 0, 1, room) })
+	room := hostedRoom(t, h, "info")
 
 	guest := h.PlainLobbyLogin(guestIP, "guest", strs("1", "", "", "")...)
 	guest.Send(0xd1, joinRequest(room)...)
@@ -446,15 +509,14 @@ func TestOwnerRoomDisconnectClearsUDPSessionAndNotifiesGuestWithoutLogout(t *tes
 	expectLobby(host, started)
 	host.Send(0xd1, op("46", gs.S(room.IDString()))...)
 	expectLobby(host, op("38", gs.S("46"), gs.L(gs.S(room.IDString()), gs.B(nil))))
-	require.Empty(t, h.datagrams(), "datagrams for the owner")
+	expectNoUDP(t, h.host)
 	host.Close()
 
-	var active *lobby.Room
-	var session bool
-	h.Locked(func() { active, session = h.Title.Lobby.ActiveRoom(room.ID), h.Title.HostChannel.HasSession(hostPeer) })
-	require.Nil(t, active, "room survived its owner's connection")
-	require.False(t, session, "UDP host session survived the room")
 	expectLobby(guest, []gs.Value{gs.S("55"), gs.L(gs.S(room.IDString()))})
+	var active *lobby.Room
+	h.Locked(func() { active = h.Title.Lobby.ActiveRoom(room.ID) })
+	require.Nil(t, active, "room survived its owner's connection")
+	h.requireNoHostSession()
 	guest.Send(0xd1, op("9", gs.S("1"))...)
 	expectLobby(guest, parentRefresh())
 	guest.Close()
@@ -478,11 +540,16 @@ func TestGuestRefreshSeesActiveRoomFromAnotherIP(t *testing.T) {
 
 func TestGuestJoinAndLeaveReachTheOwningHostChannel(t *testing.T) {
 	h := newHarness(t)
-	room := activeRoom(t, h, "host", hostIP, registration("Example", "description:7777", hostIP))
-	h.Locked(func() { h.Title.HostChannel.AddHostSession(hostPeer, 0x1234, 0, 19, room) })
+	room := hostedRoom(t, h, "description:7777")
+	id := room.IDString()
+	// The login reply took sequence 1; host operations advance it to 19.
+	for segment := uint16(1); segment <= 17; segment++ {
+		h.send(hostRequest(segment, 0xd1, op("45", gs.S(id))))
+		_, _, replies := frames(t, [][]byte{h.next()})
+		titletest.RequireValues(t, op("45", gs.S(id)), replies[0], "host operation %d", segment)
+	}
 	guest := h.PlainLobbyLogin(guestIP, "guest", strs("1", "", "", "")...)
 	h.Locked(func() { room.AdditionalInfo = []byte("host=0") })
-	id := room.IDString()
 	guest.Send(0xd1, op("46", gs.S(id))...)
 	expectLobby(guest, op("38", gs.S("46"), gs.L(gs.S(id), gs.B([]byte("host=0")))))
 	guest.Send(0xd1, joinRequest(room)...)
@@ -509,7 +576,8 @@ func TestGuestJoinAndLeaveReachTheOwningHostChannel(t *testing.T) {
 
 	// The guest's TCP updates reach only the owning host's UDP channel, on
 	// the sequence ring (19, then wrapping to 0).
-	segments, headers, events := frames(t, h.datagrams())
+	segments, headers, events := frames(t, [][]byte{h.next(), h.next(), h.next()})
+	expectNoUDP(t, h.host)
 	require.Equal(t, []uint16{19, 0, 1}, segments)
 	for _, gh := range headers {
 		require.Equal(t, 0xd1, gh.MessageType, "event header %+v", gh)
@@ -530,8 +598,7 @@ func TestGuestJoinAndLeaveReachTheOwningHostChannel(t *testing.T) {
 
 func TestInvalidGuestPlayerDataClosesOnlyTheGuest(t *testing.T) {
 	h := newHarness(t)
-	room := activeRoom(t, h, "host", hostIP, registration("Example", "info", hostIP))
-	h.Locked(func() { h.Title.HostChannel.AddHostSession(hostPeer, 0x1234, 0, 1, room) })
+	room := hostedRoom(t, h, "info")
 	guest := h.PlainLobbyLogin(guestIP, "guest", strs("1", "", "", "")...)
 	guest.Send(0xd1, joinRequest(room)...)
 	expectLobby(guest, op("38", gs.S("24"), gs.L(gs.S(room.IDString()))))

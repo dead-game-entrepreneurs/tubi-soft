@@ -1,8 +1,5 @@
-// Package bia is the Brothers in Arms: Road to Hill 30 (SLUS-21163) title:
-// sign-in, the parent lobby and its member directory, player-hosted matches
-// and the stored versus ladder. Earned in Blood (internal/games/eib) starts
-// from this composition and embeds its lobby codec. Addresses refer to
-// MP.SOZ; see docs/games/bia/network.md.
+// Package bia is Brothers in Arms: Road to Hill 30 (SLUS-21163), which internal/games/eib builds on.
+// Addresses refer to MP.SOZ; see docs/games/bia/network.md.
 package bia
 
 import (
@@ -29,9 +26,8 @@ import (
 // setting before calling the 0xde sender 0x004f0f60.
 var languages = []string{"en", "fr", "de", "it", "es"}
 
-// SessionInfoBytes is the session info size LobbyRcv_NewRoom (0x0052b370)
-// accepts: map, match type, friendly fire, player mode, the host's NAT
-// address (+4) and port (+8) and the locked flag.
+// SessionInfoBytes is the session info size LobbyRcv_NewRoom (0x0052b370) accepts; the host's NAT
+// address is at +4 and its port at +8. See docs/games/bia/network.md#matches-retail-run-4-then-static.
 const SessionInfoBytes = 0x50
 
 // JoinRoomReply (0x0052afc0) gives reason 11 its own event; Pending a retail
@@ -61,9 +57,8 @@ var Info = game.Info{
 	BootstrapKeys:    []string{"RouterIP0", "RouterPort0", "RouterLauncherPort0", "NATServerIP0", "NATServerPort0"},
 }
 
-// Definition composes Road to Hill 30 (Services) with its stored versus
-// ladder in bia_ladder. A nil env.Store runs without a ladder; any other
-// store must implement storage.BIALadders.
+// Definition composes Services with the stored versus ladder in bia_ladder; a nil env.Store runs
+// without one, and any other store must implement storage.BIALadders.
 func Definition() title.Definition {
 	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
 		var ladder *Ladder
@@ -89,9 +84,8 @@ func Definition() title.Definition {
 	}}
 }
 
-// Services is Road to Hill 30's composition for info with the given codecs,
-// match ladder (nil for none) and ranking hook. Earned in Blood starts from
-// it.
+// Services is Road to Hill 30's composition for info with the given codecs, match ladder (nil for
+// none) and ranking hook; Earned in Blood starts from it.
 func Services(info game.Info, codec lobby.Codec, matchCodec match.Codec, ladder match.Ladder,
 	rankings func(ctx context.Context, fields []gs.Value, username string) ([]gs.Value, error)) title.Services {
 	return title.Services{
@@ -108,13 +102,11 @@ func Services(info game.Info, codec lobby.Codec, matchCodec match.Codec, ladder 
 			SelfMemberEvent:    true,
 			RoomNoticeSubtypes: RoomNoticeSubtypes},
 		Match: &match.Options{Codec: matchCodec, Ladder: ladder},
-		// CNatService::CBRequestFinished (0x0060f230) prints the NAT address
-		// word byte 3 first (retail run 7); the lobby codec reads player data
-		// addresses the same way (BigEndianAddresses).
+		// CNatService::CBRequestFinished (0x0060f230) reads the NAT address word byte 3 first.
+		// See docs/games/bia/network.md#nat-address-byte-order-retail-run-7.
 		NATBigEndian: true,
-		// Adaptive: operation 34 reports a working join; a host that fails is
-		// relayed through the lease its sign-in NAT proof holds
-		// (network.md#connectivity).
+		// Adaptive: operation 34 reports a working join; a host that fails is relayed through
+		// its sign-in NAT proof's lease. See docs/games/bia/network.md#adaptive-route.
 		Connectivity: title.Connectivity{Relay: RelayCodec{}, Adaptive: &Adaptive},
 	}
 }
@@ -141,9 +133,8 @@ func presence(product string) func(inRoom bool) (int, string) {
 	}
 }
 
-// LobbyCodec is Road to Hill 30's lobby codec. Earned in Blood embeds it and
-// calls Bind with its own codec, so hooks that consult others (LobbyIDs) see
-// its overrides.
+// LobbyCodec is Road to Hill 30's lobby codec. Earned in Blood embeds it and calls Bind with its
+// own codec, so hooks that consult others (LobbyIDs) see its overrides.
 type LobbyCodec struct {
 	lobby.Base
 	Info game.Info
@@ -242,9 +233,8 @@ func (c *LobbyCodec) LobbyMemberLeft(member *lobby.LobbyMember) ([]gs.Value, err
 	return []gs.Value{gs.S("51"), gs.L(gs.S(member.Name), gs.S(member.Group))}, nil
 }
 
-// Registration is lobby operation 12 (sender 0x004f7b90): parent ID, name,
-// product, group type, player limit, spectators, session info, password, two
-// version strings and additional data.
+// Registration is lobby operation 12 (sender 0x004f7b90) with its eleven fields.
+// See docs/games/bia/network.md#lobby-operations.
 func (c *LobbyCodec) Registration(fields []gs.Value, peerIP string) (lobby.RoomSpec, error) {
 	const binaries = 1<<6 | 1<<10
 	if len(fields) != 11 {
@@ -361,9 +351,8 @@ func (c *LobbyCodec) RoomUpdate(room *lobby.Room, subtype int, values []gs.Value
 	return []gs.Value{gs.S(room.IDString())}, nil
 }
 
-// Operation 31 (sender 0x004f8500): after the room ID comes a mask of the
-// fields that follow, in this order; a second mask follows when any of 0x2,
-// 0x4 or 0x200 is set.
+// Operation 31 (sender 0x004f8500) puts a mask after the room ID, then the fields it names in this
+// order. See docs/games/bia/network.md#matches-retail-run-4-then-static.
 var roomDataFields = []struct {
 	bit uint64
 	key string
@@ -473,9 +462,8 @@ func (MatchCodec) MatchStartedEvent(room *lobby.Room, matchID int) ([]gs.Value, 
 	return []gs.Value{gs.S("62"), gs.L(gs.S(room.IDString()), gs.S(strconv.Itoa(matchID)))}, nil
 }
 
-// MatchResultsEvent acknowledges operation 30 (changes nil) and, when the
-// round ends, sends operation 71 (reader 0x00505260) with each player's
-// thirteen totals.
+// MatchResultsEvent acknowledges operation 30 (changes nil) and at the round's end sends operation
+// 71 (reader 0x00505260), each player's totals. See docs/games/bia/network.md#results-retail-run-8.
 func (MatchCodec) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.Value, changes any) ([]gs.Value, error) {
 	if _, err := Decimal(gs.S(matchID), 0xffffffff); err != nil {
 		return nil, err

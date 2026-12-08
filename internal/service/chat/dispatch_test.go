@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,14 +35,16 @@ func newServer() (*service.Runtime, *fakeFriends, *Server) {
 	return rt, fake, New(rt, fake, nil)
 }
 
-// sink collects the lines a queue writes.
+// sink collects the lines a queue writes; cleanup stops and joins both workers.
 func sink(t *testing.T) (*queue, <-chan string) {
 	t.Helper()
 	server, client := net.Pipe()
 	q := newQueue(server)
-	go q.run()
 	lines := make(chan string, 16)
-	go func() {
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(q.run)
+	wg.Go(func() {
 		defer close(lines)
 		for {
 			head := make([]byte, 2)
@@ -57,11 +60,21 @@ func sink(t *testing.T) (*queue, <-chan string) {
 				return
 			}
 			for _, line := range decoded {
-				lines <- line
+				select {
+				case lines <- line:
+				case <-stop:
+					return
+				}
 			}
 		}
-	}()
-	t.Cleanup(func() { client.Close(); server.Close() })
+	})
+	t.Cleanup(func() {
+		close(stop)
+		q.close()
+		client.Close()
+		server.Close()
+		wg.Wait()
+	})
 	return q, lines
 }
 
@@ -129,17 +142,22 @@ func TestBacklogOverflowDisconnects(t *testing.T) {
 }
 
 func TestIdleConnectionsArePingedThenClosed(t *testing.T) {
-	saved := PingAfter
-	PingAfter = 50 * time.Millisecond
-	defer func() { PingAfter = saved }()
 	_, _, srv := newServer()
+	srv.pingIdle = 50 * time.Millisecond
 	server, client := net.Pipe()
 	done := make(chan struct{})
 	go func() {
 		srv.ServeConn(context.Background(), server)
 		close(done)
 	}()
-	defer client.Close()
+	t.Cleanup(func() {
+		client.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("ServeConn did not return")
+		}
+	})
 	client.SetReadDeadline(time.Now().Add(3 * time.Second))
 	head := make([]byte, 2)
 	_, err := io.ReadFull(client, head)
@@ -152,5 +170,69 @@ func TestIdleConnectionsArePingedThenClosed(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		require.FailNow(t, "idle connection kept")
+	}
+}
+
+// blockingIgnores holds the ignore lookup until release is closed.
+type blockingIgnores struct {
+	*storage.Memory
+	entered, release chan struct{}
+}
+
+func (b blockingIgnores) Ignoring(context.Context, string, []string) (map[string]bool, error) {
+	close(b.entered)
+	<-b.release
+	return map[string]bool{}, nil
+}
+
+func TestPrivateMessageRechecksTheSenderAfterTheIgnoreLookup(t *testing.T) {
+	for name, signOut := range map[string]bool{"signed in": false, "signed out during lookup": true} {
+		t.Run(name, func(t *testing.T) {
+			rt, fake, srv := newServer()
+			store := blockingIgnores{storage.NewMemory(), make(chan struct{}), make(chan struct{})}
+			srv.store = store
+			senderOut, senderLines := sink(t)
+			recipientOut, recipientLines := sink(t)
+			sender := &client{out: senderOut, log: rt.Log, peer: "192.0.2.5", nick: "psender", user: "Sender",
+				hasNick: true, hasUser: true, registered: true, channels: map[string]bool{}}
+			recipient := &client{out: recipientOut, log: rt.Log, peer: "192.0.2.6", nick: "precipient", user: "Recipient",
+				hasNick: true, hasUser: true, registered: true, channels: map[string]bool{}}
+			rt.Mu.Lock()
+			srv.clients["psender"], srv.clients["precipient"] = sender, recipient
+			fake.hosts["sender"], fake.hosts["recipient"] = sender.peer, recipient.peer
+			rt.Mu.Unlock()
+			result := make(chan bool, 1)
+			go func() {
+				rt.Mu.Lock()
+				defer rt.Mu.Unlock()
+				result <- srv.dispatch(context.Background(), sender, "PRIVMSG", []string{"precipient", "invite"})
+			}()
+			select {
+			case <-store.entered:
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "ignore lookup not reached")
+			}
+			if signOut {
+				rt.Mu.Lock()
+				delete(fake.hosts, "sender")
+				service.Publish(rt, friends.SignedOut, "sender")
+				rt.Mu.Unlock()
+				require.Equal(t, "ERROR :Closing link (tubisoft: signed out)", next(t, senderLines))
+			}
+			close(store.release)
+			select {
+			case keep := <-result:
+				require.Equal(t, !signOut, keep, "dispatch result")
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "PRIVMSG not handled")
+			}
+			rt.Mu.Lock()
+			srv.send(recipient, "MARKER")
+			rt.Mu.Unlock()
+			if !signOut {
+				require.Equal(t, ":psender!psender@tubisoft PRIVMSG precipient :invite", next(t, recipientLines))
+			}
+			require.Equal(t, "MARKER", next(t, recipientLines), "message delivered after the sender signed out")
+		})
 	}
 }

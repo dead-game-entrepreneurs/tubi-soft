@@ -40,8 +40,8 @@ func proxyClient(h *titletest.Harness) *servicetest.Client {
 	return c
 }
 
-// redeemTicket runs GR2's proxy selection, login, redirect and ticket on an
-// already signed-in wait connection, returning the ticket's proxy session.
+// redeemTicket runs GR2's proxy selection, login, redirect and ticket on a signed-in
+// wait connection; other, if set, is a second proxy runtime that must reject the ticket.
 func redeemTicket(t *testing.T, h *titletest.Harness, wait *servicetest.Client, account string, other *titletest.Harness) *servicetest.Client {
 	t.Helper()
 	address := strs(servicetest.WaitHost, strconv.Itoa(servicetest.WaitPort))
@@ -135,7 +135,8 @@ func TestOneStoreAuthenticatesBothGamesButHandoffsDoNotCrossTitles(t *testing.T)
 	wait.Expect(0x3a)
 	// GR2 looks up ladderquery, selects a proxy, verifies the account grant,
 	// redirects, then redeems a ticket.
-	ranking := redeemTicket(t, g, wait, "SharedFixture", x)
+	// A second GR2 runtime on the same store runs the proxy but has its own tickets.
+	ranking := redeemTicket(t, g, wait, "SharedFixture", titletest.New(t, gr2.Definition(), store))
 	wait.Send(0xcc, gs.L(gs.S("3"), gs.S("1")))
 	wait.SendEmpty(0x3a)
 	wait.Expect(0x3a)

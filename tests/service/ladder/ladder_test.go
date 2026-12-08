@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -346,14 +347,16 @@ func testSchema(t *testing.T, l *ladder.Ladder, s store) {
 		_, err := ladder.Parse(raw)
 		require.ErrorIs(t, err, ladder.ErrInvalid, "accepted %s", raw)
 	}
-	for _, raw := range []string{`{`, `{"schema":"one","schema":"two"}`, `[]`, `{"kills":NaN}`, `{} {}`, "\xff"} {
+	for _, raw := range []string{`{`, `[]`, `{"kills":NaN}`, `{} {}`, "\xff"} {
 		_, err := ladder.Parse([]byte(raw))
 		require.ErrorIs(t, err, ladder.ErrInvalid, "accepted %q", raw)
 	}
-	// Duplicate fields are refused at any depth.
+	// Duplicate fields are refused at any depth, even when the last copy is valid.
 	raw := encode(t, document(t, report()))
+	_, err := ladder.Parse([]byte(`{"schema":"one",` + string(raw[1:])))
+	require.ErrorIs(t, err, ladder.ErrInvalid, "duplicate schema accepted")
 	nested := []byte(string(raw[:len(raw)-1]) + `,"players":[]}`)
-	_, err := ladder.Parse(nested)
+	_, err = ladder.Parse(nested)
 	require.ErrorIs(t, err, ladder.ErrInvalid, "duplicate players accepted")
 	require.Empty(t, board(t, l, "GHOSTRECON2PS2", "", 100, 0))
 	// The valid document parses to the fixture's normalized form; a draw is null.
@@ -413,4 +416,40 @@ func TestCanonicalMatchesPython(t *testing.T) {
 		`{"account":null,"slot":1,"stats":{"deaths":1,"hits":5,"kills":1,"play_ms":1000,"rounds_won":0,"shots":4,"suicides":0,"team_kills":0},"team":3}],` +
 		`"product":"GHOSTRECON2PS2","ranked":false,"round":1,"schema":"tubisoft-match-result-v1","winner":null,"worker":"fixture-worker"}`
 	require.Equal(t, want, string(value.Canonical()))
+}
+
+// Go's decoder turns an unpaired UTF-16 surrogate escape into U+FFFD, a
+// different account name; Python's store refused it (400).
+func TestUnpairedSurrogateEscapesAreRefused(t *testing.T) {
+	raw := string(encode(t, document(t, report())))
+	require.Contains(t, raw, `"First"`)
+	for _, account := range []string{`\ud800`, `\udc00irst`, `F\ud800A`, `F\ud83dx`, `\ude00\ud83d`} {
+		doc := strings.Replace(raw, `"First"`, `"`+account+`"`, 1)
+		_, err := ladder.Parse([]byte(doc))
+		require.ErrorIs(t, err, ladder.ErrInvalid, "accepted %s", account)
+	}
+	for account, want := range map[string]string{`F😀`: "f😀", `F�`: "f�", `F\\ud800`: `f\ud800`} {
+		doc := strings.Replace(raw, `"First"`, `"`+account+`"`, 1)
+		parsed, err := ladder.Parse([]byte(doc))
+		require.NoError(t, err, "refused %s", account)
+		require.Equal(t, want, parsed.Players[0].Account, "account %s", account)
+	}
+}
+
+// A parsed report's folded account may be longer than its 128-character
+// spelling; recording it checks the account, not the length again.
+func TestRecordAcceptsAParsedAccountThatFoldsLonger(t *testing.T) {
+	l, _ := newStore(t, false, "First", "Second")
+	doc := document(t, report())
+	doc["players"].([]any)[0].(map[string]any)["account"] = strings.Repeat("ß", 65)
+	parsed, err := ladder.Parse(encode(t, doc))
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("ss", 65), parsed.Players[0].Account)
+	_, err = l.Record(context.Background(), parsed)
+	require.ErrorIs(t, err, ladder.ErrUnknownAccount)
+	// A typed report is still held to 128 characters.
+	typed := report()
+	typed.Players[0].Account = strings.Repeat("s", 129)
+	_, err = l.Record(context.Background(), typed)
+	require.ErrorIs(t, err, ladder.ErrInvalid)
 }

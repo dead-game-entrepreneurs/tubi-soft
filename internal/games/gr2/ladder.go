@@ -1,15 +1,7 @@
 package gr2
 
-// Opt-in GR2 named-player ranking tables over the shared raw statistics
-// (the Python service's games/gr2_ladder.py), used when
-// TUBISOFT_NATIVE_RANKINGS=1.
-//
-// Original table/column contract: 4f4fd0, 406130, 4057c0, 4071e0..4073e0.
-// Tubisoft policy: SCORE is team wins; GRADE remains zero (no recovered skill
-// formula). COUNTRY/COUNTRY_ID are empty/zero, with no geolocation or country
-// data. Only the observed named-alias selector 4 is implemented; other
-// selections keep their original empty-success path until their semantics
-// are verified.
+// Opt-in GR2 named-player ranking tables over shared raw statistics (TUBISOFT_NATIVE_RANKINGS=1).
+// See docs/shared-ladder.md#board-policy-and-native-gr2-adapter.
 
 import (
 	"context"
@@ -44,9 +36,8 @@ func knownColumn(name string) bool {
 	return false
 }
 
-// StoreRankingTable answers a ranking query from the native ranking store.
-// It reuses RankingTable's exact product/version/query validation, and
-// answers RankingTable's empty table for anything but named aliases.
+// StoreRankingTable answers a ranking query from the native ranking store, with RankingTable's
+// validation and its empty table for anything but named aliases.
 func StoreRankingTable(ctx context.Context, info game.Info, fields []gs.Value, store proxy.RankingStore) ([]gs.Value, error) {
 	empty, err := RankingTable(info, fields)
 	if err != nil {

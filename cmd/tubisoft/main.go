@@ -9,10 +9,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net"
+	"net/netip"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -39,7 +38,11 @@ func main() {
 	healthcheck := flag.Bool("healthcheck", false, "check the local bootstrap listener and exit")
 	flag.Parse()
 	if *healthcheck {
-		if err := gsconnect.Healthcheck(healthAddress(), 3*time.Second); err != nil {
+		addr, err := healthAddress()
+		if err == nil {
+			err = gsconnect.Healthcheck(addr, 3*time.Second)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -59,13 +62,24 @@ func main() {
 	log.Info("starting", "titles", slugs, "log_level", cfg.LogLevel.String())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	store, err := storage.OpenPostgres(ctx, cfg.DatabaseURL)
-	if err != nil {
+	// Bound only the startup work (a held migration lock waits otherwise);
+	// serving keeps ctx.
+	startup, cancelStartup := context.WithTimeout(ctx, databaseStartupTimeout)
+	defer cancelStartup()
+	store, err := storage.OpenPostgres(startup, cfg.DatabaseURL)
+	switch {
+	case errors.Is(err, storage.ErrDatabaseURL):
+		log.Error("database configuration invalid", "reason", "TUBISOFT_DATABASE_URL does not parse")
+		os.Exit(2)
+	case err != nil && startup.Err() == context.DeadlineExceeded:
+		log.Error("database unavailable", "reason", "not ready within "+databaseStartupTimeout.String())
+		os.Exit(1)
+	case err != nil:
 		log.Error("database unavailable", "err", err)
 		os.Exit(1)
 	}
 	defer store.Close()
-	pemKey, err := store.RouterKey(ctx, func() ([]byte, error) {
+	pemKey, err := store.RouterKey(startup, func() ([]byte, error) {
 		key, err := gs.GenerateKey(rand.Reader, gs.RouterKeyBits)
 		if err != nil {
 			return nil, err
@@ -81,6 +95,7 @@ func main() {
 		log.Error("router key invalid", "reason", "not a 512-bit RSA key", "err", err)
 		os.Exit(1)
 	}
+	cancelStartup()
 	err = server.Run(ctx, server.Options{Config: cfg, Titles: titles, Store: store, Key: key, Log: log})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("server failed", "err", err)
@@ -89,16 +104,18 @@ func main() {
 	log.Info("stopped")
 }
 
-// healthAddress is the bootstrap listener without loading the full
-// configuration (which needs the database URL).
-func healthAddress() string {
-	host := os.Getenv("TUBISOFT_HTTP_BIND")
-	if host == "" || host == "0.0.0.0" {
-		host = "127.0.0.1"
+// databaseStartupTimeout bounds connecting, migrating and loading the router key.
+const databaseStartupTimeout = time.Minute
+
+// healthAddress is the bootstrap listener, read without the full configuration
+// (which needs the database URL); a wildcard bind is probed on loopback.
+func healthAddress() (string, error) {
+	bind, port, err := app.HTTPEndpoint(os.LookupEnv)
+	if err != nil {
+		return "", err
 	}
-	port := 8080
-	if value, err := strconv.Atoi(os.Getenv("TUBISOFT_HTTP_PORT")); err == nil {
-		port = value
+	if bind.IsUnspecified() {
+		bind = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	}
-	return net.JoinHostPort(host, strconv.Itoa(port))
+	return netip.AddrPortFrom(bind, uint16(port)).String(), nil
 }

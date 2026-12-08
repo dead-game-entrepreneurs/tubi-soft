@@ -11,7 +11,7 @@ message service: each packet is one RFC 1459 line in a GS Blowfish payload
 under a fixed key, after a 2-byte big-endian length, and every server line ends
 with CRLF and a NUL. Only players signed in to the [friends](friends.md)
 service, from the same address, may log in, and only with their own IRC ID.
-Logs never carry names or text.
+Logs carry account names and nicks, never message text.
 
 ## Connection flow
 

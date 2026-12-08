@@ -27,7 +27,7 @@ Settings added:
 
 | Setting | Meaning |
 | --- | --- |
-| `TUBISOFT_DATABASE_URL` | PostgreSQL connection URL; Compose builds it from `POSTGRES_PASSWORD` and `TUBISOFT_PG_PORT` |
+| `TUBISOFT_DATABASE_URL` | PostgreSQL connection URL; Compose builds it from `TUBISOFT_PG_PORT` and passes `POSTGRES_PASSWORD` as `PGPASSWORD` (a password in the URL overrides it) |
 | `TUBISOFT_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
 | `POSTGRES_PASSWORD`, `TUBISOFT_PG_PORT` | Compose-level database password and loopback port |
 
@@ -41,7 +41,11 @@ Settings whose meaning changed:
 
 Settings removed: `TUBISOFT_HOST_ALIAS`, `TUBISOFT_PUBLISH_IP` (use
 `TUBISOFT_BIND_IP`), `TUBISOFT_STATE_DIR` and `TUBISOFT_HTTP_PUBLISH_PORT` (use
-`TUBISOFT_HTTP_PORT`). All other `TUBISOFT_*` settings kept their names and values.
+`TUBISOFT_HTTP_PORT`). 187's `TUBISOFT_ROD_RELAY_ADVERTISE_IP` and
+`TUBISOFT_ROD_RELAY_BIND_IP` became `TUBISOFT_RELAY_ADVERTISE_IP` and
+`TUBISOFT_RELAY_BIND_IP`, shared by every title's relay; its pool moved from
+UDP 30400-30431 to 32400-32499 and its default mode from `relay` to `adaptive`.
+All other `TUBISOFT_*` settings kept their names and values.
 
 ## Legacy crypto
 

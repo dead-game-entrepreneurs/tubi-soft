@@ -1,8 +1,5 @@
-// Package eib is the Brothers in Arms: Earned in Blood (SLUS-21310) title:
-// Road to Hill 30's composition (internal/games/bia) plus two parent lobbies,
-// skirmish results, its own ladder and chat IDs for the lobby-invitation chat
-// service (internal/service/chat). Addresses refer to MP.SOZ; see
-// docs/games/eib/network.md.
+// Package eib is Brothers in Arms: Earned in Blood (SLUS-21310), built on internal/games/bia.
+// Addresses refer to MP.SOZ; see docs/games/eib/network.md.
 package eib
 
 import (
@@ -28,10 +25,8 @@ const (
 	Skirmish = "skirmish"
 )
 
-// SkirmishLimits bound SubmitMatchResults' (0x004f4af0) eleven skirmish
-// values by field ID. Unused fields are sent as 0. Retail run 7's host sent
-// OBJECTIVES -1; SetMapID stores the scripts' number unchecked, and both
-// players send WIN_STATUS 1 for every finished round (runs 7-9).
+// SkirmishLimits bound SubmitMatchResults' (0x004f4af0) eleven skirmish values by field ID, to the
+// ranges retail runs 6-9 reported. See docs/games/eib/network.md#retail-runs.
 var SkirmishLimits = []bia.Limit{
 	{-1, 9},      // 0 WIN_STATUS_SKR: 1 for a completed round
 	{0, 255},     // 1 MAP_ID_SKR
@@ -81,13 +76,8 @@ var Info = game.Info{
 		"IRCIP0", "IRCPort0"},
 }
 
-// Definition is Road to Hill 30's composition (bia.Services) with Earned in
-// Blood's lobby and match codecs, its ladders, account refusals, IRCIDs as
-// player-info IDs and the chat server. JoinFriend (0x004f0e80) keeps Road to
-// Hill 30's thresholds, and CNatService::CBRequestFinished (0x005d8610)
-// prints the NAT address word byte 3 first, Road to Hill 30's order. A nil
-// env.Store runs without ladders; any other store must implement
-// storage.BIALadders.
+// Definition is bia.Services with Earned in Blood's codecs, ladders, account refusals, chat IDs and
+// chat server; a nil env.Store runs without ladders. See docs/games/eib/network.md#library-layout.
 func Definition() title.Definition {
 	return title.Definition{Info: Info, Build: func(env title.Env) (title.Services, error) {
 		var ladder *Ladder
@@ -132,9 +122,8 @@ func NewLobbyCodec(info game.Info) *LobbyCodec {
 
 func (c *LobbyCodec) LobbyIDs() []string { return append([]string(nil), lobbyIDs...) }
 
-// AccountFailure: GSFAIL with a four-byte reason (callback 0x004fc2c0): 1
-// the name exists, 3 the name is not allowed, 11 the password is not allowed
-// (retail run 15).
+// AccountFailure is GSFAIL with a four-byte reason (callback 0x004fc2c0): 1 name exists, 3 name not
+// allowed, 11 password not allowed. See docs/games/eib/network.md#account-creation-retail-run-1.
 func AccountFailure(messageType int, reason string) []gs.Value {
 	codes := map[string]byte{"duplicate": 1, "username": 3, "password": 11}
 	code, ok := codes[reason]
@@ -144,9 +133,8 @@ func AccountFailure(messageType int, reason string) []gs.Value {
 	return []gs.Value{gs.B([]byte{byte(messageType)}), gs.L(gs.B([]byte{code, 0, 0, 0}))}
 }
 
-// ChatID is the IRCID, the player-info ID (LoginRcv_PlayerInfo 0x004fba00
-// copies 10 bytes): "p" and eight base-32 characters of the name's hash, the
-// player's IRC nick and an invitation's target.
+// ChatID is the IRCID (player-info field 0, copied in 10 bytes by 0x004fba00): "p" and eight
+// base-32 characters of the name's hash. See docs/games/eib/network.md#sign-in.
 func ChatID(name string) string {
 	digest := sha256.Sum256([]byte(storage.Fold(name)))
 	return "p" + strings.ToLower(base32.StdEncoding.EncodeToString(digest[:5]))
@@ -183,9 +171,8 @@ func (c *LobbyCodec) LobbyRecord(lobby string, players int) ([]gs.Value, error) 
 	return record, nil
 }
 
-// Summarize validates operation 30 entries: Versus with eight values, or
-// Skirmish with eleven on one map. Another shape is unsupported (the match
-// service logs it).
+// Summarize validates operation 30 entries: Versus with eight values or Skirmish with eleven on one
+// map; another shape is unsupported (the match service logs it).
 func Summarize(entries []gs.Value) (string, []bia.Player, error) {
 	lengths := map[int]bool{}
 	for _, e := range entries {
@@ -217,9 +204,8 @@ func Summarize(entries []gs.Value) (string, []bia.Player, error) {
 // results.
 type MatchCodec struct{ bia.MatchCodec }
 
-// MatchResultsEvent: operation 71 (LobbyRcv_FinalMatchResults 0x00500440)
-// reads thirteen versus values per player when the game mode is 0, as in
-// Road to Hill 30, and twelve skirmish values otherwise.
+// MatchResultsEvent sends operation 71 (0x00500440): thirteen versus values per player for game
+// mode 0, else twelve skirmish values. See docs/games/eib/network.md#match-results.
 func (MatchCodec) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.Value, changes any) ([]gs.Value, error) {
 	if _, err := bia.Decimal(gs.S(matchID), 0xffffffff); err != nil {
 		return nil, err

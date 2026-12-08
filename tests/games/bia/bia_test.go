@@ -396,7 +396,8 @@ func TestRoomDataChangeAnnouncesTheRoom(t *testing.T) {
 	// The record is the one the lobby lists.
 	titletest.RequireValues(t, []gs.Value{gs.S("53"), gs.L(rid, gs.S("64"), gs.L(groupFields(t, h, room)...))}, event, "room event")
 	for _, subtype := range []int{15, 17, 33} {
-		event, _ := p.RoomUpdateEvent(room, subtype)
+		event, err := p.RoomUpdateEvent(room, subtype)
+		require.NoError(t, err, "event for %d", subtype)
 		require.Nil(t, event, "event for %d", subtype)
 	}
 }

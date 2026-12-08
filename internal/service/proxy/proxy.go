@@ -218,9 +218,12 @@ func (p *Service) directory(s *service.Session, st *session, h gs.Header, values
 	if err != nil {
 		return service.Close, err
 	}
-	if len(values) > 0 && values[0].Is("2") {
-		if err := p.handoffs.AuthorizeLogin(s.Peer, s.User, p.opts.SDKVersion); err != nil {
-			return service.Close, err
+	// Two fields is the operation-plus-list envelope Reply accepted; selection is 2.
+	if len(values) == 2 {
+		if operation, _ := UnsignedValue(values[0], 16); operation == 2 {
+			if err := p.handoffs.AuthorizeLogin(s.Peer, s.User, p.opts.SDKVersion); err != nil {
+				return service.Close, err
+			}
 		}
 	}
 	if reply != nil {

@@ -49,9 +49,11 @@ const (
 	maxGrants      = 32
 	maxActive      = 32
 	requestTimeout = 10 * time.Second
-	lingerTimeout  = 500 * time.Millisecond
-	minSecret      = 32
-	maxSecret      = 256
+	// recordTimeout bounds a store write, as the Python store's SQLite lock wait.
+	recordTimeout = 10 * time.Second
+	lingerTimeout = 500 * time.Millisecond
+	minSecret     = 32
+	maxSecret     = 256
 )
 
 // Grant is one worker's private credential and product scope. Its secret is
@@ -108,14 +110,7 @@ func uniqueGrants(grants []Grant) bool {
 // relative to the keyring's directory; the key is the file's content without
 // surrounding ASCII whitespace. Worker names and secrets must be unique.
 func LoadGrants(path string) ([]Grant, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if st.Size() > maxKeyring {
-		return nil, errors.New("worker keyring too large")
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := readLimited(path, maxKeyring, "worker keyring")
 	if err != nil {
 		return nil, err
 	}
@@ -146,14 +141,7 @@ func LoadGrants(path string) ([]Grant, error) {
 		if !filepath.IsAbs(keyFile) {
 			keyFile = filepath.Join(base, keyFile)
 		}
-		kst, err := os.Stat(keyFile)
-		if err != nil {
-			return nil, err
-		}
-		if kst.Size() > maxKeyFile {
-			return nil, errors.New("worker key too large")
-		}
-		secret, err := os.ReadFile(keyFile)
+		secret, err := readLimited(keyFile, maxKeyFile, "worker key")
 		if err != nil {
 			return nil, err
 		}
@@ -169,6 +157,31 @@ func LoadGrants(path string) ([]Grant, error) {
 	return grants, nil
 }
 
+// readLimited reads a regular file (symlinks followed) of at most limit bytes,
+// bounding the read itself rather than trusting an earlier Stat.
+func readLimited(path string, limit int64, what string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", what)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("%s too large", what)
+	}
+	return raw, nil
+}
+
 // Recorder stores normalized results (*ladder.Ladder).
 type Recorder interface {
 	Record(ctx context.Context, report ladder.Report) (ladder.Receipt, error)
@@ -180,6 +193,8 @@ type Handler struct {
 	grants []Grant
 	log    *slog.Logger
 	active atomic.Int32
+	// recordTimeout outside tests.
+	recordWait time.Duration
 }
 
 // NewHandler checks the grants (1 to 32, unique names and secrets).
@@ -196,7 +211,7 @@ func NewHandler(store Recorder, grants []Grant, log *slog.Logger) (*Handler, err
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Handler{store: store, grants: slices.Clone(grants), log: log}, nil
+	return &Handler{store: store, grants: slices.Clone(grants), log: log, recordWait: recordTimeout}, nil
 }
 
 // Listen opens the loopback results listener (127.0.0.1:port).
@@ -204,9 +219,8 @@ func Listen(port int) (net.Listener, error) {
 	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 }
 
-// Serve accepts connections on a loopback listener until ctx ends, then
-// closes the listener and waits for requests in progress (each is bounded by
-// its read deadlines). It refuses a listener that is not loopback.
+// Serve accepts on a loopback listener (refusing any other) until ctx ends,
+// then closes it and its connections and waits for their handlers.
 func (h *Handler) Serve(ctx context.Context, listener net.Listener) error {
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok || !addr.IP.IsLoopback() {
@@ -248,9 +262,12 @@ type receiptBody struct {
 	Credited bool `json:"credited"`
 }
 
-// ServeConn handles one connection: one request, one response, close.
+// ServeConn handles one connection: one request, one response, close. Ending
+// ctx closes the connection.
 func (h *Handler) ServeConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	result := outcome{"503 Service Unavailable", map[string]string{"error": "capacity"}}
 	if h.active.Add(1) <= maxActive {
 		var err error
@@ -340,7 +357,9 @@ func (h *Handler) handle(ctx context.Context, conn net.Conn) (outcome, error) {
 			"report_worker", report.Worker, "product", report.Product)
 		return outcome{"403 Forbidden", map[string]string{"error": "worker-scope"}}, nil
 	}
-	receipt, err := h.store.Record(ctx, report)
+	recordCtx, cancel := context.WithTimeout(ctx, h.recordWait)
+	receipt, err := h.store.Record(recordCtx, report)
+	cancel()
 	switch {
 	case errors.Is(err, ladder.ErrConflictingReport):
 		h.log.Warn("round conflict", "worker", report.Worker, "product", report.Product, "match", report.Match,

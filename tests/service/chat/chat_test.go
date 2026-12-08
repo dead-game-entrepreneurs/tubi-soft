@@ -313,3 +313,29 @@ func TestServeAppliesTheAccessPolicy(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-served, context.Canceled, "serve")
 }
+
+func TestServeReturnsAnAcceptFailureWhileAClientIsConnected(t *testing.T) {
+	_, srv := harness(t, nil)
+	listener := servicetest.NewListener()
+	c := &chatClient{t, listener.Dial("192.0.2.5", 30053)}
+	t.Cleanup(func() { c.conn.Close() })
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), listener) }()
+	c.send("PING :x")
+	c.expect(":tubisoft PONG tubisoft :x")
+
+	failure := errors.New("accept failed")
+	listener.Fail(failure)
+	select {
+	case err := <-served:
+		require.ErrorIs(t, err, failure)
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "Serve kept waiting for the connected client")
+	}
+	select {
+	case <-listener.Closed():
+	default:
+		require.FailNow(t, "listener left open")
+	}
+	c.expectClosed()
+}

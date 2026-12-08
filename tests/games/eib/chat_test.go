@@ -1,11 +1,7 @@
 package eib_test
 
-// Earned in Blood's lobby invitations end to end: the assembled title's
-// router and friends service sign players in, and the real chat service
-// (internal/service/chat) serves them on a loopback listener, as
-// internal/server binds it when Services.Chat is set. Ports
-// TestSignedInFriendsExchangeALobbyInvitation of internal/irc; the chat
-// service's own tests cover reconnects and the access policy.
+// Earned in Blood's lobby invitations end to end through the real chat service.
+// tests/service/chat covers reconnects and the access policy.
 
 import (
 	"context"

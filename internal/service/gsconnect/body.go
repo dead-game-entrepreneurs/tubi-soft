@@ -7,11 +7,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
 )
 
-// Body is a title's gsinit.php body: the router address and port, the
-// launcher port, then the NAT address and port when both are set, then the
-// chat (IRC) address and port when chatPort is also set, as key=value lines under
-// the title's optional INI section, in its key dialect (Info.BootstrapKeys,
-// or game.DefaultBootstrapKeys). Values without a key are left out.
+// Body is a title's gsinit.php body, keyed in game.Info.BootstrapKeys order;
+// see docs/services/gsconnect.md#the-bootstrap-body.
 func Body(info *game.Info, address string, routerPort, launcherPort int, natAddress string, natPort, chatPort int) []byte {
 	keys := info.BootstrapKeys
 	if keys == nil {

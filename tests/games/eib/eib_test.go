@@ -571,7 +571,8 @@ func TestSkirmishResultsGoToTheGameModeBoard(t *testing.T) {
 	for i, b := range []int{0, 1, 11, 22, 35, 41} {
 		require.Equal(t, []string{"", "COMPLETION", "TIME", "DEF_KILLS", "COMPLETION", ""}[i], eib.BoardStatistic(b), "statistic %d", b)
 	}
-	board, _ = l.SkirmishBoard(ctx, 1)
+	board, err := l.SkirmishBoard(ctx, 1)
+	require.NoError(t, err, "map 1 board")
 	require.Empty(t, board, "map 1 board")
 	// Without a usable mode the results' MAP_ID names the board.
 	record(t, l, "99", entries...)

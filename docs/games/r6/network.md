@@ -129,6 +129,12 @@ succeeds, and otherwise stores −10. The LADDER stage of `0x00541c70` tolerates
 list and the three type-2 entries (`0x00485760`, `0x00485810`). Parser
 `0x00485250` reads row 0 and needs `ALIAS` (string) and `LEVEL` (integer).
 
+Serializer `0x004379d0` copies the product with `0x00427d30`. Of the two
+unsigned values after it, the second (the query's fourth value) is the
+ladder index. The selection setters are type 1 `[alias, count]` (`0x00427910`), type 2 `[aliases]`
+(`0x00427a00`) and type 3 `[start, count]` (`0x00427b20`). The transport
+envelope is the shared SDK form.
+
 Deserializer `0x0043d330` reads `["1", [query-id, total, columns, rows]]`.
 Each column is a two-string list (field name ≤ 128 bytes, second name ≤ 32
 bytes). The first string is the lookup key (`0x0043d190`). Each row is a list
@@ -155,6 +161,10 @@ in `a3`; completion readers check the envelope with `0x00415d50`/`0x00415da0`.
 | 12 create | `0x00417dd0` | 11 values incl. two binaries | `0x0041ba60` |
 | 8 leave, 9 refresh | `0x00417c00`, `0x004197e0` | group ID / group, number | `0x0041dd10`, `0x0041a2c0` |
 
+After joining the parent, `0x004013a0` publishes 0x18 bytes of its GS
+player record as operation 42 (through `0x0040b4a0` → `0x00419980`) and
+marks completion at offset `0x184`.
+
 Other issued operations: 10, 15, 17, 30, 31, 33, 34, 35, 44, 45, 70. The
 profile now accepts the public parent join (`["1", ""]` reply) and the 24-byte
 player record. Game-room create and join (12, 24) remain unsupported. Note that
@@ -164,8 +174,9 @@ Chaos Theory does, in addition to the launcher `0xd5` path below.
 ### Lobby player count
 
 In the twenty-second run, the lobby list did not count a player who joined
-the Rainbow Six 3 lobby. Folder reader `0x00416f00` reads 14 fields. Its
-last three numbers line up with fields 11–13 of the 20-field game record
+the Rainbow Six 3 lobby. Folder reader `0x00416f00` reads 14 fields: u32
+ID, name (33 bytes), four numbers, u32, strings of 16, 132 and 99 bytes,
+binary data, then three numbers. Its last three numbers line up with fields 11–13 of the 20-field game record
 (`0x00416c20`), where field 12 is the limit and field 13 the current
 players. The parent record always sent 0 there. Member events
 (`0x004034a0`) count players only for games (IDs ≤ 0), so they never change
@@ -195,7 +206,9 @@ maximum of 5.
 Reader `0x0041ba60` expects `["38", ["12", [room-id, text, parent-id]]]`;
 `0x004284f0` files the new room under that parent. A failure (`39`) carries
 the error text at the same index. Owner operations 15, 17, 30, 31 and 33 each
-have a reader that only checks the envelope and reads the room ID.
+have a reader that only checks the envelope and reads the room ID (15:
+`0x0041f1e0`, 17: `0x0041c0a0`, 30: `0x0041e8c0`, 31: `0x0041e420`, 33:
+`0x0041f680`).
 
 `tubisoft` now creates an active room for the creating lobby connection
 (with the creator's group type), answers the owner's join (`[room-id, ""]`, reader `0x0041ab90`), withholds
@@ -207,8 +220,10 @@ rejected.
 The fourth run showed the owner sending `0xd1 ["34", [room-id]]` about three
 seconds after creating its room, while the match loaded. Operations 34, 35,
 44, 45 and 70 (senders `0x00419440`, `0x00419270`, `0x004184b0`,
-`0x00418320`, `0x00418640`) carry only the room ID and have no completion
-reader. Rejecting 34 had closed the owner's lobby connection and removed the
+`0x00418320`, `0x00418640`) carry only the room ID. 44 follows operation
+62 (`0x00402100`); the round-end handler `0x00475e50` sends 70
+(`0x004020c0`) and, from the owner, 45 (`0x00402860`). Only 45 has a
+completion reader (see Match start and results). Rejecting 34 had closed the owner's lobby connection and removed the
 room before a second PC could list it. The profile now accepts these reports
 without a reply. In that run every client also appeared from the same source
 address, because Docker's port forwarding replaced the real client addresses;
@@ -592,7 +607,8 @@ service:
   the records (`+0x200`), and merges them into the per-player statistics
   (`0x00400e10`). It then completes the results request (`+0x17c`) that
   `0x00401130` reset before each submission. The merge copies the first
-  12 values and adds value 0 to the player's level for the room's ladder
+  12 values (0x30 bytes, whatever the count) into the player's entry in
+  the statistics list (`+0x1c8`, at `+0x24`) and adds value 0 to the player's level for the room's ladder
   (`+0x1f8`), clamped to 0–15. `0x00400ae0` then copies the levels to the
   lobby member (`+0x12c`). Value 0 is therefore a level change.
 - The owner's operation 45 (`0x00402860`, round end) leaves a request
@@ -651,8 +667,8 @@ the built-in text, and a single space blanks it. Other profiles use the same
 
 Ubisoft's server computed `RATING` and `LEVEL`, and the game does not
 contain that formula. At the project owner's request, R6 now uses
-Tubisoft's own Elo rating (`internal/games/r6/ladder.go`). It is not the
-original formula.
+Tubisoft's own Elo rating (`internal/games/r6/ladder.go`, ported from the
+Python service's `games/r6_ladder.py`). It is not the original formula.
 
 Ranking queries: `0x00427770` stores the query's fourth value (`+0x30`),
 which is the ladder index. Sign-in asks for ladders 0–3, and for `LEVEL`
@@ -678,7 +694,10 @@ Recording:
   report with a negative or non-decimal value, or one above a field's bound,
   is rejected before anything is rated, stored or broadcast, and the
   connection is closed. The bounds are 255 for the team, 9,999 for each kill,
-  death and team-kill count, and 86,400 seconds (`r6_ladder.FIELD_LIMITS`).
+  death and team-kill count, and 86,400 seconds (`fieldLimits`). They are
+  far above any real round (61 retail reports never exceeded a few
+  hundred) and keep a forged report from swamping the stored counters and
+  ratings.
 - Only players who were in the room at some point since the match's
   operation 17 can be rated. An entry naming anyone else is dropped from the
   stored results and the operation 71 broadcast. A player who leaves
@@ -690,7 +709,7 @@ Recording:
 - A round that is abandoned (a new operation 17 with no operation 45, or
   the room removed first) is not recorded. Its match ID, mode and latest
   results are dropped with it, so abandoned rounds leave no state behind
-  (`RoomRegistry.forget_match`).
+  (`match.Service.Forget`).
 - Each player with an account gets a row on the mode's ladder and on
   ladder 0 (table `r6_ladder` in the account database). The row holds the
   rating, the counters (frag score, kills, deaths, team kills, rounds, team
@@ -706,7 +725,7 @@ Rating:
 - Every pair of rated players in a match is one Elo game. The expected
   score is 1 / (1 + 10^((opponent - player) / 400)).
 - A player's change is K × (sum of score − expected) ÷ the number of
-  opponents, rounded.
+  opponents, rounded half to even.
 - Sharpshooter compares frag scores (kills − team kills).
 - Survival ranks surviving first, then frag score.
 - Team Survival compares only players on opposite teams, using the round's
@@ -754,7 +773,7 @@ gave the values: for example "NoLimit" `nll` 0, Canada `ca` 153, Germany
 French territories share 189. Operation `0x62` stores the code
 (`0x005140e0`). Ladder rows carry the ID, which `0x00513eb0` maps back to a
 name (rank screens `0x00529460` and `0x005298e0`; an unknown ID shows the
-default). `r6_ladder.COUNTRY_IDS` holds the code-to-ID table, and
+default). `CountryIDs` (`internal/games/r6/countries.go`) holds the code-to-ID table, and
 `COUNTRY_ID` is filled from it.
 
 The ladder query handler `0x00518af0` adds a filter when a country other
@@ -934,8 +953,9 @@ are created through lobby operation 12, and parent members are announced with
 operations 50 and 51. Guests join with operation 24. Two retail clients have
 hosted and joined games in both directions, played rounds, and had results
 recorded on the Tubisoft ladder. The friends, messages, ignore list and
-country settings work too. Gameplay is relayed for everyone by default (see
-Connectivity). Remaining limitations: tests used two players on PCSX2; the DEDICATE stages are untraced; the lobby player count is not pushed
+country settings work too. Gameplay uses adaptive relay by default: direct
+first, relayed after a failed direct attempt; `TUBISOFT_R6_RELAY_MODE=relay`
+relays everyone (see Connectivity). Remaining limitations: tests used two players on PCSX2; the DEDICATE stages are untraced; the lobby player count is not pushed
 live; and ratings use Tubisoft's own Elo formula, not Ubisoft's.
 
 R6 needs no Compose overlay. `compose.yaml` passes the R6 settings through;

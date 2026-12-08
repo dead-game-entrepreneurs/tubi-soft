@@ -255,3 +255,44 @@ func TestAdaptiveKeepsPlayersDirectUntilAFailureIsRecorded(t *testing.T) {
 	forced := newTextHarness(t, nil)
 	require.Equal(t, relay.ModeRelay, forced.relay.Mode())
 }
+
+// An owner that proves a new mapping retires the lease its relayed room
+// advertises; the room moves to the new lease and is announced again.
+func TestRelayedRoomFollowsItsOwnersReplacementLease(t *testing.T) {
+	for name, adaptive := range map[string]*relay.Adaptive{"forced": nil, "adaptive": {ConnectTimeout: 10 * time.Second}} {
+		t.Run(name, func(t *testing.T) {
+			h := newTextHarness(t, adaptive)
+			host := h.member("Host", "192.0.2.10")
+			proof := func(port int) []byte {
+				mapped, ok := h.relay.Observe(nat.Request{Username: host.Name, Product: rod.Info.Product,
+					SDK: rod.Info.SDKVersion}, endpoint(host.Address, port))
+				require.True(t, ok)
+				return textInfo(true, mapped.String())
+			}
+			info, err := h.relay.Confirm(relaytest.Peer(host), proof(41000))
+			require.NoError(t, err)
+			host.Info = info
+			room := h.room(-1, host, host)
+			if adaptive != nil {
+				// Stands for an earlier direct failure: the room stays relayed.
+				room.PublicAddress = textRelay
+			}
+			require.NoError(t, h.relay.Room(room))
+			require.True(t, room.Relayed())
+			old, _ := strconv.Atoi(room.GamePort)
+			require.Empty(t, h.lobby.Relayed)
+
+			info, err = h.relay.Confirm(relaytest.Peer(host), proof(41001))
+			require.NoError(t, err)
+			host.Info = info
+			leased, _ := h.relay.Lease(old)
+			require.False(t, leased, "old lease kept")
+			require.NotEqual(t, strconv.Itoa(old), room.GamePort, "room kept the retired lease port")
+			current, _ := strconv.Atoi(room.GamePort)
+			_, confirmed := h.relay.Lease(current)
+			require.True(t, confirmed, "room names an unconfirmed lease")
+			require.Equal(t, "host="+textRelay+":"+room.GamePort, string(room.Info))
+			require.Equal(t, []*lobby.Room{room}, h.lobby.Relayed, "room not announced again")
+		})
+	}
+}

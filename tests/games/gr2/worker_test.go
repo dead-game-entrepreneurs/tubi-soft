@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -99,6 +100,9 @@ func removals(h *titletest.Harness) *[]int {
 
 func u32(b []byte, offset int) uint32 { return binary.LittleEndian.Uint32(b[offset:]) }
 
+// mapName is the canonical name for selector index, built apart from gr2.MapIDs.
+func mapName(index int) string { return fmt.Sprintf("st%02d_map", index+1) }
+
 func TestRoundReportIsScopedToGR2AndTheJoinedDedicatedRoom(t *testing.T) {
 	path := workerPath(t)
 	writeRecord(t, path, workerRecord(100, nil))
@@ -150,7 +154,7 @@ func TestAllOriginalMapSelectorsEncodeWithoutChangingModeOrEndpoint(t *testing.T
 		if index == 9 {
 			mode = "team-survival"
 		}
-		payload, err := gr2.GameDescription("192.0.2.1", 3659, make([]byte, 84), gr2.MapIDs[index], mode)
+		payload, err := gr2.GameDescription("192.0.2.1", 3659, make([]byte, 84), mapName(index), mode)
 		require.NoError(t, err)
 		wantMode := uint32(1)
 		if index == 9 {
@@ -183,7 +187,7 @@ func TestMapChangeRefreshesDescriptionInPlaceWithoutDroppingMembers(t *testing.T
 		if index == 9 {
 			mode = "team-survival"
 		}
-		writeRecord(t, path, workerRecord(100, map[string]any{"map": gr2.MapIDs[index], "mode": mode}))
+		writeRecord(t, path, workerRecord(100, map[string]any{"map": mapName(index), "mode": mode}))
 		refreshed := children(t, h)[0].Items
 		require.Equal(t, first[2].Text, refreshed[2].Text, "room ID changed")
 		require.Contains(t, room.Members, member, "member dropped")
@@ -336,42 +340,44 @@ func TestNativeCountsWorkerRestartsAndExpiryRemoveRooms(t *testing.T) {
 	require.Equal(t, []int{firstID, secondID}, *removed, "expiry removals")
 }
 
+// poll runs PollDedicated until the test ends.
+func poll(t *testing.T, h *titletest.Harness, interval time.Duration) <-chan struct{} {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		h.Title.Lobby.PollDedicated(ctx, interval)
+		close(done)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return done
+}
+
 func TestPollingRemovesAnExpiredRoom(t *testing.T) {
 	path := workerPath(t)
-	writeRecord(t, path, workerRecord(float64(time.Now().UnixNano())/1e9, nil))
-	h := newHarness(t, path)
+	writeRecord(t, path, workerRecord(100, nil))
+	now := 100.0
+	h := registry(t, path, &now)
 	removed := make(chan int, 1)
 	h.Locked(func() {
 		service.Subscribe(h.RT, lobby.RoomRemoved, func(r *lobby.Room) { removed <- r.ID })
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		h.Title.Lobby.PollDedicated(ctx, 10*time.Millisecond)
-		close(done)
-	}()
+	poll(t, h, 10*time.Millisecond)
 	require.Eventually(t, func() bool {
 		var list []gs.Value
 		var err error
 		h.Locked(func() { list, err = h.Title.Lobby.Children("") })
 		return err == nil && len(list) == 1
 	}, 3*time.Second, 5*time.Millisecond, "worker room never appeared")
-	require.NoError(t, os.Remove(path))
+	// The file stays; only the poller sees the record age past MaxWorkerAge.
+	h.Locked(func() { now += gr2.MaxWorkerAge.Seconds() + 1 })
 	select {
 	case <-removed:
 	case <-time.After(3 * time.Second):
 		require.Fail(t, "poller did not remove the room")
 	}
-	cancel()
-	<-done
 
 	// Without a worker directory there is nothing to poll.
-	plain := titletest.New(t, gr2.Definition(), nil)
-	finished := make(chan struct{})
-	go func() {
-		plain.Title.Lobby.PollDedicated(context.Background(), time.Millisecond)
-		close(finished)
-	}()
+	finished := poll(t, titletest.New(t, gr2.Definition(), nil), time.Millisecond)
 	select {
 	case <-finished:
 	case <-time.After(3 * time.Second):
@@ -381,9 +387,9 @@ func TestPollingRemovesAnExpiredRoom(t *testing.T) {
 
 func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 	path := workerPath(t)
-	wall := func() float64 { return float64(time.Now().UnixNano()) / 1e9 }
-	writeRecord(t, path, workerRecord(wall(), nil))
-	h := newHarness(t, path)
+	writeRecord(t, path, workerRecord(100, nil))
+	now := 100.0
+	h := registry(t, path, &now)
 	product := gr2.Info.Product
 	client := h.PlainLobbyLogin("192.0.2.50", "Fixture", strs("1", "1.0", "", "0")...)
 	client.Send(0xd1, gs.S("23"), gs.L(strs("1", "", "0")...))
@@ -457,7 +463,7 @@ func TestGameListingJoinEndpointAndExpiryRetainGSSession(t *testing.T) {
 	// A worker expiry/restart can race the client's last one-way game/round
 	// report. It must not force a new account sign-in.
 	report(client, roomID, "34", "70")
-	writeRecord(t, path, workerRecord(wall(), map[string]any{"run_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}))
+	writeRecord(t, path, workerRecord(100, map[string]any{"run_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}))
 	var newID string
 	if list := children(t, h); len(list) == 1 {
 		newID = list[0].Items[2].Text

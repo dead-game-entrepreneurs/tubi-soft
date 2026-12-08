@@ -260,8 +260,8 @@ them. Tubisoft's own rules, chosen by the project owner after retail runs
 
 - WINS and W_RATIO are 0: both players send WIN_STATUS 1 for every
   finished round, won or lost, so a win cannot be told apart (counting
-  completed rounds showed wins nobody had, run 11). PLAYED counts rounds
-  reported.
+  completed rounds showed wins nobody had, run 11). Completed rounds are
+  still stored as wins, but not sent. PLAYED counts rounds reported.
 - P_ALLIES and P_AXIS are rounds played on each side.
 - COMPLETION is the best single-round completion: maps reached (only Tour
   of Duty sends them) or else objectives completed (Objective).

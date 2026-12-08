@@ -21,12 +21,12 @@ The receive loop, retry timer (1 s) and cleanup timer (30 s) take
 | --- | --- | --- |
 | any, from a peer without a session | the router has an unexpired handoff for the source IP (`AnyFor`) | otherwise dropped silently |
 | shorter than the SRP header or over 2,048 bytes, or a declared size larger than the packet | | ignored |
-| SYN | layout matches `srp.SynReply` | SYN-ACK sent; a new session with the client's signature and seed |
+| SYN | layout matches `srp.SynReply` | SYN-ACK sent; a new session with the client's signature and seed. A repeated SYN with the same signature and seed as the peer's logged-in session gets the SYN-ACK again and keeps that session (debug `host handshake repeated`); one with a different signature or seed first ends that session (reason `new-handshake`, removing its room) and then opens the new one |
 | ACK flag | session exists | drops the acknowledged pending notification |
 | FIN | session exists | pure ACK, then the session ends and its room is removed |
 | empty data segment, no ACK flag | session exists | pure ACK (`0xffff` sequence, the peer's segment as ack) |
 | a retransmitted segment (same as the last answered) | | the cached reply is resent |
-| GS `d2` `[user, decimal room ID]` (property 0) | the router has an unexpired handoff for this IP and user, and `Rooms.Activate(id, owner, ip)` returns the room | consumes the handoff, binds the session to the room; reply `26 ["210", ["1", room ID]]` with sender and receiver swapped |
+| GS `d2` `[user, decimal room ID]` (property 0) | the router has an unexpired handoff for this IP and user, and `Rooms.Activate(id, owner, ip)` returns the room | consumes the handoff, binds the session to the room; reply `26 ["210", ["1", room ID]]` with sender and receiver swapped. A refused activation (not the owner, or a forced relay without the owner's lease) gets no reply and leaves the handoff unused, so the host can retry |
 | GS `d1` | the session has a room of this product | `Codec.HostOperation(room, fields)`; nil means unsupported (logged, no reply); otherwise the fields go back as a `26` reply |
 | other GS messages | | ignored |
 
@@ -75,7 +75,7 @@ activates nothing, so every host login is refused.
 | --- | --- |
 | needs (`Handoffs`) | router handoffs: `AnyFor`, `Valid`, `Take` |
 | needs (`Rooms`) | lobby: `Activate`, `Remove`, `ActiveRoom`, `ExpirePending` |
-| provides | implements `lobby.HostChannel` (attached only when the title supplies a codec); `NotifyHost`; in-process harness hooks `Attach`, `Receive`, `AddHostSession`, `HasSession` |
+| provides | implements `lobby.HostChannel` (attached only when the title supplies a codec); `NotifyHost` |
 | attaches (optional) | `Relay` (`HostEvents(room, events)`): every notification passes through it before it is sent, so a relayed guest appears to the host at its relay endpoint ([relay](relay.md)) |
 | subscribes | `lobby.RoomRemoved` while serving: drops the sessions of a room closed through its TCP owner |
 | state | UDP sessions by peer address and port (signature, seed, sequences, cached reply, pending notifications, room), guarded by `Runtime.Mu` |

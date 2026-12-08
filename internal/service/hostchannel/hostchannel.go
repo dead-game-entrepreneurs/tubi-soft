@@ -432,8 +432,17 @@ func (p *Service) receive(packet []byte, peer netip.AddrPort) {
 			log.Debug("host datagram ignored", "reason", "unexpected-syn")
 			return
 		}
-		p.sendTo(reply, peer)
 		w, _ := srp.ParseWindow(packet)
+		if s != nil && s.room != nil {
+			if s.signature == w[1] && s.seed == w[2] {
+				// A retransmitted SYN keeps the logged-in session.
+				p.sendTo(reply, peer)
+				log.Debug("host handshake repeated", "room", s.room.ID)
+				return
+			}
+			p.removeSession(peer, "new-handshake")
+		}
+		p.sendTo(reply, peer)
 		p.sessions[peer] = newSession(w[1], w[2], now)
 		log.Debug("host handshake")
 		return

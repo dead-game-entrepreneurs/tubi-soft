@@ -64,9 +64,9 @@ root filesystem is read-only). The port must differ from the bootstrap and
 game ports; configuration validation refuses an overlap.
 
 The listener always binds `127.0.0.1`. Because the service uses host networking,
-that is the **host's** loopback, not a container-private one: a worker or
-authenticated tunnel endpoint on the same host can reach it, and nothing else
-can. Never expose it as a public account endpoint or forward it through the
+that is the **host's** loopback, not a container-private one: any process on
+the host can connect to it, and only the worker keyring authentication keeps
+other local processes from recording results. Never expose it as a public account endpoint or forward it through the
 public reverse proxy.
 
 The HTTP route is `POST /v1/results` with `Authorization: Bearer <private-key>`.
@@ -101,9 +101,12 @@ docker compose exec game-service /tubisoft-admin ladder -product GHOSTRECON2PS2 
 ```
 
 An experimental native query adapter is separately opt-in:
-`TUBISOFT_NATIVE_RANKINGS=1` (also not passed by `compose.yaml`). Default
+`TUBISOFT_NATIVE_RANKINGS=1` (Compose passes it, default 0). Default
 behavior remains the verified empty-success response. The adapter
-(`internal/games/gr2/ladder.go`) implements only selector 4 (named aliases),
+(`internal/games/gr2/ladder.go`, ported from the Python service's
+`games/gr2_ladder.py`) follows the original table and column contract
+(`0x4f4fd0`, `0x406130`, `0x4057c0`, `0x4071e0`–`0x4073e0`) and implements
+only the observed selector 4 (named aliases),
 ladders 0 (overall), 1 Assault, 2 Sabotage, 3 Onslaught, 4 Team Survival.
 Unsupported selectors/sort/filter/columns keep the empty path. A non-empty
 response returns the recovered nine-column table: GLOBAL_RANK, ALIAS, COUNTRY,

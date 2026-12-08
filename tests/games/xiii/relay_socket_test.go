@@ -352,9 +352,10 @@ func TestForcedRelayLauncherHostGuestAndTwoWayUDP(t *testing.T) {
 	require.NotNil(t, room, "the room survives its guest")
 }
 
-// A launcher host whose registration names a port NAT did not report keeps
-// a direct room (logged room not relayed), as before.
-func TestRegistrationWithoutTheNATPortIsNotRelayed(t *testing.T) {
+// In forced mode a launcher host whose registration names a port NAT did not
+// report is refused at login: its room stays pending and unlisted. A
+// registration of the NAT-reported port then activates relayed.
+func TestForcedRelayRefusesARoomWithoutTheOwnersLease(t *testing.T) {
 	rig := newRelayRig(t)
 	h := rig.h
 	h.CreateAccount("Host", "fixture-password")
@@ -362,19 +363,31 @@ func TestRegistrationWithoutTheNATPortIsNotRelayed(t *testing.T) {
 	l.Handshake()
 	l.SendEncrypted(0x66, strs("Host", "fixture-password", "1.0")...)
 	l.Expect(0x26, gs.B([]byte{0x66}), gs.L(gs.S("")))
-	natLookup(t, rig.nat, loopbackUDP(t), loopbackUDP(t), "Host")
+	hostLease := natLookup(t, rig.nat, loopbackUDP(t), loopbackUDP(t), "Host")
 	l.Send(0xd5, relayRegistration(7777)...)
 	expectRegistered(l, "1000")
 	control := loopbackUDP(t)
 	sendUDP(t, control, finished(t, syn()), rig.host)
 	mustRecvUDP(t, control)
 	sendUDP(t, control, finished(t, hostRequest(0, 0xd2, strs("Host", "1000"))), rig.host)
-	mustRecvUDP(t, control)
+	expectNoUDP(t, control)
 	h.Locked(func() {
-		room := h.Title.Lobby.ActiveRoom(1000)
+		require.Nil(t, h.Title.Lobby.ActiveRoom(1000), "room activated without the relay")
+		require.True(t, h.Title.Router.Handoffs().Valid(loopbackIP, "host"), "refused login consumed the handoff")
+	})
+
+	l.Send(0xd5, relayRegistration(int(hostLease.Port()))...)
+	expectRegistered(l, "1001")
+	sendUDP(t, control, finished(t, hostRequest(1, 0xd2, strs("Host", "1001"))), rig.host)
+	packet, _ := mustRecvUDP(t, control)
+	_, replies := srpFrames(t, packet)
+	require.Len(t, replies, 1, "host login")
+	titletest.RequireValues(t, []gs.Value{gs.S("210"), gs.L(strs("1", "1001")...)}, replies[0], "host login")
+	h.Locked(func() {
+		room := h.Title.Lobby.ActiveRoom(1001)
 		require.NotNil(t, room)
-		require.False(t, room.Relayed())
-		require.Equal(t, "7777", room.GamePort)
+		require.True(t, room.Relayed())
+		require.Equal(t, strconv.Itoa(int(hostLease.Port())), room.GamePort)
 	})
 }
 

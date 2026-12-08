@@ -14,34 +14,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
-// The Earned in Blood ladder keeps Road to Hill 30's versus totals in
-// eib_ladder and skirmish totals per account and board in eib_skirmish. The
-// board is the game mode (1-40) operation 17 started the match with; the
-// results' own MAP_ID does not follow it (retail run 8: game mode 11 reported
-// MAP_ID 1).
-//
-// The ladder request (0x004fb3d0) puts (0, 0) in query fields 2 and 3 for the
-// versus board, (1, 0) for the overall skirmish board and (1, game mode) for
-// one mission's board.
-//
-// Ubisoft's server computed the skirmish columns. Tubisoft's meanings, chosen
-// by the project owner after retail runs 7-9: WINS and W_RATIO are 0 (both
-// players send WIN_STATUS 1 for every finished round, so a win cannot be told
-// apart; completed rounds are still stored as wins); PLAYED counts rounds;
-// P_ALLIES and P_AXIS count rounds per side; COMPLETION is the best single
-// round's maps reached (Tour of Duty) or objectives (Objective) and
-// AVG_COMPLETION the average; TIME is the longest survival (Timed Assault);
-// HITS, FIRED and DEF_KILLS are totals and ACCURACY hits x 100 / fired.
-//
-// A mission's board ranks by its statistic (Objective and Tour of Duty by
-// COMPLETION, Timed Assault by TIME, Defense by DEF_KILLS), the overall board
-// by PLAYED; ties go to PLAYED, then the name.
-//
-// RequestAroundMe (0x004fb570) is passed the current game mode, so after an
-// Adversarial match (mode 0) its My Rank asks for the overall skirmish board,
-// and its handler (0x00500980) reads the versus columns by name. Every reply
-// carries every column, and an around-me list on board 0 follows the versus
-// order over everyone who has played either kind (run 11).
+// Earned in Blood's ladder: versus totals in eib_ladder, skirmish totals per account and game mode
+// in eib_skirmish, with Tubisoft's own skirmish columns. See docs/games/eib/network.md#ladder.
 
 var identity = []string{"QUERY_RANK", "GLOBAL_RANK", "ALIAS", "COUNTRY", "COUNTRY_ID"}
 
@@ -140,9 +114,8 @@ func (l *Ladder) Provisional(ctx context.Context, entries []gs.Value, mode gs.Va
 	return nil, nil
 }
 
-// Record adds a finished match and returns each account's values
-// (map[string][]int64). mode is the operation-17 value the match started
-// with: the game mode, which names the skirmish board.
+// Record adds a finished match and returns each account's values (map[string][]int64); mode is the
+// operation-17 game mode, which names the skirmish board.
 func (l *Ladder) Record(ctx context.Context, entries []gs.Value, mode gs.Value) (any, error) {
 	kind, players, err := Summarize(entries)
 	if err != nil {

@@ -1,6 +1,5 @@
 // Package app holds the service's process-wide pieces: configuration from
-// TUBISOFT_* environment variables, connection access limits and the
-// address-pseudonymizing log handler.
+// TUBISOFT_* environment variables, connection access limits and JSON logging.
 package app
 
 import (
@@ -106,13 +105,7 @@ func LoadConfig(getenv func(string) (string, bool), titles []game.Info) (Config,
 	if getenv == nil {
 		getenv = os.LookupEnv
 	}
-	// lookup is env.get(name, default): a set but empty value is used as is.
-	lookup := func(name, def string) string {
-		if v, ok := getenv(name); ok {
-			return v
-		}
-		return def
-	}
+	lookup := lookupIn(getenv)
 	// truthy is env.get(name) or default: empty counts as unset.
 	truthy := func(name string) string {
 		v, _ := getenv(name)
@@ -144,10 +137,7 @@ func LoadConfig(getenv func(string) (string, bool), titles []game.Info) (Config,
 		lookup("TUBISOFT_RELAY_ADVERTISE_IP", c.AdvertiseIP.String())); err != nil {
 		return c, err
 	}
-	if c.HTTPBind, err = parseIPv4("TUBISOFT_HTTP_BIND", lookup("TUBISOFT_HTTP_BIND", "127.0.0.1")); err != nil {
-		return c, err
-	}
-	if c.HTTPPort, err = parsePort(lookup, "TUBISOFT_HTTP_PORT", 8080); err != nil {
+	if c.HTTPBind, c.HTTPPort, err = HTTPEndpoint(getenv); err != nil {
 		return c, err
 	}
 	if c.ResultsPort, err = parsePort(lookup, "TUBISOFT_RESULTS_PORT", 8081); err != nil {
@@ -191,6 +181,31 @@ func LoadConfig(getenv func(string) (string, bool), titles []game.Info) (Config,
 		return c, fmt.Errorf("TUBISOFT_LOG_LEVEL must be debug, info, warn or error, not %q", level)
 	}
 	return c, nil
+}
+
+// HTTPEndpoint reads the bootstrap listener's TUBISOFT_HTTP_BIND and
+// TUBISOFT_HTTP_PORT as LoadConfig does, without the rest of the configuration.
+func HTTPEndpoint(getenv func(string) (string, bool)) (netip.Addr, int, error) {
+	lookup := lookupIn(getenv)
+	bind, err := parseIPv4("TUBISOFT_HTTP_BIND", lookup("TUBISOFT_HTTP_BIND", "127.0.0.1"))
+	if err != nil {
+		return netip.Addr{}, 0, err
+	}
+	port, err := parsePort(lookup, "TUBISOFT_HTTP_PORT", 8080)
+	if err != nil {
+		return netip.Addr{}, 0, err
+	}
+	return bind, port, nil
+}
+
+// lookupIn is env.get(name, default): a set but empty value is used as is.
+func lookupIn(getenv func(string) (string, bool)) func(name, def string) string {
+	return func(name, def string) string {
+		if v, ok := getenv(name); ok {
+			return v
+		}
+		return def
+	}
 }
 
 // bindings ports games/registry.py: legacy un-prefixed port variables for

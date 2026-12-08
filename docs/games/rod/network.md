@@ -159,7 +159,7 @@ refresh room records; it retains members rather than adding peers again.
 | 24, game join | Room ID, password, numeric flags, boolean as number, game version; success ID/text | Sender `0x00368290`, reader `0x00373590`, callback `0x0041df90` |
 | 24, wrong password | Failure `[11, room ID, text]` | Reader failure offset; callback `0x0041df90` maps reason 11 to state 9 |
 | 24, full room | Failure `[7, room ID, text]`; lobby connection remains usable | Callback `0x0041df90` maps reason 7 to unavailable/full state 8 |
-| 50, member | Name, numeric flag, group ID, public/local addresses, binary player data, numeric u16 | `0x0037ec00` → `0x003b5280` |
+| 50, member | Name, numeric flag, group ID, public/local addresses, binary player data, numeric u16; empty player data only in the initial self event | `0x0037ec00` → `0x003b5280` |
 | 51, departure | Name and group ID; server ID comes from connection context | `0x003b55a0` clears negative room membership or removes positive lobby membership |
 | 66, player update | Name and binary player data | `0x003b5770` updates an existing record |
 | 55, room removal | Room ID | `0x003b5070` removes the cached room and resets the joined client's state |
@@ -188,7 +188,10 @@ room record. The guest callback `0x0041df90` already opens cached peers via
 
 Repeating a join notification would call `0x0041ea10` again and allocate a
 second local peer entry. Consequently changed player data uses operation 66,
-and catalog/group refresh keeps known member state. A self departure clears
+and catalog/group refresh keeps known member state: parent joins already
+seed every member, and `0x003b4f90` retains them on a game leave. A refresh
+the adapter does not support closes the connection, as the Python service
+did. A self departure clears
 the negative ID through operation 51 and returns the self record to the parent.
 These ordering rules are profile capabilities; R6/BiA's existing behavior is
 retained.
@@ -302,7 +305,14 @@ retains its real self-member GS address and its real IP in its own SDK NAT
 record, while keeping its allocated relay port. This prevents both the browser
 and the post-join NAT announcement from mistaking two relay mappings for the
 same home network and overriding the negotiated endpoint with local-IP:3658.
-Other players still receive the canonical relay NAT record. An authenticated
+Other players still receive the canonical relay NAT record. The reason is
+`0x00463560`, which compares the SDK's NAT words, its own included: equal
+relay IPs made it announce a direct local endpoint after joining. Other
+members' views carry the relay address in both GS address fields, matching
+the UDP sources and the native member-to-address callback `0x0041f270`, and
+their relay endpoint in the player data (already canonical in forced mode;
+in adaptive mode the stored data names the member's NAT-observed endpoint,
+and a member's own event is not rewritten). An authenticated
 client may republish its self view only for an already-confirmed lease; the
 server normalizes it back to the canonical relay record before storage and
 broadcast. Unconfirmed mappings still require the exact token-proved endpoint.
@@ -323,7 +333,7 @@ bounded by live signed-in members. Packets are limited to 2048 bytes and 600 per
 second per sender. Logs contain port/counter summaries, not payloads or names.
 
 ```sh
-TUBISOFT_GAMES=rod docker compose up -d --build
+TUBISOFT_ROD_RELAY_MODE=relay docker compose up -d --build
 ```
 
 Open the whole configured UDP pool on the same public IPv4 address named
@@ -360,6 +370,9 @@ a completed retail race, another round and repeated joins remain separate tests.
   and numeric u8. The server acknowledges it and sends operation 62 with room
   ID/match ID (reader `0x00377f40`). Match IDs are transient; no rating formula
   or persistent results were invented.
+- Operation 30 (results) has no verified results event, so it is
+  acknowledged and dropped (`results rejected` in the log), as the Python
+  service did.
 - Operations 34/35/44/70 are one-way room reports. Operation 45 needs success
   with a room ID (`0x0037f900`); the lobby-server ID is obtained from SDK context.
 - Game-start operation 56 is not emitted: this title gets its endpoint from

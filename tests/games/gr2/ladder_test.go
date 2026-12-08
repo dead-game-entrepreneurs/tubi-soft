@@ -103,9 +103,10 @@ func TestNativeTablePreservesBothIDsMetadataAndStringCells(t *testing.T) {
 	titletest.RequireValue(t, gs.S("1"), tbl[0], "table")
 	body := tbl[1].Items
 	titletest.RequireValues(t, strs("900", "2"), body[:2], "ids")
-	var columns []gs.Value
-	for _, c := range gr2.Columns {
-		columns = append(columns, gs.L(gs.S(c[0]), gs.S(c[1])))
+	columns := []gs.Value{
+		gs.L(strs("GLOBAL_RANK", "integer")...), gs.L(strs("ALIAS", "string")...), gs.L(strs("COUNTRY", "string")...),
+		gs.L(strs("COUNTRY_ID", "integer")...), gs.L(strs("GRADE", "integer")...), gs.L(strs("SCORE", "integer")...),
+		gs.L(strs("KILL", "integer")...), gs.L(strs("TEAMKILL", "integer")...), gs.L(strs("DEATH", "integer")...),
 	}
 	titletest.RequireValues(t, columns, body[2].Items, "columns")
 	rows := body[3].Items

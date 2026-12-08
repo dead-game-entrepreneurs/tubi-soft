@@ -1,30 +1,5 @@
-// Package chat is the IRC chat service for Brothers in Arms: Earned in Blood,
-// which carries lobby invitations between friends. It serves its own TCP port.
-//
-// The game's IRC client sits at 0x005dd000-0x005e1000 in MP.SOZ. Each packet
-// is one RFC 1459 line in a GS Blowfish payload (the fixed key at 0x00670220)
-// after a 2-byte big-endian length (0x0043aaf0). The sender (0x005e03b0) puts
-// one line per packet; the reader (0x005e08a0) splits the decrypted bytes on
-// CRLF and copies only the trailer's length without a terminator, so every
-// server packet ends with a NUL.
-//
-// The client logs in with NICK (its IRCID, field 0 of the 0x13 player info)
-// and USER <SDK version> +i 0 :<username>. Numeric 001 (0x005de900) answers;
-// the client sends MODE <nick> +i and joins #LobbyGrp<lobby>.<lobby server>.
-// Lobby invitations are private messages to the friend's IRCID; the PRIVMSG
-// handler (0x005de460) only accepts those addressed to its own nick. The
-// client answers PING itself.
-//
-// Only players signed in to the friends service, from the same address, may
-// log in, and only with their own IRCID. Every later command is checked
-// again, and a chat session is closed when its friends session ends
-// (friends.SignedOut). Logs carry addresses, nicks and account names, never
-// message text (docs/logging.md).
-//
-// Concurrency: the server's client and channel tables are guarded by the
-// runtime's state lock (service.Runtime.Mu), like the friends state they are
-// checked against. Network writes go through a bounded per-client queue,
-// never under the lock.
+// Package chat is Earned in Blood's IRC chat service (lobby invitations between
+// friends); see docs/services/chat.md and docs/games/eib/network.md#irc-chat.
 package chat
 
 import (
@@ -62,12 +37,10 @@ const (
 	rateLines         = 30
 	rateWindow        = 10 * time.Second
 	readTimeout       = 30 * time.Second
-	writeTimeout      = 30 * time.Second
+	// pingAfter is the idle time before a PING; a second idle period closes.
+	pingAfter    = 120 * time.Second
+	writeTimeout = 30 * time.Second
 )
-
-// PingAfter is the idle time before the server pings; a second idle period
-// closes the connection.
-var PingAfter = 120 * time.Second
 
 var (
 	nickPattern    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,8}$`)
@@ -239,40 +212,45 @@ type Friends interface {
 
 var _ Friends = (*friends.Service)(nil)
 
-// Server is one game runtime's chat server.
+// Server is one game runtime's chat server. Its tables are guarded by
+// Runtime.Mu; network writes go through per-client queues, never under it.
 type Server struct {
-	mu      *sync.Mutex // the runtime's state lock
-	friends Friends
-	store   storage.Accounts
-	access  Access
-	log     *slog.Logger
+	mu       *sync.Mutex // the runtime's state lock
+	friends  Friends
+	store    storage.Accounts
+	access   Access
+	log      *slog.Logger
+	pingIdle time.Duration // pingAfter outside tests
 	// Guarded by mu.
 	clients  map[string]*client
 	channels map[string]map[*client]bool
 }
 
-// New builds a chat server for rt and subscribes it to friends.SignedOut.
-// The ignore list comes from rt.Store (nil skips the check); access may be
-// nil.
+// New builds a chat server for rt, subscribed to friends.SignedOut; a nil
+// rt.Store skips the ignore check and access may be nil.
 func New(rt *service.Runtime, friendsService Friends, access Access) *Server {
 	log := rt.Log
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{mu: &rt.Mu, friends: friendsService, store: rt.Store, access: access, log: log,
+	s := &Server{mu: &rt.Mu, friends: friendsService, store: rt.Store, access: access, log: log, pingIdle: pingAfter,
 		clients: map[string]*client{}, channels: map[string]map[*client]bool{}}
 	service.Subscribe(rt, friends.SignedOut, s.revoke)
 	return s
 }
 
-// Serve accepts connections until ctx ends.
+// Serve accepts connections until ctx ends or Accept fails, then closes the
+// listener and its connections and waits for them.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
-	go func() {
-		<-ctx.Done()
-		listener.Close()
-	}()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer func() {
+		stop()
+		cancel()
+		listener.Close()
+		wg.Wait()
+	}()
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -370,7 +348,7 @@ func (s *Server) readLoop(ctx context.Context, conn net.Conn, c *client) string 
 	var recent []time.Time
 	idle := 0
 	for {
-		conn.SetReadDeadline(time.Now().Add(PingAfter))
+		conn.SetReadDeadline(time.Now().Add(s.pingIdle))
 		head, err := reader.Peek(2)
 		if err != nil {
 			var ne net.Error
@@ -461,12 +439,23 @@ func commandShape(command string) string {
 	return command
 }
 
-// dispatch handles one line with mu held; false closes the connection.
-func (s *Server) dispatch(ctx context.Context, c *client, command string, params []string) bool {
-	if c.registered && command != "QUIT" && !s.signedIn(c.user, c.peer) {
-		// The friends session ended (or moved) after this chat login.
+// revoked reports a client closed by revoke, or closes one whose friends
+// session ended or moved after its chat login; mu held.
+func (s *Server) revoked(c *client) bool {
+	if c.closed {
+		return true
+	}
+	if !s.signedIn(c.user, c.peer) {
 		s.send(c, "ERROR :Closing link ("+ServerName+": signed out)")
 		s.signOut(c, "signed-out")
+		return true
+	}
+	return false
+}
+
+// dispatch handles one line with mu held; false closes the connection.
+func (s *Server) dispatch(ctx context.Context, c *client, command string, params []string) bool {
+	if c.registered && command != "QUIT" && s.revoked(c) {
 		return false
 	}
 	switch command {
@@ -623,9 +612,8 @@ func truncate(text string, n int) string {
 	return text
 }
 
-// privateMessage delivers a channel message, or a private one unless the
-// recipient ignores the sender. Called with mu held; it is released
-// around the ignore-list lookup, whose failure returns false.
+// privateMessage delivers to a channel, or to a nick that does not ignore the
+// sender; mu is released around the ignore lookup, whose failure returns false.
 func (s *Server) privateMessage(ctx context.Context, c *client, target, text string) bool {
 	text = truncate(text, MaxText)
 	if strings.HasPrefix(target, "#") {
@@ -648,6 +636,9 @@ func (s *Server) privateMessage(ctx context.Context, c *client, target, text str
 		switch {
 		case err != nil:
 			c.log.Error("chat ignore list unavailable", "err", err)
+			return false
+		case s.revoked(c):
+			// The sender signed out during the unlocked lookup.
 			return false
 		case ignored:
 			// Dropped without telling the sender, as friend messages are.

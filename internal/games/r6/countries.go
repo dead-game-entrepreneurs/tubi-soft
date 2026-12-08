@@ -1,10 +1,7 @@
 package r6
 
-// CountryIDs are the profile screen's three parallel "P_country" lists
-// (online menu +0x190 names, +0x19c codes, +0x1a8 IDs, read from retail RAM):
-// operation 0x62 stores the code (0x005140e0), while ladder rows carry the
-// numeric COUNTRY_ID, which 0x00513eb0 maps back to a name. "nll" is
-// "No Limit".
+// CountryIDs maps the profile's "P_country" codes to the ladder's numeric COUNTRY_ID ("nll" is
+// No Limit). See docs/games/r6/network.md#country-ids-and-the-country-filter.
 var CountryIDs = map[string]int{
 	"ad": 120, "ae": 307, "af": 41, "ag": 124, "ai": 122, "al": 48, "am": 126, "an": 172, "ao": 121, "aq": 123,
 	"ar": 125, "as": 119, "at": 129, "au": 128, "aw": 127, "az": 130, "ba": 142, "bb": 134, "bd": 133,

@@ -193,12 +193,18 @@ func (s *Session) AllowAuthentication() bool {
 // Admit gates a new connection by source IP and returns its release.
 type Admit func(ip string) (release func(), ok bool)
 
-// Serve accepts connections until ctx ends.
+// Serve accepts connections until ctx ends or Accept fails, then closes the
+// listener and its sessions and waits for them.
 func (rt *Runtime) Serve(ctx context.Context, listener net.Listener, admit Admit) error {
+	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
-	defer stop()
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer func() {
+		stop()
+		cancel()
+		listener.Close()
+		wg.Wait()
+	}()
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
