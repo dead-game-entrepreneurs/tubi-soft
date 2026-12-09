@@ -539,7 +539,8 @@ func (r *Relay) forgetPaths(port int) {
 
 // MembershipChanged drops the open paths and held packets of the player whose lobby.Peer Key is
 // key when its room changed; a membership event in the same room (XIII's host joining its own room)
-// keeps them. Called with Runtime.Mu held.
+// keeps them. Datagrams held before confirmation are always dropped: they were sent under the old
+// membership. Called with Runtime.Mu held.
 func (r *Relay) MembershipChanged(key any) {
 	if key == nil {
 		return
@@ -549,6 +550,7 @@ func (r *Relay) MembershipChanged(key any) {
 		if r.leases[port].peer.Key != key {
 			continue
 		}
+		r.leases[port].early = nil
 		for p, room := range r.opened {
 			if (p.from == port || p.to == port) && (current == nil || room != current) {
 				r.log.Debug("relay paths reset", "relay_port", port, "reason", "room-changed")
@@ -625,6 +627,9 @@ func (r *Relay) sweep() {
 		} else {
 			delete(r.pending, port)
 		}
+	}
+	for _, l := range r.leases {
+		pruneEarly(l, now)
 	}
 	r.settle()
 	r.flush()
@@ -735,7 +740,7 @@ func (r *Relay) settle() {
 					r.retire(port, "member-left")
 					continue
 				}
-				l.peer.Key, l.confirmed, l.created = nil, false, r.now()
+				l.peer.Key, l.confirmed, l.created, l.early = nil, false, r.now(), nil
 				r.forgetPaths(port)
 				r.leaseLog(l).Info("relay lease pending", "reason", "member-left")
 				continue
@@ -1292,7 +1297,11 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 		}
 	}
 	if count == 0 {
-		if pending := r.pendingSource(peer); pending != nil && len(pending.early) < StartupPackets {
+		pending := r.pendingSource(peer)
+		if pending != nil {
+			pruneEarly(pending, r.now())
+		}
+		if pending != nil && len(pending.early) < StartupPackets {
 			pending.early = append(pending.early, earlyPacket{port, append([]byte(nil), packet...), peer,
 				r.now().Add(StartupDuration)})
 			r.log.Debug("relay packet early", "from", pending.peer.Name, "from_port", pending.port, "relay_port", port,
@@ -1405,6 +1414,18 @@ func (r *Relay) pendingSource(from netip.AddrPort) *lease {
 		}
 	}
 	return nil
+}
+
+// pruneEarly drops l's early datagrams that have expired.
+func pruneEarly(l *lease, now time.Time) {
+	kept := l.early[:0]
+	for _, e := range l.early {
+		if e.expires.After(now) {
+			kept = append(kept, e)
+		}
+	}
+	clear(l.early[len(kept):])
+	l.early = kept
 }
 
 // replayEarly forwards the datagrams l's endpoint sent before l was confirmed. Called with

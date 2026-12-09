@@ -608,8 +608,6 @@ NAT or the relay.
   the host has sent to the guest's relay port. That needs PERMIT PING
   (sent when the host receives the guest's event) to leave from the game
   socket that NAT probed; **Pending**.
-- **Lobby pings** between relayed parent members do not show: the relay
-  forwards only between members of the same room.
 - **Earlier direct guests** of a room that flipped keep their direct
   connection, but later room updates (operations 31, 33) show them the
   relayed session info.

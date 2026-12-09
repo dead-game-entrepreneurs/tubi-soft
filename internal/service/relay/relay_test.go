@@ -211,6 +211,49 @@ func TestUnconfirmedSourceIsHeldUntilConfirmed(t *testing.T) {
 	require.Equal(t, endpoint(a.host.Address, 41000), s[0].peer)
 }
 
+// Expired early datagrams make room for fresh ones, and only the fresh ones are replayed.
+func TestExpiredEarlyDatagramsYieldToFreshOnes(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	mapped, _ := a.proof(a.guest, 42000)
+	gp := int(mapped.Port())
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, a.guest)))
+	for range relay.StartupPackets {
+		a.forward(hp, "stale", a.guest, 42000)
+	}
+	a.clock = a.clock.Add(relay.StartupDuration + time.Second)
+	a.forward(hp, "fresh", a.guest, 42000)
+	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	s := a.sinks[gp].sent
+	require.Len(t, s, 1, "guest socket sent %v", s)
+	require.Equal(t, "fresh", string(s[0].packet))
+}
+
+// A membership change drops early datagrams, as it drops held ones: they were sent under the old
+// membership.
+func TestMembershipChangeDropsEarlyDatagrams(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	mapped, _ := a.proof(a.guest, 42000)
+	gp := int(mapped.Port())
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, a.guest)))
+	a.forward(hp, "early", a.guest, 42000)
+	a.relay.MembershipChanged(a.guest)
+	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	require.True(t, a.nothingSent(), "early datagram replayed after a membership change")
+	a.forward(hp, "fresh", a.guest, 42000)
+	s := a.sinks[gp].sent
+	require.Len(t, s, 1, "guest socket sent %v", s)
+	require.Equal(t, "fresh", string(s[0].packet))
+	require.Len(t, a.sinks[hp].sent, 1, "held permit flushed")
+}
+
 func TestSpoofedClaimSameNATCannotReplaceConfirmedMapping(t *testing.T) {
 	a := newAdmission(t)
 	hp := a.admitted(a.host, 41000)
