@@ -539,8 +539,8 @@ func (r *Relay) forgetPaths(port int) {
 
 // MembershipChanged drops the open paths and held packets of the player whose lobby.Peer Key is
 // key when its room changed; a membership event in the same room (XIII's host joining its own room)
-// keeps them. Datagrams held before confirmation are always dropped: they were sent under the old
-// membership. Called with Runtime.Mu held.
+// keeps them. Datagrams held before confirmation, from the player or addressed to it, are always
+// dropped: they were sent under the old membership. Called with Runtime.Mu held.
 func (r *Relay) MembershipChanged(key any) {
 	if key == nil {
 		return
@@ -551,6 +551,9 @@ func (r *Relay) MembershipChanged(key any) {
 			continue
 		}
 		r.leases[port].early = nil
+		for _, other := range r.leases {
+			other.early = slices.DeleteFunc(other.early, func(e earlyPacket) bool { return e.port == port })
+		}
 		for p, room := range r.opened {
 			if (p.from == port || p.to == port) && (current == nil || room != current) {
 				r.log.Debug("relay paths reset", "relay_port", port, "reason", "room-changed")

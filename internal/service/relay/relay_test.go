@@ -254,6 +254,22 @@ func TestMembershipChangeDropsEarlyDatagrams(t *testing.T) {
 	require.Len(t, a.sinks[hp].sent, 1, "held permit flushed")
 }
 
+// The destination's membership change drops early datagrams addressed to it too.
+func TestDestinationMembershipChangeDropsEarlyDatagrams(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	mapped, _ := a.proof(a.guest, 42000)
+	gp := int(mapped.Port())
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, a.guest)))
+	a.forward(hp, "early", a.guest, 42000)
+	a.relay.MembershipChanged(a.host)
+	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	require.True(t, a.nothingSent(), "early datagram to a moved player replayed")
+}
+
 func TestSpoofedClaimSameNATCannotReplaceConfirmedMapping(t *testing.T) {
 	a := newAdmission(t)
 	hp := a.admitted(a.host, 41000)
