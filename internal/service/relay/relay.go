@@ -143,6 +143,13 @@ type PacketRewriter interface {
 	RewritePacket(packet []byte, relay netip.Addr, member func(port int) bool) []byte
 }
 
+// OwnerViewer is implemented by a Codec whose room owner must see its own room at its real
+// address: R6's host skips NAT ENABLE for every member at its own game data's address
+// (0x00210130), and through one relay address every member is there.
+type OwnerViewer interface {
+	OwnerSeesRealAddress() bool
+}
+
 // NATViewer is implemented by a Codec whose client must not be told the
 // relay address as its own; a Codec without it gets NATRelay.
 type NATViewer interface {
@@ -1052,6 +1059,27 @@ func (r *Relay) Room(room *lobby.Room) error {
 			"info", strconv.Quote(info))
 	}
 	return nil
+}
+
+// OwnerRoom is room as its owner sees it: room itself unless the codec is an OwnerViewer and the
+// room is relayed; then a copy at the owner's real address with its relay port, which guests never
+// see. Called with Runtime.Mu held.
+func (r *Relay) OwnerRoom(room *lobby.Room) *lobby.Room {
+	v, ok := r.codec.(OwnerViewer)
+	if !ok || !v.OwnerSeesRealAddress() || !room.Relayed() {
+		return room
+	}
+	real, err := parseIPv4(room.PeerIP)
+	port, perr := strconv.Atoi(room.GamePort)
+	if err != nil || perr != nil || port < 1 || port > 65535 {
+		return room
+	}
+	view := *room
+	view.PublicAddress, view.LocalIP = "", room.PeerIP
+	if err := r.codec.RelayRoom(&view, netip.AddrPortFrom(real, uint16(port))); err != nil {
+		return room
+	}
+	return &view
 }
 
 // roomOwner is the one relay peer with the room owner's account and

@@ -82,8 +82,8 @@ reports the observed endpoint):
 
 | `NATView` | Reply | Titles |
 | --- | --- | --- |
-| `NATRelay` (default, no `NATViewer`) | relay address, lease port | `rod`, `r6` |
-| `NATOwnAddress` | the client's own public address, lease port | `bia`, `eib`, `xiii` |
+| `NATRelay` (default, no `NATViewer`) | relay address, lease port | `rod` |
+| `NATOwnAddress` | the client's own public address, lease port | `bia`, `eib`, `xiii`, `r6` |
 
 `NATOwnAddress` is for a client that compares other members' addresses with
 its own NAT result: through the relay every member appears at the relay
@@ -280,6 +280,7 @@ relay IP alias.
 | `MemberEvent(channel, event)` | reads an event naming a member's endpoint: name and player data; `ok=false` leaves it alone |
 | `ViewMemberEvent(channel, event, view)` | copy of a recognized event as one viewer sees it (`View.Self`, `View.Real`, `View.Relay`) |
 | `RewritePacket(packet, relay, member)` (optional, `PacketRewriter`) | rewritten copy of a forwarded datagram, or nil (see [Packet rewriting](#packet-rewriting)) |
+| `OwnerSeesRealAddress()` (optional, `OwnerViewer`) | true when the room owner must see its own relayed room at its real address with its lease port (no relay address in fields 18 and 19, its real endpoint in the session data through `RelayRoom`); the lobby uses `Relay.OwnerRoom(room)` for the record it sends the owner with its self-join and creation listing; others always see the relay. `r6` |
 
 Lobby codecs read the host address guests dial with `Room.HostAddress()` and
 `Room.HostLocalAddress()` (the relay's when `Room.Relayed()`), not `PeerIP`.

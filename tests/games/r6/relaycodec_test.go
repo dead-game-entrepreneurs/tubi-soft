@@ -61,8 +61,10 @@ func TestR6DefaultsToForcedRelay(t *testing.T) {
 	require.IsType(t, r6.RelayCodec{}, conn.Relay)
 	require.NoError(t, relay.Implemented(conn.Relay))
 	require.Equal(t, &relay.Adaptive{ConnectTimeout: 90 * time.Second, Success: relay.GameConnectedReport}, conn.Adaptive)
-	_, ownAddress := any(r6.RelayCodec{}).(relay.NATViewer)
-	require.False(t, ownAddress, "R6 keeps the relay-address NAT reply")
+	// A relay-address NAT reply sent the retail guest to relay:3658, and a host whose own game data
+	// named the relay skipped NAT ENABLE for every relayed member.
+	require.Equal(t, relay.NATOwnAddress, r6.RelayCodec{}.NATView())
+	require.True(t, r6.RelayCodec{}.OwnerSeesRealAddress())
 	for requested, want := range map[string]relay.Mode{"": relay.ModeRelay, "adaptive": relay.ModeAdaptive,
 		"relay": relay.ModeRelay, "direct": relay.ModeDirect} {
 		mode, fallback, err := conn.Mode(r6.Info.Slug, requested)

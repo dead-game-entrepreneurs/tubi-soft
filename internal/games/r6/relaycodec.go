@@ -24,7 +24,23 @@ const (
 // 84-byte game data and lobby member event 50.
 type RelayCodec struct{}
 
-var _ relay.Codec = RelayCodec{}
+var (
+	_ relay.Codec       = RelayCodec{}
+	_ relay.NATViewer   = RelayCodec{}
+	_ relay.OwnerViewer = RelayCodec{}
+)
+
+// OwnerSeesRealAddress gives the host its own room at its real address: the host's match server
+// (0x0020fe40) sends NAT ENABLE only to members whose address differs from its game data's
+// (+0x1f0, compared at 0x00210130), and every relayed member is at the relay address. A retail
+// host whose game data named the relay never opened a guest's path. See
+// docs/games/r6/network.md#connectivity.
+func (RelayCodec) OwnerSeesRealAddress() bool { return true }
+
+// NATView reports the player's own address with its lease port. A retail guest whose NAT reply
+// named the relay address connected to relay:3658 instead of the host's relay port, as XIII does
+// when the host's address equals its own NAT address. See docs/games/r6/network.md#connectivity.
+func (RelayCodec) NATView() relay.NATView { return relay.NATOwnAddress }
 
 // readEndpoint reads the NAT word as the client stores it (octets in order)
 // and a little-endian port.

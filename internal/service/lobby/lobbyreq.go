@@ -270,6 +270,14 @@ func (l *Service) kick(s *service.Session, h gs.Header, roomID, name string) (bo
 	return true, s.Reply(h, 0xd1, Success("10", gs.L(gs.S(roomID), gs.S(name)))...)
 }
 
+// viewRoom is room as s sees it: the relay's owner view for the room's owner, else room.
+func (l *Service) viewRoom(s *service.Session, room *Room) *Room {
+	if l.relay == nil || state(s).hostRoom != room {
+		return room
+	}
+	return l.relay.OwnerRoom(room)
+}
+
 func closedString(st *sessionState) string {
 	if !st.hasClosedRoom {
 		return "\x00none"
@@ -439,7 +447,11 @@ func (l *Service) createRoom(s *service.Session, h gs.Header, values []gs.Value)
 			other.Send(listing)
 		}
 		if l.opts.CreatorRoomListing {
-			l.lobbySend(s, listing)
+			own, err := l.GroupFields(l.viewRoom(s, created))
+			if err != nil {
+				return false, err
+			}
+			l.lobbySend(s, []gs.Value{gs.S("53"), gs.L(gs.S(lobby), gs.S("256"), parent, gs.L(gs.L(own...)))})
 		}
 		if err := l.lobbySetGroup(s, created.IDString()); err != nil {
 			return false, err
@@ -595,7 +607,7 @@ func (l *Service) joinRoom(s *service.Session, h gs.Header, values []gs.Value) (
 	if err := s.Reply(h, 0xd1, Success("24", gs.L(result...))...); err != nil {
 		return false, err
 	}
-	group, err := l.GroupFields(room)
+	group, err := l.GroupFields(l.viewRoom(s, room))
 	if err != nil {
 		return false, err
 	}

@@ -75,6 +75,31 @@ NATServerPort0=30022
 The NAT branch compares the NAT hostname with `gsnat.ubisoft.com`, as GR2
 does. Its address-conversion branch remains **Pending** a live callback.
 
+## Account creation
+
+**Static** (`MP.SOZ`, loaded as above). `0x004108f0` packs the seven strings
+(SDK version, username, password, four empty strings) and sends encrypted type
+`0x01` through `0x0043af30` (login `0x66` is at `0x00410340`, the profile update
+`0x62` at `0x00410880`). The reply dispatcher `0x0040d5b0` does not handle a
+`0x26`/`0x27` reply at once: replies whose original type is `0x01`, `0x66`,
+`0x4d`, `0x5d`, `0x62`, `0xde`, `0x13` or `0xb5` go into a queue (`*(this+0x164)`),
+which `0x0040d990` drains once per tick, sending `0x01` to `0x00410f30`
+(reader `0x00411e40`, then callback slot `+0x20` with the reply type and code).
+Before draining, `0x0040d3a0` checks the router connection: if it has closed,
+it clears the connected flag (`+0x148`), destroys the connection object and
+returns, so the queued reply is never read. The UI then waits on its
+registering message box (`UC_MSGBOX_NEWACCOUNTSUCCESSFUL`,
+`UC_MSGBOX_ACCOUNTNAEEXIST` and the other results are indices into the table at
+`0x0059f7b0`).
+
+**Retail:** a PCSX2 client on a PC registered against a server that closed the
+connection right after `26 [01]`; a slower client (a tablet) created its account
+on the server but stayed on the registering screen, with no further connection.
+Both close orders reach the game; only a tick between the reply and the close
+delivers the result. The router therefore keeps the connection open after an
+answered account request and lets the game close it
+([router](../../services/router.md)).
+
 ## Sign-in sequence
 
 The game's online state machine `0x00541c70` logs each stage. In order:
@@ -855,8 +880,33 @@ below); `direct` is only the operator's LAN override. Forced relay is the
 default for every peer-hosted title since a retail XIII test showed that
 adaptive mode cannot recover when its signal misses a failure
 ([XIII connectivity](../xiii/network-protocol.md#connectivity)). Status:
-loopback-verified; retail play through the relay in either mode is
+a forced-relay retail join works (below); a full match and three players are
 **Pending**.
+
+**Retail forced relay.** Two retail clients (a PC host and a tablet guest, with
+direct UDP between them blocked) first failed to join through the relay in two
+ways, both from the single relay address:
+
+1. With the relay address in the NAT reply, the guest sent its connect
+   datagrams (58 bytes, then 4-byte retries every 200 ms) to relay:3658, the
+   game's default port, instead of the host's relay port, as XIII does when the
+   host's address equals its own NAT address. The codec's `NATView` is now
+   `NATOwnAddress`: the player is told its own address with its lease port, and
+   the guest then dialled the host's relay port.
+2. The host never sent the guest anything, so the relay's startup queue filled.
+   When a member event arrives, `0x004034a0` stores the member's player-record
+   endpoint at `+0x13c`/`+0x140` with a flag at `+0x144`, and the host's match
+   server `0x0020fe40` sends `NAT ENABLE` to each member it has not connected to
+   every 30 ticks, unless the member's address equals its own game data's
+   (`+0x1f0` of the object at `*(gp-0x4768)+0x194`, compared at `0x00210130`).
+   The debugger showed both at the relay address: the host's own game data named
+   the relay, so it skipped every relayed member. The codec is now an
+   `OwnerViewer`: the owner's own room record (its self-join reply and creation
+   listing) carries its real address in fields 18 and 19 and its real address
+   with its lease port in the game data; everyone else still sees the relay.
+
+With both, the host's `NAT ENABLE` reached the guest's lease and the relay
+opened the path both ways.
 
 Internet play is limited for players behind destination-dependent (symmetric)
 NAT: the relay forwards only from the endpoint the NAT proof observed, so a game

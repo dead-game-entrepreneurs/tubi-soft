@@ -294,10 +294,11 @@ func (r *relayHarness) relayed(name string, atSignIn bool) *relayPlayer {
 	}
 	control, gameSocket := loopbackUDP(t), loopbackUDP(t)
 	word, mapped := natLookup(t, r.nat, control, gameSocket, name)
-	address := relayAddress
+	// Forced: NAT reports the player's own address with its lease port (NATOwnAddress; a relay
+	// address would match the host's and send the guest to relay:3658). Adaptive: the observed
+	// endpoint, with a lease kept in reserve.
+	address := loopbackIP
 	if r.relay.Mode() == relay.ModeAdaptive {
-		// NAT reports the observed endpoint; a lease is kept in reserve.
-		address = loopbackIP
 		require.Equal(t, udpPort(gameSocket), mapped, "observed port")
 	} else {
 		require.Contains(t, r.ports, mapped, "mapped port")
@@ -348,6 +349,18 @@ func requireRelayedListing(t *testing.T, record gs.Value, roomID string, host *r
 	require.Equal(t, gameData(relayAddress, host.relayPort), fields[10].Bytes, "game data")
 }
 
+// requireOwnerListing checks the owner's own child record: its real address and its relay port in
+// its game data, so the host's match server (0x00210130) does not skip relayed members as being at
+// its own address.
+func requireOwnerListing(t *testing.T, record gs.Value, roomID string, host *relayPlayer) {
+	t.Helper()
+	fields := record.Items
+	require.Len(t, fields, 20, "record %s", servicetest.Show(fields))
+	titletest.RequireValue(t, gs.S(roomID), fields[2])
+	titletest.RequireValues(t, game.Strs(loopbackIP, loopbackIP), fields[18:20], "owner's addresses")
+	require.Equal(t, gameData(loopbackIP, host.relayPort), fields[10].Bytes, "owner's game data")
+}
+
 // createRoom has host create a game whose data embeds stale endpoint and
 // join it, and returns the room ID and the owner's room record.
 func createRoom(t *testing.T, host *relayPlayer, stale netip.AddrPort) (string, gs.Value) {
@@ -393,7 +406,7 @@ func TestRelayedRoomRecordsMemberEventsAndTwoWayUDP(t *testing.T) {
 	// The host embeds a stale endpoint (PCSX2's emulated address); every
 	// copy of the game data names the host's relay endpoint instead.
 	roomID, own := createRoom(t, host, netip.MustParseAddrPort("192.0.2.100:3658"))
-	requireRelayedListing(t, own, roomID, host)
+	requireOwnerListing(t, own, roomID, host)
 	listing := expectPrefix(guest.lobby, "53", "1", "256")
 	require.Len(t, listing[1].Items[3].Items, 1, "listing %s", servicetest.Show(listing))
 	requireRelayedListing(t, listing[1].Items[3].Items[0], roomID, host)
@@ -509,7 +522,7 @@ func TestSignInNATProofsCarryARelayedRoom(t *testing.T) {
 	require.ElementsMatch(t, r.ports, []int{host.relayPort, guest.relayPort})
 
 	roomID, own := createRoom(t, host, netip.MustParseAddrPort("192.0.2.100:3658"))
-	requireRelayedListing(t, own, roomID, host)
+	requireOwnerListing(t, own, roomID, host)
 	listing := expectPrefix(guest.lobby, "53", "1", "256")
 	requireRelayedListing(t, listing[1].Items[3].Items[0], roomID, host)
 	requireRelayedMember(t, recv(guest.lobby), host, roomID)
