@@ -371,8 +371,8 @@ bin/tubisoft exec -T postgres dropdb -U tubisoft --if-exists tubisoft < /dev/nul
 bin/tubisoft exec -T postgres createdb -U tubisoft tubisoft < /dev/null
 bin/tubisoft exec -T postgres pg_restore -U tubisoft -d tubisoft --no-owner \
   --exit-on-error --single-transaction < "$dump"
-bin/tubisoft up -d --no-build game-service
-rm -f shared/recovery-required             # allow deployments again
+bin/tubisoft up -d --no-build --wait --wait-timeout 120 game-service
+rm -f shared/recovery-required             # allow deployments again (only once healthy)
 RESTORE
 ```
 
