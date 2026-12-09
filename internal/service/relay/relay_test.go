@@ -345,6 +345,13 @@ func TestStartupQueueIsBoundedExpiresAndDoesNotSurviveRoomChanges(t *testing.T) 
 		got = append(got, s.packet...)
 	}
 	require.Equal(t, []byte{0, 1, 2, 3, 4, 5, 6, 7}, got, "flushed")
+	// A membership event within the same room (XIII's host joining its own room) keeps the paths.
+	a.sinks[gp].sent = nil
+	a.relay.MembershipChanged(a.guest)
+	a.forward(hp, "same room", a.guest, 42000)
+	require.Len(t, a.sinks[gp].sent, 1, "same-room membership event closed the path")
+	// Moving to another room closes them.
+	a.roomFor(a.host, a.host, a.guest)
 	a.relay.MembershipChanged(a.guest)
 	a.sinks[gp].sent = nil
 	a.forward(hp, "expired", a.guest, 42000)
@@ -356,8 +363,10 @@ func TestStartupQueueIsBoundedExpiresAndDoesNotSurviveRoomChanges(t *testing.T) 
 	require.Len(t, s, 1, "sent %v", s)
 	require.Equal(t, "fresh", string(s[0].packet))
 	require.Equal(t, endpoint(a.host.Address, 41000), s[0].peer)
+	a.roomFor(a.host, a.host, a.guest)
 	a.relay.MembershipChanged(a.guest)
 	a.forward(hp, "left room", a.guest, 42000)
+	a.roomFor(a.host, a.host, a.guest)
 	a.relay.MembershipChanged(a.guest)
 	a.forward(gp, "new room permit", a.host, 41000)
 	require.Len(t, a.sinks[gp].sent, 1, "held packet survived a membership change")

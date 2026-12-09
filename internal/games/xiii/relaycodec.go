@@ -18,7 +18,16 @@ import (
 // host-channel events 50 and 66. See docs/games/xiii/network-protocol.md#connectivity.
 type RelayCodec struct{}
 
-var _ relay.Codec = RelayCodec{}
+var (
+	_ relay.Codec     = RelayCodec{}
+	_ relay.NATViewer = RelayCodec{}
+)
+
+// NATView reports the player's own address with its lease port. 0x00382670 dials
+// <alternate address>:<its own configured port, 7777> when GAME_STARTED's host address equals the
+// guest's NAT address (only 0x00383c60 stores it, at +0x37c), so a relay address would send every
+// relayed guest to the relay's port 7777. See docs/games/xiii/network-protocol.md#connectivity.
+func (RelayCodec) NATView() relay.NATView { return relay.NATOwnAddress }
 
 // PlayerEndpoint reads a guest's NAT-reported game port, a native u32 with
 // no address. The owner's empty self-join data names no endpoint.
@@ -55,7 +64,11 @@ func (RelayCodec) RelayRoom(room *lobby.Room, host netip.AddrPort) error {
 // descriptionWithPort returns a copy of info whose single ":port" suffix (before trailing NULs)
 // names port; info without one is returned unchanged.
 func descriptionWithPort(info []byte, port int) []byte {
-	text := strings.TrimRight(string(info), "\x00")
+	// The game reads a C string; bytes after its NUL (a fixed-size buffer) are kept as they are.
+	text := string(info)
+	if i := strings.IndexByte(text, 0); i >= 0 {
+		text = text[:i]
+	}
 	body, old, ok := strings.Cut(text, ":")
 	if !ok || strings.Contains(old, ":") || !game.IsDecimal(old) {
 		return info

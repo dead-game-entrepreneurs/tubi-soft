@@ -243,25 +243,31 @@ retail relay gameplay still require testing.
 
 ## Forced UDP relay
 
-187 routes gameplay through a native opaque UDP relay, **adaptive by
-default** (`TUBISOFT_ROD_RELAY_MODE` unset or `adaptive`): direct first, and a
-host whose direct attempt fails is relayed from then on. 187 sends no
-game-connected report, so the signal is the guest staying in the room
-(`StayedInRoom`, 30 s): failed retail joins left the room after about 15
-seconds (above), so a guest still there after 30 s counts as connected and
-one that leaves first relays its host. 187 probes NAT on each parent join;
-that proof keeps a lease in reserve while NAT reports the observed endpoint,
-and the player's published NAT record confirms it, so the failure can
-re-advertise the open room (session port `+0x20`, room addresses), list it
-again and re-send the host's member event without a new probe. Set
-`relay` to force the relay for everyone if adaptive mode does not recover in
-testing; `direct` turns it off for LAN testing only. Retail adaptive play is
-**Pending** (the ~15 s exit is one observation, and a guest's peer opening
-may still use the host's pre-failure member data until the re-sent event
-arrives). No emulator modification or additional client protocol is
-required. The shared behavior is described in
-[the relay service](../../services/relay.md); the rest of this section
-describes the forced relay (`relay`).
+187 routes gameplay through a native opaque UDP relay, **forced by default**
+(`TUBISOFT_ROD_RELAY_MODE` unset or `relay`), as the Python service's
+`rod_relay.py` ran it: every player is relayed before handoff. Adaptive mode
+is an operator opt-in (`adaptive`); `direct` turns the relay off for LAN
+testing only. Forced relay is the default for every peer-hosted title since a
+retail XIII test showed a stay-in-room signal cannot recover
+([XIII connectivity](../xiii/network-protocol.md#connectivity)). No emulator
+modification or additional client protocol is required. The shared behavior
+is described in [the relay service](../../services/relay.md); the rest of this
+section describes the forced relay (`relay`).
+
+In the opt-in adaptive mode, direct comes first and a host whose direct
+attempt fails is relayed from then on. 187 sends no game-connected report, so
+the signal is the guest staying in the room (`StayedInRoom`, 30 s): failed
+retail joins left the room after about 15 seconds (above), so a guest still
+there after 30 s counts as connected and one that leaves first relays its
+host. 187 probes NAT on each parent join; that proof keeps a lease in reserve
+while NAT reports the observed endpoint, and the player's published NAT
+record confirms it, so the failure can re-advertise the open room (session
+port `+0x20`, room addresses), list it again and re-send the host's member
+event without a new probe. Retail adaptive play is **Pending** (the ~15 s
+exit is one observation, a guest that stays on an error screen past 30 s
+would be recorded as a success, as an XIII guest was, and a guest's peer
+opening may still use the host's pre-failure member data until the re-sent
+event arrives).
 
 Internet play is limited for players behind destination-dependent (symmetric)
 NAT: the relay forwards only from the endpoint the NAT proof observed, so a game

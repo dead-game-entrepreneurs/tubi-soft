@@ -9,9 +9,10 @@
 # a machine whose other addresses belong to other services. PostgreSQL is
 # published only on loopback for the game service to reach.
 #
-# Peer-hosted titles relay gameplay for players behind NAT or CGNAT by
-# default, each through its own UDP pool (docs/ports.md): xiii 32000-32099,
-# r6 32200-32299, bia 32300-32399, rod 32400-32499, eib 32500-32599. Host
+# Peer-hosted titles relay all gameplay for players behind NAT or CGNAT by
+# default (forced relay; adaptive is opt-in), each through its own UDP pool
+# (docs/ports.md): xiii 32000-32099, r6 32200-32299, bia 32300-32399,
+# rod 32400-32499, eib 32500-32599. Host
 # networking publishes nothing, but the host firewall (and any router in
 # front) must admit inbound UDP to the pools of the enabled titles, as for
 # their 30000-30099 control ports. TUBISOFT_<SLUG>_RELAY_MODE=direct turns a
@@ -155,7 +156,8 @@ services:
 volumes:
   tubisoft-postgres:
   tubisoft-gr2-worker:
-  # The Python service's volume; only the import uses it.
+  # The Python service's volume; only the import uses it. Set
+  # TUBISOFT_IMPORT_VOLUME if that stack ran under another project name.
   tubisoft-state:
     external: true
-    name: tubisoft_tubisoft-state
+    name: ${TUBISOFT_IMPORT_VOLUME:-tubisoft_tubisoft-state}

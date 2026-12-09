@@ -50,6 +50,9 @@ type Services struct {
 	HostChannel hostchannel.Codec
 	// NATBigEndian: the NAT service reports addresses as host-order integers.
 	NATBigEndian bool
+	// NATAnonymous: NAT lookups carry no username ([id, product, sdk, version]); the relay
+	// then matches a proof to the one player signed in from its address.
+	NATAnonymous bool
 	// Chat enables the IRC chat service on the title's chat port.
 	Chat bool
 	// Connectivity is mandatory: how players reach each other's games.
@@ -63,8 +66,8 @@ type Connectivity struct {
 	Dedicated bool
 	// Relay is a peer-hosted title's endpoint codec.
 	Relay relay.Codec
-	// Adaptive is the title's direct-attempt signal (adaptive by default);
-	// nil when it has none, which forces the relay for everyone by default.
+	// Adaptive is the title's direct-attempt signal, which lets an operator opt in to adaptive
+	// mode; the default is the forced relay either way.
 	Adaptive *relay.Adaptive
 }
 
@@ -92,11 +95,8 @@ func (c Connectivity) Mode(slug, requested string) (mode relay.Mode, placeholder
 	}
 	missing := relay.Implemented(c.Relay)
 	if requested == "" {
-		switch {
-		case missing != nil:
+		if missing != nil {
 			return "", true, fmt.Errorf("%s: %w; set direct to run without a relay for LAN testing", name, missing)
-		case c.Adaptive != nil:
-			return relay.ModeAdaptive, false, nil
 		}
 		return relay.ModeRelay, false, nil
 	}

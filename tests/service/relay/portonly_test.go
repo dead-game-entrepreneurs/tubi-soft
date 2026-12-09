@@ -53,7 +53,8 @@ func (h *portOnlyHarness) member(name, address string) (*lobby.LobbyMember, int)
 	mapped, ok := h.relay.Observe(nat.Request{Username: name, Product: rod.Info.Product, SDK: rod.Info.SDKVersion},
 		netip.AddrPortFrom(netip.MustParseAddr(address), 7777))
 	require.True(h.t, ok, "%s: NAT proof declined", name)
-	require.Equal(h.t, relayAddress, mapped.Addr().String())
+	// XIII's NAT reply names the player's own address (NATOwnAddress) with the lease port.
+	require.Equal(h.t, address, mapped.Addr().String())
 	return m, int(mapped.Port())
 }
 

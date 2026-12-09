@@ -55,7 +55,7 @@ func gameData(address string, port int) []byte {
 
 // R6 defaults to adaptive: operation 34 is its success signal, and the lease
 // its sign-in NAT proof holds relays a failed host without a new probe.
-func TestR6DefaultsToAdaptive(t *testing.T) {
+func TestR6DefaultsToForcedRelay(t *testing.T) {
 	conn := newTitle(t).Title.Services.Connectivity
 	require.NoError(t, conn.Validate())
 	require.IsType(t, r6.RelayCodec{}, conn.Relay)
@@ -63,7 +63,7 @@ func TestR6DefaultsToAdaptive(t *testing.T) {
 	require.Equal(t, &relay.Adaptive{ConnectTimeout: 90 * time.Second, Success: relay.GameConnectedReport}, conn.Adaptive)
 	_, ownAddress := any(r6.RelayCodec{}).(relay.NATViewer)
 	require.False(t, ownAddress, "R6 keeps the relay-address NAT reply")
-	for requested, want := range map[string]relay.Mode{"": relay.ModeAdaptive, "adaptive": relay.ModeAdaptive,
+	for requested, want := range map[string]relay.Mode{"": relay.ModeRelay, "adaptive": relay.ModeAdaptive,
 		"relay": relay.ModeRelay, "direct": relay.ModeDirect} {
 		mode, fallback, err := conn.Mode(r6.Info.Slug, requested)
 		require.NoError(t, err, requested)

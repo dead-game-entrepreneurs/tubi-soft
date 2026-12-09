@@ -386,7 +386,7 @@ func memberEventOf(name string) func([]gs.Value) bool {
 // open room at the host's lease (held since its NAT proof) at once. The next
 // guest goes through the relay with no new NAT probe.
 func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
-	r := newModeHarness(t, "", relay.ModeAdaptive, 3)
+	r := newModeHarness(t, "adaptive", relay.ModeAdaptive, 3)
 	host := r.directPlayer("DirectHost")
 	first := r.directPlayer("DirectGuest")
 	late := r.directPlayer("LateGuest")

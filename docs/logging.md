@@ -18,7 +18,7 @@ the country, keys and tickets are never logged at any level.
 | `error` | A service failed or stopped: a listener died, the database was unreachable, a migration or startup step failed. |
 | `warn` | Something an operator should look at: a client disconnected for not reading its replies, an IP throttled, relay capacity exhausted, conflicting worker results, a configuration problem found at runtime. |
 | `info` | One line per meaningful event (below). Never one per packet. |
-| `debug` | Packet flows: every frame header, decoded message types with value shapes, each lobby subtype, host-channel and NAT datagrams (including rejected host messages, `host message rejected`), relay forwarding, retries and timers. |
+| `debug` | Packet flows: every frame header, decoded message types with value shapes, each lobby subtype, host-channel and NAT datagrams (including rejected host messages, `host message rejected`), relay forwarding, retries and timers. Relay: every forwarded packet (`relay packet forwarded`), packet held until the return path opens, held packets flushed or expired, send failures, every drop with its `reason` (`no-lease`, `unconfirmed-destination`, `too-large`, `destination-gone`, `unknown-source`, `ambiguous-source`, `not-same-room`, `rate-limit`, `startup-queue-full`), and per relay port a `relay traffic` summary each minute (packets, bytes, drops). |
 
 Events logged at `info`:
 

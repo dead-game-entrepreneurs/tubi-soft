@@ -87,8 +87,8 @@ With host networking the game ports are ordinary host sockets, so the host
 firewall (UFW, firewalld, nftables) and the provider firewall apply to them as
 to any other service. Open each enabled title's TCP and UDP ports explicitly,
 including the UDP relay pool of each enabled peer-hosted title (for example
-32400-32499 for 187): the relay is on by default so players behind NAT and
-carrier-grade NAT can host. `TUBISOFT_<SLUG>_RELAY_MODE=direct` disables a
+32400-32499 for 187): the relay is on, and forced, by default so players
+behind NAT and carrier-grade NAT can host (`adaptive` is an opt-in). `TUBISOFT_<SLUG>_RELAY_MODE=direct` disables a
 title's relay for LAN testing only and logs a warning at startup.
 This differs from the Python deployment, where Docker's published bridge ports
 could bypass ordinary UFW input rules.
@@ -248,8 +248,9 @@ import reads the database. Do these steps in order.
    For 187, rename `TUBISOFT_ROD_RELAY_ADVERTISE_IP` and
    `TUBISOFT_ROD_RELAY_BIND_IP` to `TUBISOFT_RELAY_ADVERTISE_IP` and
    `TUBISOFT_RELAY_BIND_IP` (now shared by every title), and note that its pool
-   moved from UDP 30400-30431 to 32400-32499 and its default mode from `relay`
-   to `adaptive` ([go-port](go-port.md)).
+   moved from UDP 30400-30431 to 32400-32499; its default mode is still the
+   forced `relay`, now the default for every peer-hosted title
+   ([go-port](go-port.md)).
    Open the enabled game ports in the host firewall (see [Firewall](#firewall)).
 
 6. **Build the image and start only PostgreSQL**, so no game service creates
@@ -267,7 +268,9 @@ import reads the database. Do these steps in order.
    ```
 
    The `import` service (a Compose profile, so `up` never starts it) mounts
-   the old volume and runs
+   the old volume (`tubisoft_tubisoft-state`; if the Python stack ran under
+   another Compose project name, prefix the command with
+   `TUBISOFT_IMPORT_VOLUME=<project>_tubisoft-state`) and runs
    `/tubisoft-import-sqlite -sqlite /state/accounts.sqlite3 -router-key
    /state/router-private.pem`. The importer opens SQLite read-only (SQLite may
    still create its `-shm` sidecar, so the volume is mounted writable) and checks

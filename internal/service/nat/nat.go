@@ -84,6 +84,9 @@ type Options struct {
 	// octet in the high byte (Brothers in Arms, 187); otherwise the first
 	// octet is in the low byte (XIII's native s_addr).
 	BigEndian bool
+	// Anonymous: lookups are [id, product, sdk, version] with no username (XIII), so the
+	// Mapper sees an empty Request.Username.
+	Anonymous bool
 	// Mapper is optional.
 	Mapper Mapper
 }
@@ -97,6 +100,7 @@ type Service struct {
 	mu        sync.Mutex
 	allowed   []netip.Prefix
 	bigEndian bool
+	anonymous bool
 	mapper    Mapper
 	log       *slog.Logger
 	newToken  func() [4]byte
@@ -112,7 +116,7 @@ func New(opts Options, log *slog.Logger) *Service {
 		log = slog.Default()
 	}
 	return &Service{
-		Now: time.Now, allowed: opts.Allowed, bigEndian: opts.BigEndian, mapper: opts.Mapper, log: log,
+		Now: time.Now, allowed: opts.Allowed, bigEndian: opts.BigEndian, anonymous: opts.Anonymous, mapper: opts.Mapper, log: log,
 		newToken: func() (token [4]byte) {
 			rand.Read(token[:])
 			return token
@@ -443,10 +447,11 @@ func (d *Service) receive(packet []byte, peer netip.AddrPort) {
 	for d.tokens[token] != nil {
 		token = d.newToken()
 	}
-	r := &request{
-		Request: Request{Peer: peer, ID: id, Username: values[1].Text, Product: values[2].Text, SDK: values[3].Text},
-		token:   token, segment: h.Segment, header: header,
+	req := Request{Peer: peer, ID: id, Username: values[1].Text, Product: values[2].Text, SDK: values[3].Text}
+	if d.anonymous {
+		req = Request{Peer: peer, ID: id, Product: values[1].Text, SDK: values[2].Text}
 	}
+	r := &request{Request: req, token: token, segment: h.Segment, header: header}
 	s.requests[id] = r
 	d.tokens[token] = r
 	// 0x01d8ef90 converts this value to network bytes and asks the game
@@ -454,11 +459,11 @@ func (d *Service) receive(packet []byte, peer netip.AddrPort) {
 	r.portSequence, r.portReply = d.reply(s, r, "2", binary.BigEndian.Uint32(token[:]), uint16(d.port))
 	r.portRetryAt = now.Add(RetryInterval)
 	d.sendTo(r.portReply, peer)
-	log.Debug("nat probe requested", "user", r.Username, "request", id, "product", r.Product)
+	log.Debug("nat probe requested", "user", r.Username, "request", id, "product", r.Product, "sdk", r.SDK)
 }
 
-// decodeRequest validates a lookup request: ["1", [id, username, product,
-// sdk]] with a decimal ID up to 255 and strings of at most 132 bytes.
+// decodeRequest validates a lookup request: ["1", [id, username, product, sdk]] (anonymous:
+// [id, product, sdk, version]) with a decimal ID up to 255 and strings of at most 132 bytes.
 func decodeRequest(frame []byte) (gs.Header, []gs.Value, bool) {
 	if len(frame) < gs.HeaderSize {
 		return gs.Header{}, nil, false

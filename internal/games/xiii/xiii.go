@@ -33,6 +33,8 @@ func Definition() title.Definition {
 			Friends:     &friends.Options{},
 			Lobby:       &lobby.Options{Codec: NewLobbyCodec(env.Info), Rooms: true},
 			HostChannel: HostCodec{},
+			// XIII's NAT lookup is [id, product, sdk, version] (docs/games/xiii/network-protocol.md#connectivity).
+			NATAnonymous: true,
 			// Adaptive: a guest still in the room after the timeout counts
 			// as connected (docs/games/xiii/network-protocol.md#connectivity).
 			Connectivity: title.Connectivity{Relay: RelayCodec{}, Adaptive: &Adaptive},

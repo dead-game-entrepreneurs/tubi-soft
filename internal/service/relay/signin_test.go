@@ -181,3 +181,35 @@ func TestOwnAddressNATReply(t *testing.T) {
 	_, err = r.Confirm(relaytest.Peer(early), record(netip.AddrPortFrom(cfg.Address, mapped.Port())))
 	require.NoError(t, err)
 }
+
+// TestAnonymousProofsLetConsolesShareAnAddress: lookups without a username (XIII) are held
+// for their address, one lease per console, and each account claims the port it publishes.
+func TestAnonymousProofsLetConsolesShareAnAddress(t *testing.T) {
+	a := newAdmission(t)
+	anonymous := func(port int) (netip.AddrPort, bool) {
+		return a.relay.Observe(nat.Request{Product: rod.Info.Product, SDK: rod.Info.SDKVersion}, endpoint(earlyIP, port))
+	}
+	_, ok := anonymous(41000)
+	require.False(t, ok, "proof with nobody signed in")
+	a.signIn("Early", earlyIP)
+	a.signIn("Other", earlyIP)
+	first, ok := anonymous(41000)
+	require.True(t, ok, "first console's proof declined")
+	second, ok := anonymous(41001)
+	require.True(t, ok, "second console's proof declined")
+	require.NotEqual(t, first.Port(), second.Port(), "consoles share a lease")
+	again, _ := anonymous(41000)
+	require.Equal(t, first, again, "a repeated proof reuses its lease")
+
+	early := a.member("Early", earlyIP)
+	early.Info = relayPlayerInfo("203.0.113.9", int(first.Port()))
+	_, err := a.relay.Confirm(relaytest.Peer(early), early.Info)
+	require.NoError(t, err, "first console claims its lease")
+	other := a.member("Other", earlyIP)
+	_, err = a.relay.Confirm(relaytest.Peer(other), relayPlayerInfo("203.0.113.9", int(first.Port())))
+	require.Error(t, err, "a claimed lease taken by another account")
+	other.Info = relayPlayerInfo("203.0.113.9", int(second.Port()))
+	_, err = a.relay.Confirm(relaytest.Peer(other), other.Info)
+	require.NoError(t, err, "second console claims its own lease")
+	require.Equal(t, 2, a.relay.Leases())
+}

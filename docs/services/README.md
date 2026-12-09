@@ -19,7 +19,7 @@ the decimal strings the games send.
 | Match | `service/match` | match lifecycle on the lobby: results (30), round start (17), recorded finish (45) | [match.md](match.md) |
 | Host channel | `service/hostchannel` | reliable UDP channel on the router port for a hosting client (XIII) | [hostchannel.md](hostchannel.md) |
 | NAT | `service/nat` | NAT discovery on the title's NAT UDP port | [nat.md](nat.md) |
-| Relay | `service/relay` | UDP peer relay for peer-hosted titles (adaptive by default, forced on request), proved through NAT | [relay.md](relay.md) |
+| Relay | `service/relay` | UDP peer relay for peer-hosted titles (forced by default, adaptive on request), proved through NAT | [relay.md](relay.md) |
 | Ladder and results | `service/ladder`, `service/results` | shared raw-stat match ladder and the private worker results API | [ladder.md](ladder.md) |
 
 ## Composition at a glance
@@ -32,12 +32,12 @@ NAT and GSConnect, which register no TCP message handlers.
 
 | Title | Router hooks | Proxy | Friends | Lobby | Match | Host channel | NAT order | Chat | Relay |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `xiii` | none | - | basic | rooms (launcher) | - | XIII codec | low byte first | - | adaptive (stay in room) |
+| `xiii` | none | - | basic | rooms (launcher) | - | XIII codec | low byte first | - | forced (adaptive opt-in: stay in room) |
 | `gr2` | notices | `ladderquery` | basic | discovery; rooms with a worker | - | unsupported | low byte first | - | dedicated |
-| `r6` | notices | `ladderquery` | full, country update | lobby-created rooms, members | with R6 ladder | unsupported | low byte first | - | adaptive (operation 34) |
-| `bia` | notices | `ladderquery` | full, custom presence | lobby-created rooms, members, friend joining | with versus ladder | unsupported | high byte first | - | adaptive (operation 34) |
-| `eib` | failures, notices | `ladderquery` | as BiA plus IRC ID | as BiA, two parent lobbies | with versus ladders | unsupported | high byte first | yes | adaptive (operation 34) |
-| `rod` | failures, notices | - | full | lobby-created rooms, members | no ladder | unsupported | high byte first | - | adaptive (stay in room) |
+| `r6` | notices | `ladderquery` | full, country update | lobby-created rooms, members | with R6 ladder | unsupported | low byte first | - | forced (adaptive opt-in: operation 34) |
+| `bia` | notices | `ladderquery` | full, custom presence | lobby-created rooms, members, friend joining | with versus ladder | unsupported | high byte first | - | forced (adaptive opt-in: operation 34) |
+| `eib` | failures, notices | `ladderquery` | as BiA plus IRC ID | as BiA, two parent lobbies | with versus ladders | unsupported | high byte first | yes | forced (adaptive opt-in: operation 34) |
+| `rod` | failures, notices | - | full | lobby-created rooms, members | no ladder | unsupported | high byte first | - | forced (adaptive opt-in: stay in room) |
 
 "Basic" friends answers only the friends login, the empty ignore list, friends
 disconnect and the player's own info. "Unsupported" host channel means the

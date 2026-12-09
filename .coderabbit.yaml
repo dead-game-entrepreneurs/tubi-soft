@@ -41,15 +41,17 @@ reviews:
         Every peer-hosted title must support Internet play through NAT,
         including carrier-grade NAT. A title declares its connectivity in its
         title.Definition: dedicated (players connect out to a public server) or
-        peer-hosted with a relay codec. Attempt adaptive first: peer-hosted
-        titles default to adaptive relay, which keeps a working direct path and
-        routes a host through the relay after one of its direct attempts times
-        out or fails. A title defaults to forced relay only when testing or
-        evidence shows adaptive cannot recover for it, and that reason must be
-        recorded in docs/games/<slug>/; direct-only is acceptable only as an
-        explicit operator override for LAN testing. If even forced relay is
-        infeasible, require the client limitation in docs/games/<slug>/ and a
-        limited Internet-play status.
+        peer-hosted with a relay codec, which every peer-hosted title must
+        have. Peer-hosted titles default to forced relay (every player
+        relayed). A
+        title may also declare an adaptive signal that lets an operator opt in
+        to adaptive mode (direct first, a host relayed after one of its direct
+        attempts times out or fails); such a title must document its failure
+        and success signals and the evidence for them in docs/games/<slug>/.
+        Direct is acceptable only as an explicit operator override for LAN
+        testing, never as a default. If even forced relay is infeasible,
+        require the client limitation in docs/games/<slug>/ and a limited
+        Internet-play status.
         Distinguish direct play, relay selected before handoff, client-driven
         fallback within an attempt, and a later attempt routed through the
         relay after a detected failure. A relay listener, a successful probe,
@@ -76,15 +78,16 @@ reviews:
           handoff, NAT traversal, or relay behavior; pass other changes as not
           applicable. For an applicable PR, look for a relay assessment in its
           description or the title's docs/games/<slug>/ notes. Pass when the
-          title is dedicated-server only, or defaults to adaptive relay with its
-          failure and success signals documented, or documents why adaptive
-          cannot recover for it and defaults to forced relay. If forced relay
-          is infeasible too, require the client limitation and a limited
-          Internet-play status. Require direct and blocked-direct outcomes, or
-          an explicit pending test status, for adaptive claims. Fail if the
-          assessment is missing, a peer-hosted title has no relay codec, a
-          peer-hosted title defaults to direct, a forced-relay default has no
-          recorded reason, or the claims exceed the evidence. Name the title
+          title is dedicated-server only, or has a relay codec and defaults to
+          forced relay. If the title declares an adaptive signal (an optional
+          operator mode), require its failure and success signals and their
+          evidence in docs/games/<slug>/, and direct and blocked-direct
+          outcomes, or an explicit pending test status, for adaptive claims.
+          If forced relay is infeasible, require the client limitation and a
+          limited Internet-play status. Fail if the assessment is missing, a
+          peer-hosted title has no relay codec, a peer-hosted title defaults
+          to direct or adaptive, an adaptive signal has no documented signals
+          or evidence, or the claims exceed the evidence. Name the title
           and what is missing.
   tools:
     golangci-lint:

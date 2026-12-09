@@ -44,7 +44,8 @@ Settings removed: `TUBISOFT_HOST_ALIAS`, `TUBISOFT_PUBLISH_IP` (use
 `TUBISOFT_HTTP_PORT`). 187's `TUBISOFT_ROD_RELAY_ADVERTISE_IP` and
 `TUBISOFT_ROD_RELAY_BIND_IP` became `TUBISOFT_RELAY_ADVERTISE_IP` and
 `TUBISOFT_RELAY_BIND_IP`, shared by every title's relay; its pool moved from
-UDP 30400-30431 to 32400-32499 and its default mode from `relay` to `adaptive`.
+UDP 30400-30431 to 32400-32499. Its default mode stays the forced `relay`,
+which is now the default for every peer-hosted title (`adaptive` is opt-in).
 All other `TUBISOFT_*` settings kept their names and values.
 
 ## Account names

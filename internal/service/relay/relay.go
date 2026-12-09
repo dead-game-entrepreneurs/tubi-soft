@@ -4,6 +4,7 @@ package relay
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,8 +35,14 @@ const (
 	StartupDuration  = 5 * time.Second
 	StartupPackets   = 8
 	SweepInterval    = 5 * time.Second
+	// TrafficInterval is how often debug logging summarizes each relay port's traffic.
+	TrafficInterval = time.Minute
 	// MaxPorts bounds one title's pool.
 	MaxPorts = 128
+	// MaxAddressHeld bounds the held leases of lookups without a username from one address.
+	MaxAddressHeld = 8
+	// controlPacket is the largest datagram whose content debug logging shows.
+	controlPacket = 16
 )
 
 // Mode is how a peer-hosted title routes its players.
@@ -157,6 +165,20 @@ func Implemented(c Codec) error {
 	return nil
 }
 
+// freePort is the first bound pool port that is neither leased nor in its reuse delay, or 0.
+func (r *Relay) freePort(now time.Time) int {
+	for port := r.cfg.First; port <= r.cfg.Last; port++ {
+		if _, bound := r.writers[port]; !bound {
+			continue
+		}
+		if _, leased := r.leases[port]; leased || r.reuseAfter[port].After(now) {
+			continue
+		}
+		return port
+	}
+	return 0
+}
+
 // Lobby is what the relay reads from the lobby (*lobby.Service).
 type Lobby interface {
 	// RelayPeers lists the signed-in players who may hold a lease.
@@ -165,6 +187,8 @@ type Lobby interface {
 	// SignedIn reports whether a connection of the title from address is
 	// signed in as account name.
 	SignedIn(address, name string) bool
+	// SignedInAccounts lists the accounts signed in from address (lookups without a username).
+	SignedInAccounts(address string) []string
 	// RelayedRoom announces a room advertised again after its owner's
 	// direct attempt failed (adaptive mode).
 	RelayedRoom(room *lobby.Room)
@@ -222,6 +246,9 @@ type lease struct {
 	budgetAt  time.Time
 	packets   int
 	bytes     int
+	// dropped counts datagrams refused on this relay port; logged* are the totals at the last summary.
+	dropped                                int
+	loggedPackets, loggedBytes, loggedDrop int
 }
 
 type heldPacket struct {
@@ -254,12 +281,16 @@ type Relay struct {
 	ownAddress bool
 
 	// Guarded by rt.Mu.
-	writers     map[int]packetWriter
-	leases      map[int]*lease
-	order       []int // lease ports in allocation order, as Python dicts iterate
-	reuseAfter  map[int]time.Time
-	opened      map[path]struct{}
-	pending     map[int][]heldPacket
+	writers    map[int]packetWriter
+	leases     map[int]*lease
+	order      []int // lease ports in allocation order, as Python dicts iterate
+	reuseAfter map[int]time.Time
+	// opened maps each path that has carried a packet to the room it was opened in.
+	opened    map[path]*lobby.Room
+	pending   map[int][]heldPacket
+	trafficAt time.Time
+	// packetLog enables the per-packet debug lines (the logger's level is fixed at startup).
+	packetLog   bool
 	closed      bool
 	unsubscribe func()
 
@@ -285,7 +316,8 @@ func New(rt *service.Runtime, cfg *Config, members Lobby, codec Codec) *Relay {
 		cfg: *cfg, rt: rt, lobby: members, codec: codec, policy: forced{}, product: rt.Info.Product,
 		sdk: rt.Info.SDKVersion, log: log, now: time.Now,
 		writers: map[int]packetWriter{}, leases: map[int]*lease{}, reuseAfter: map[int]time.Time{},
-		opened: map[path]struct{}{}, pending: map[int][]heldPacket{},
+		opened: map[path]*lobby.Room{}, pending: map[int][]heldPacket{},
+		packetLog: log.Enabled(context.Background(), slog.LevelDebug),
 	}
 	if v, ok := codec.(NATViewer); ok {
 		r.ownAddress = v.NATView() == NATOwnAddress
@@ -460,14 +492,23 @@ func (r *Relay) forgetPaths(port int) {
 }
 
 // MembershipChanged drops the open paths and held packets of the player whose lobby.Peer Key is
-// key. Called with Runtime.Mu held.
+// key when its room changed; a membership event in the same room (XIII's host joining its own room)
+// keeps them. Called with Runtime.Mu held.
 func (r *Relay) MembershipChanged(key any) {
 	if key == nil {
 		return
 	}
+	current := r.peers()[key].Room
 	for _, port := range r.order {
-		if r.leases[port].peer.Key == key {
-			r.forgetPaths(port)
+		if r.leases[port].peer.Key != key {
+			continue
+		}
+		for p, room := range r.opened {
+			if (p.from == port || p.to == port) && (current == nil || room != current) {
+				r.log.Debug("relay paths reset", "relay_port", port, "reason", "room-changed")
+				r.forgetPaths(port)
+				break
+			}
 		}
 	}
 }
@@ -513,7 +554,7 @@ func (r *Relay) retire(port int, reason string) {
 	r.forgetPaths(port)
 	r.reuseAfter[port] = r.now().Add(ReuseDuration)
 	r.leaseLog(l).Info("relay lease released", "reason", reason, "confirmed", l.confirmed,
-		"packets", l.packets, "bytes", l.bytes)
+		"packets", l.packets, "bytes", l.bytes, "dropped", l.dropped)
 }
 
 // sweep expires held packets, departed players' leases and unconfirmed
@@ -530,6 +571,9 @@ func (r *Relay) sweep() {
 				kept = append(kept, item)
 			}
 		}
+		if expired := len(held) - len(kept); expired > 0 {
+			r.log.Debug("relay held packets expired", "from_port", port, "packets", expired)
+		}
 		if len(kept) > 0 {
 			r.pending[port] = kept
 		} else {
@@ -538,6 +582,26 @@ func (r *Relay) sweep() {
 	}
 	r.settle()
 	r.flush()
+	r.traffic(now)
+}
+
+// traffic logs, at debug and once per TrafficInterval, each relay port's packets, bytes and drops
+// since its last summary. Called with Runtime.Mu held.
+func (r *Relay) traffic(now time.Time) {
+	if now.Sub(r.trafficAt) < TrafficInterval || !r.packetLog {
+		return
+	}
+	r.trafficAt = now
+	for _, port := range r.order {
+		l := r.leases[port]
+		packets, bytes, dropped := l.packets-l.loggedPackets, l.bytes-l.loggedBytes, l.dropped-l.loggedDrop
+		if packets == 0 && dropped == 0 {
+			continue
+		}
+		l.loggedPackets, l.loggedBytes, l.loggedDrop = l.packets, l.bytes, l.dropped
+		r.leaseLog(l).Debug("relay traffic", "confirmed", l.confirmed, "packets", packets, "bytes", bytes,
+			"dropped", dropped, "total_packets", l.packets)
+	}
 }
 
 // flush advertises again the open rooms whose direct attempt just failed
@@ -569,9 +633,27 @@ func (r *Relay) flush() {
 // to a relay peer.
 func held(l *lease) bool { return l.peer.Key == nil }
 
-// heldFor reports whether l is held for account name at address.
+// heldFor reports whether l is held for account name at address; a lease from a lookup without a
+// username (no name) is held for any account at its address, which claims it by publishing its port.
 func heldFor(l *lease, name, address string) bool {
-	return held(l) && l.peer.Address == address && storage.Fold(l.peer.Name) == storage.Fold(name)
+	return held(l) && l.peer.Address == address && (l.peer.Name == "" || storage.Fold(l.peer.Name) == storage.Fold(name))
+}
+
+// signedIn reports a connection signed in from address as name, or anyone known there (signed in
+// or a relay peer) for no name.
+func (r *Relay) signedIn(address, name string) bool {
+	if name != "" {
+		return r.lobby.SignedIn(address, name)
+	}
+	if len(r.lobby.SignedInAccounts(address)) > 0 {
+		return true
+	}
+	for _, p := range r.lobby.RelayPeers() {
+		if p.Address == address {
+			return true
+		}
+	}
+	return false
 }
 
 // holder reports whether l belongs to peer: bound to its presence, or held
@@ -603,7 +685,7 @@ func (r *Relay) settle() {
 		l := r.leases[port]
 		if !held(l) {
 			if _, live := peers[l.peer.Key]; !live {
-				if !r.lobby.SignedIn(l.peer.Address, l.peer.Name) {
+				if !r.signedIn(l.peer.Address, l.peer.Name) {
 					r.retire(port, "member-left")
 					continue
 				}
@@ -614,7 +696,7 @@ func (r *Relay) settle() {
 			}
 		}
 		switch {
-		case held(l) && !r.lobby.SignedIn(l.peer.Address, l.peer.Name):
+		case held(l) && !r.signedIn(l.peer.Address, l.peer.Name):
 			r.retire(port, "signed-out")
 		case r.expired(l):
 			r.retire(port, "unconfirmed")
@@ -654,23 +736,32 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 		return declined("relay-address")
 	}
 	address := observed.Addr().String()
-	var matches []lobby.Peer
-	for _, p := range r.lobby.RelayPeers() {
-		if p.Address == address && storage.Fold(p.Name) == storage.Fold(request.Username) {
-			matches = append(matches, p)
-		}
-	}
 	var peer lobby.Peer
-	switch {
-	case len(matches) == 1:
-		peer = matches[0]
-	case len(matches) > 1:
-		return declined("ambiguous-player")
-	case request.Username != "" && r.lobby.SignedIn(address, request.Username):
-		// NAT discovery at sign-in, before the parent lobby (BiA, EiB, R6).
-		peer = lobby.Peer{Name: request.Username, Address: address}
-	default:
-		return declined("not-signed-in")
+	if request.Username == "" {
+		// No username (XIII): the proof is held for its address and the account there that publishes
+		// its port claims it, so consoles sharing a public IP each get their own lease.
+		if !r.signedIn(address, "") {
+			return declined("not-signed-in")
+		}
+		peer = lobby.Peer{Address: address}
+	} else {
+		var matches []lobby.Peer
+		for _, p := range r.lobby.RelayPeers() {
+			if p.Address == address && storage.Fold(p.Name) == storage.Fold(request.Username) {
+				matches = append(matches, p)
+			}
+		}
+		switch {
+		case len(matches) == 1:
+			peer = matches[0]
+		case len(matches) > 1:
+			return declined("ambiguous-player")
+		case r.lobby.SignedIn(address, request.Username):
+			// NAT discovery at sign-in, before the parent lobby (BiA, EiB, R6).
+			peer = lobby.Peer{Name: request.Username, Address: address}
+		default:
+			return declined("not-signed-in")
+		}
 	}
 	if r.cfg.Adaptive == nil && !r.policy.RoutePlayer(peer) {
 		return unrouted()
@@ -689,17 +780,7 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 		reply = "direct"
 	}
 	now := r.now()
-	available := 0
-	for port := r.cfg.First; port <= r.cfg.Last; port++ {
-		if _, bound := r.writers[port]; !bound {
-			continue
-		}
-		if _, leased := r.leases[port]; leased || r.reuseAfter[port].After(now) {
-			continue
-		}
-		available = port
-		break
-	}
+	available := r.freePort(now)
 	if available == 0 {
 		r.log.Warn("relay capacity exhausted", "user", peer.Name, "ip", observed.Addr().String(),
 			"port", int(observed.Port()), "leases", len(r.leases))
@@ -707,13 +788,20 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 		return unrouted()
 	}
 	// A NAT claim proves no account: keep the oldest held proof and replace only a later candidate.
+	// Address-held proofs (no username) are one per console, bounded per address instead.
 	var candidates []int
 	for _, port := range r.order {
 		if heldFor(r.leases[port], peer.Name, address) {
 			candidates = append(candidates, port)
 		}
 	}
-	if len(candidates) > 1 {
+	switch {
+	case peer.Key == nil && peer.Name == "":
+		for len(candidates) >= MaxAddressHeld {
+			r.retire(candidates[0], "replaced")
+			candidates = candidates[1:]
+		}
+	case len(candidates) > 1:
 		for _, port := range candidates[1:] {
 			r.retire(port, "replaced")
 		}
@@ -822,7 +910,9 @@ func observedAt(l *lease, e Endpoint) bool {
 func (r *Relay) admit(l *lease, peer lobby.Peer) {
 	var replaced []string
 	for _, port := range append([]int(nil), r.order...) {
-		if previous := r.leases[port]; previous != l && holder(previous, peer) && (previous.confirmed || held(previous)) {
+		// Address-held leases (no name) belong to other consoles at the address until claimed.
+		if previous := r.leases[port]; previous != l && holder(previous, peer) &&
+			(previous.confirmed || held(previous) && previous.peer.Name != "") {
 			r.retire(port, "replaced")
 			replaced = append(replaced, strconv.Itoa(port))
 		}
@@ -884,7 +974,8 @@ func (r *Relay) Room(room *lobby.Room) error {
 	for _, port := range r.order {
 		// settle left only live bound leases and signed-in held ones.
 		l := r.leases[port]
-		if l.peer.Address != room.PeerIP || storage.Fold(l.peer.Name) != room.Owner {
+		// An address-held lease (no name) is claimed only by its port, below.
+		if l.peer.Address != room.PeerIP || storage.Fold(l.peer.Name) != room.Owner && !(held(l) && l.peer.Name == "") {
 			continue
 		}
 		if l.confirmed {
@@ -937,6 +1028,14 @@ func (r *Relay) Room(room *lobby.Room) error {
 		r.leaseLog(found).Info("relay lease confirmed", "room", room.ID)
 	}
 	*room = next
+	if r.packetLog {
+		info := string(next.Info)
+		if i := strings.IndexByte(info, 0); i >= 0 {
+			info = info[:i]
+		}
+		r.log.Debug("relay room rewritten", "room", room.ID, "game_port", next.GamePort, "address", next.PublicAddress,
+			"info", strconv.Quote(info))
+	}
 	return nil
 }
 
@@ -1076,12 +1175,33 @@ func (r *Relay) memberLease(name string, info []byte) *lease {
 // socket) from peer. Called with Runtime.Mu held; packet is not retained.
 func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 	destination := r.leases[port]
-	if r.closed || destination == nil || !destination.confirmed || len(packet) > MaxPacket {
+	drop := func(reason string) {
+		if destination != nil {
+			destination.dropped++
+		}
+		if !r.packetLog {
+			return
+		}
+		r.log.Debug("relay packet dropped", "relay_port", port, "ip", peer.Addr().String(), "port", int(peer.Port()),
+			"bytes", len(packet), "reason", reason)
+	}
+	switch {
+	case r.closed:
+		return
+	case destination == nil:
+		drop("no-lease")
+		return
+	case !destination.confirmed:
+		drop("unconfirmed-destination")
+		return
+	case len(packet) > MaxPacket:
+		drop("too-large")
 		return
 	}
 	peers := r.peers()
 	to, live := peers[destination.peer.Key]
 	if !live {
+		drop("destination-gone")
 		return
 	}
 	var source *lease
@@ -1093,11 +1213,17 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 			count++
 		}
 	}
-	if count != 1 {
+	if count == 0 {
+		drop("unknown-source")
+		return
+	}
+	if count > 1 {
+		drop("ambiguous-source")
 		return
 	}
 	from := peers[source.peer.Key]
 	if !r.sameRoom(from, to) {
+		drop("not-same-room")
 		return
 	}
 	now := r.now()
@@ -1105,6 +1231,7 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 	source.tokens = min(PacketsPerSecond, source.tokens+elapsed*PacketsPerSecond)
 	source.budgetAt = now
 	if source.tokens < 1 {
+		drop("rate-limit")
 		return
 	}
 	source.tokens--
@@ -1113,8 +1240,9 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 	forward := path{source.port, destination.port}
 	_, known := r.opened[forward]
 	newlyOpened := !known
-	r.opened[forward] = struct{}{}
-	_, reverseOpen := r.opened[path{destination.port, source.port}]
+	r.opened[forward] = from.Room
+	reverseRoom, reverseOpen := r.opened[path{destination.port, source.port}]
+	reverseOpen = reverseOpen && reverseRoom == from.Room
 	if reverseOpen {
 		r.send(source, destination, packet)
 	} else {
@@ -1126,6 +1254,14 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 		}
 		if len(held) < StartupPackets {
 			held = append(held, heldPacket{destination.port, append([]byte(nil), packet...), now.Add(StartupDuration)})
+			args := []any{"from", source.peer.Name, "from_port", source.port, "to", destination.peer.Name,
+				"to_port", destination.port, "bytes", len(packet), "held", len(held)}
+			if len(packet) <= controlPacket {
+				args = append(args, "payload", hex.EncodeToString(packet))
+			}
+			r.log.Debug("relay packet held", args...)
+		} else {
+			drop("startup-queue-full")
 		}
 		r.pending[source.port] = held
 	}
@@ -1147,6 +1283,10 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 	if len(remaining) > 0 {
 		r.pending[destination.port] = remaining
 	}
+	if flushed > 0 {
+		r.log.Debug("relay held packets flushed", "from", destination.peer.Name, "from_port", destination.port,
+			"to", source.peer.Name, "to_port", source.port, "packets", flushed)
+	}
 	if newlyOpened && reverseOpen {
 		r.log.Debug("relay path open", "room", from.Room.ID, "from", source.peer.Name,
 			"to", destination.peer.Name, "from_port", source.port, "to_port", destination.port, "queued", flushed)
@@ -1167,7 +1307,23 @@ func (r *Relay) send(source, destination *lease, packet []byte) {
 	if w == nil {
 		return
 	}
-	_, _ = w.WriteToUDPAddrPort(packet, destination.endpoint)
+	if _, err := w.WriteToUDPAddrPort(packet, destination.endpoint); err != nil {
+		r.log.Debug("relay send failed", "from", source.peer.Name, "from_port", source.port, "to", destination.peer.Name,
+			"to_port", destination.port, "ip", destination.endpoint.Addr().String(),
+			"port", int(destination.endpoint.Port()), "err", err)
+		return
+	}
 	source.packets++
 	source.bytes += len(packet)
+	if !r.packetLog {
+		return
+	}
+	args := []any{"from", source.peer.Name, "from_port", source.port, "to", destination.peer.Name,
+		"to_port", destination.port, "ip", destination.endpoint.Addr().String(),
+		"port", int(destination.endpoint.Port()), "bytes", len(packet)}
+	if len(packet) <= controlPacket {
+		// Peer-opening and connect packets are tiny; larger gameplay packets are never logged.
+		args = append(args, "payload", hex.EncodeToString(packet))
+	}
+	r.log.Debug("relay packet forwarded", args...)
 }

@@ -539,7 +539,7 @@ func TestSignInNATProofsCarryARelayedRoom(t *testing.T) {
 // open room at the host's lease at once; the next guest's join goes through
 // the relay with no new NAT probe.
 func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
-	r := newModeHarness(t, 3, "", relay.ModeAdaptive)
+	r := newModeHarness(t, 3, "adaptive", relay.ModeAdaptive)
 	host := r.signedInPlayer("DirectHost")
 	first := r.signedInPlayer("DirectGuest")
 	requireDirectMember(t, recv(host.lobby), first, "1")

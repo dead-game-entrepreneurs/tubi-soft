@@ -93,15 +93,13 @@ listener stay on loopback.
 
 ### Relay
 
-Player-hosted games route peers through the relay when direct connections
-don't work. By default each game tries adaptive relay: players connect directly
-first, and a host whose direct attempt times out or fails is routed through the
-relay from then on, through the relay port reserved at its sign-in NAT check
-(no new check by the game). Every peer-hosted game defaults to adaptive; retail
-testing of it is pending. If a game does not recover that way in testing, set
-`TUBISOFT_<SLUG>_RELAY_MODE=relay` to relay everyone. `TUBISOFT_<SLUG>_RELAY_MODE`
-(`adaptive`, `relay`, `direct`) overrides the default; `direct` turns the
-relay off, logs a warning and is meant only for LAN testing.
+Player-hosted games (all but GR2, which uses dedicated servers) route every
+player's gameplay through the server's relay by default, as the original
+service did, so players behind NAT or CGNAT can host and join.
+`TUBISOFT_<SLUG>_RELAY_MODE` overrides the default: `adaptive` (opt-in, for
+titles that declare a signal) tries direct connections first and relays a host
+after a direct attempt fails; `direct` turns the relay off, logs a warning and
+is meant only for LAN testing.
 `TUBISOFT_RELAY_ADVERTISE_IP` and `TUBISOFT_RELAY_BIND_IP` default to the
 server's addresses; `TUBISOFT_<SLUG>_RELAY_FIRST_PORT`/`_LAST_PORT` move a pool.
 See the [relay service](docs/services/relay.md).

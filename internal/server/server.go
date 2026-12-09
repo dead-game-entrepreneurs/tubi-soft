@@ -304,7 +304,7 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	discovery := nat.New(nat.Options{Allowed: cfg.AllowedCIDRs, BigEndian: svcs.NATBigEndian, Mapper: mapper}, log)
+	discovery := nat.New(nat.Options{Allowed: cfg.AllowedCIDRs, BigEndian: svcs.NATBigEndian, Anonymous: svcs.NATAnonymous, Mapper: mapper}, log)
 	router, launcher := p.access.listener(log, "router"), p.access.listener(log, "launcher")
 	p.tasks = append(p.tasks,
 		task{info.Slug + " router", func(ctx context.Context) error { return rt.Serve(ctx, routerLn, router.admit) }},

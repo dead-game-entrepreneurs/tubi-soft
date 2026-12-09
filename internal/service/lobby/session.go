@@ -1,6 +1,7 @@
 package lobby
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
@@ -416,6 +417,24 @@ func (l *Service) SignedIn(address, name string) bool {
 		}
 	}
 	return false
+}
+
+// SignedInAccounts lists the distinct accounts signed in from address (case-folded).
+func (l *Service) SignedInAccounts(address string) []string {
+	var out []string
+	for _, s := range l.sessions {
+		if s.Peer != address {
+			continue
+		}
+		account := s.Account
+		if account == "" && s.User != "" {
+			account = storage.Fold(s.User)
+		}
+		if account != "" && !slices.Contains(out, account) {
+			out = append(out, account)
+		}
+	}
+	return out
 }
 
 // RelayedRoom announces a hosted room that the relay advertised again after

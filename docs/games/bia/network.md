@@ -499,11 +499,14 @@ Road to Hill 30 is peer-hosted: the host's console runs the match and each
 guest connects to it (host-client gameplay); lobby members also exchange
 PERMIT PINGs with each other (see Lobby pings). Rooms hold two to four
 players. Tubisoft declares a relay codec (`bia.RelayCodec`, shared by
-[Earned in Blood](../eib/network.md#connectivity)) and an adaptive signal,
-**so the default is adaptive relay**: direct first, and a host whose direct
-attempt fails is relayed from then on (`TUBISOFT_BIA_RELAY_MODE` unset or
-`adaptive`). `relay` forces the relay for everyone: set it if adaptive mode
-does not recover in testing. `direct` is the LAN override. Status:
+[Earned in Blood](../eib/network.md#connectivity)) and an adaptive signal.
+**The default is forced relay** (`TUBISOFT_BIA_RELAY_MODE` unset or
+`relay`): every player is relayed before handoff. `adaptive` is an operator
+opt-in: direct first, and a host whose direct attempt fails is relayed from
+then on. `direct` is the LAN override. Forced relay is the default for every
+peer-hosted title since a retail XIII test showed that adaptive mode cannot
+recover when its signal misses a failure
+([XIII connectivity](../xiii/network-protocol.md#connectivity)). Status:
 loopback-verified, retail **Pending** for both modes. See
 [the relay service](../../services/relay.md).
 
@@ -526,7 +529,7 @@ signed in. That the lookup's username field carries the account name is
 **Pending** a retail log (`nat probe requested user=...`); a mismatch shows
 as `relay proof declined reason=not-signed-in` in forced mode.
 
-### Adaptive route
+### Adaptive route (opt-in)
 
 | Part | What |
 | --- | --- |
@@ -590,8 +593,8 @@ NAT or the relay.
 
 | Case | Status |
 | --- | --- |
-| Adaptive (default): sign-in proofs report the observed endpoint, the first join is direct, the guest leaves without operation 34, the open room is relayed at the host's reserved lease, the next guest joins through the relay with UDP both ways and no second NAT probe | loopback-verified (`TestAdaptiveRelaysTheHostAfterADirectFailure`) |
-| Forced relay (`relay`), two players, protected room: records, events and session info at the relay, held first packets, UDP both ways, operations 31, 33, 34 and a rejected republication | loopback-verified (`tests/games/bia/relay_socket_test.go`) |
+| Adaptive (opt-in): sign-in proofs report the observed endpoint, the first join is direct, the guest leaves without operation 34, the open room is relayed at the host's reserved lease, the next guest joins through the relay with UDP both ways and no second NAT probe | loopback-verified (`TestAdaptiveRelaysTheHostAfterADirectFailure`) |
+| Forced relay (`relay`, the default), two players, protected room: records, events and session info at the relay, held first packets, UDP both ways, operations 31, 33, 34 and a rejected republication | loopback-verified (`tests/games/bia/relay_socket_test.go`) |
 | Forced relay, four players sharing one public address: distinct leases, every pair forwarded, full pool declined | loopback-verified |
 | Sign-in NAT proof held until operation 42; lease released at sign-out; own-address NAT reply | loopback-verified (`TestRelayAcceptsTheSignInNATProof`, `TestSignInLeaseIsReleasedWhenThePlayerSignsOut`, `TestRelayedPlayersOwnAddressDiffersFromTheMembersItSees`) |
 | Codec offsets and views | unit tests (`tests/games/bia/relay_test.go`) |

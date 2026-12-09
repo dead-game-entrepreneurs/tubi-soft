@@ -332,10 +332,9 @@ never message text.
 ## Connectivity
 
 Earned in Blood keeps Road to Hill 30's connectivity (`bia.Services`): the
-same relay codec and adaptive signal, so **adaptive relay is the default**
-(`TUBISOFT_EIB_RELAY_MODE` unset or `adaptive`); `relay` forces it for
-everyone (set it if adaptive mode does not recover in testing) and `direct`
-is the LAN override. The assessment, the rewritten fields, the sign-in NAT
+same relay codec and adaptive signal. **Forced relay is the default**
+(`TUBISOFT_EIB_RELAY_MODE` unset or `relay`), as for every peer-hosted title;
+`adaptive` is an operator opt-in and `direct` is the LAN override. The assessment, the rewritten fields, the sign-in NAT
 proof, the NAT reply form and the open problems are in
 [Road to Hill 30's notes](../bia/network.md#connectivity); they apply
 unchanged because this disc has the same layouts:
@@ -345,7 +344,8 @@ unchanged because this disc has the same layouts:
   `CNatService::CBRequestFinished` (`0x005d8610`) keeps Road to Hill 30's
   byte order. Player records and member events are Road to Hill 30's.
 - Operation 34 is sent by players in a working match (retail run 4) and
-  reaches `lobby.GameConnected`: the adaptive success signal (90 s).
+  reaches `lobby.GameConnected`: the opt-in adaptive mode's success signal
+  (90 s).
 - The Tick (`0x004ed060`) runs NAT discovery once per sign-in, before the
   lobby login and the parent join (retail run 2). The relay holds that
   proof's lease for the signed-in player, keeps it when the player moves
@@ -362,8 +362,8 @@ relayed in either mode ([relay limits](../../services/relay.md#limits)).
 (lobby 2) through the forced relay over loopback (session info and member
 events at the relay, UDP held until the host's permit and then forwarded
 both ways, operation 34 reaching `GameConnected`) and keeps a sign-in lease
-across a lobby-type switch. The adaptive path is Road to Hill 30's test
-(same codec and signal). Working-direct, blocked-direct and retail relay
+across a lobby-type switch. The opt-in adaptive path is Road to Hill 30's
+test (same codec and signal). Working-direct, blocked-direct and retail relay
 play are **Pending**.
 
 ## Voice

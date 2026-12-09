@@ -25,15 +25,23 @@ Every title declares its `title.Connectivity` in its `Build` result, and
 | --- | --- |
 | `Dedicated: true` | players connect out to public dedicated servers (GR2); no relay, no pool |
 | `Relay: codec` | peer-hosted; the codec below is mandatory |
-| `Relay: codec, Adaptive: &relay.Adaptive{ConnectTimeout, Success}` | peer-hosted with a direct-attempt signal (below) |
+| `Relay: codec, Adaptive: &relay.Adaptive{ConnectTimeout, Success}` | peer-hosted with a direct-attempt signal (below), which lets the operator opt in to `adaptive` |
 
 The operator's `TUBISOFT_<SLUG>_RELAY_MODE` (`title.Connectivity.Mode`):
 
 | Mode | Default when | Behavior |
 | --- | --- | --- |
-| `adaptive` | the title declares `Adaptive` (every peer-hosted title does) | direct first; a host is relayed after one of its direct attempts fails, through leases held since the players' NAT proofs. Requesting it for a title without `Adaptive` is a configuration error |
-| `relay` | the title declares no `Adaptive` | forced relay for every player; the operator's choice for a title whose adaptive mode does not recover in testing |
+| `relay` | every peer-hosted title (unset or empty) | forced relay for every player, as the Python service ran 187's relay |
+| `adaptive` | never (operator opt-in) | direct first; a host is relayed after one of its direct attempts fails, through leases held since the players' NAT proofs. Only for a title that declares `Adaptive` (every peer-hosted title does today); requesting it for one without is a configuration error |
 | `direct` | never | no relay; an operator override for LAN testing. Startup logs `relay disabled; players behind NAT may be unable to host` at warn |
+
+Forced relay is the default for every peer-hosted title because adaptive
+mode depends on each title's failure signal, and a retail test showed one
+that cannot recover: an XIII guest whose direct connection failed stayed in
+the room past `StayedInRoom`'s 60 s, so no failure was recorded and its next
+join got the direct endpoint again ([XIII connectivity](../games/xiii/network-protocol.md#connectivity)).
+The clients take one endpoint per join and report no connection result to
+the server, so the server cannot recover within an attempt either.
 
 A dedicated title accepts no mode setting. Startup logs one `connectivity`
 line per title with its mode and pool.
@@ -58,7 +66,7 @@ recorded in, else the active room it hosts.
 
 | Step | Trigger | Behavior |
 | --- | --- | --- |
-| 1. NAT proof | a NAT game-socket probe; NAT calls `Observe(request, observed)` as its mapper | Needs the runtime's product and SDK version, an observed IP other than the relay's own address, and a known player: the one peer with the observed IP and the request's username (the account the lookup names, `["1", [id, username, product, sdk]]`), or with no such peer a signed-in player, `Lobby.SignedIn(ip, username)` (any connection of the title from that IP signed in as that account: router or launcher login, wait-module or lobby handoff). That is a **sign-in proof**: Brothers in Arms, Earned in Blood and R6 run NAT discovery once per sign-in, before the lobby login and the parent join. Its lease is *held* for the account and address (no peer yet) and stays pending until `Confirm` or `Room` binds it, the player's last signed-in connection closes, or 30 minutes pass (`SignInDuration`); a player keeps its oldest held lease plus at most one later candidate (a NAT claim proves no account), a further proof replaces the candidate, and `Confirm` retires the ones it does not pick. A player already in the lobby keeps at most one unconfirmed lease: a proof from a new endpoint replaces it (`replaced`), so one player cannot fill the pool. Observe reuses the player's lease for the same endpoint, else leases the first free pool port (not leased, past its 5 s reuse delay). **Forced:** NAT reports the lease in the codec's `NATView` (below); an unknown player, the relay address or a full pool declines (no address reply; info `relay proof declined`, reason `relay-address`, `ambiguous-player` or `not-signed-in`, or warn `relay capacity exhausted`). **Adaptive:** NAT always reports the observed endpoint, as without a relay; a known player's lease is kept in reserve so that a failure later can relay it without a new probe. An unknown player or a full pool gets the observed endpoint and no lease (not relayable). |
+| 1. NAT proof | a NAT game-socket probe; NAT calls `Observe(request, observed)` as its mapper | Needs the runtime's product and SDK version, an observed IP other than the relay's own address, and a known player: the one peer with the observed IP and the request's username (the account the lookup names, `["1", [id, username, product, sdk]]`), or with no such peer a signed-in player, `Lobby.SignedIn(ip, username)` (any connection of the title from that IP signed in as that account: router or launcher login, wait-module or lobby handoff). An **anonymous lookup** (`title.Services.NATAnonymous`, XIII: `["1", [id, product, sdk, version]]`, no username) reserves a lease held for the observed address (one per game endpoint, at most 8 unclaimed per address) when anyone is signed in or a relay peer there, else it is declined (`not-signed-in`); the account there that publishes the lease port claims it, as in the Python relay ("NAT-token proof creates a pending lease; TCP publication admits it"). That is a **sign-in proof**: Brothers in Arms, Earned in Blood and R6 run NAT discovery once per sign-in, before the lobby login and the parent join. Its lease is *held* for the account and address (no peer yet) and stays pending until `Confirm` or `Room` binds it, the player's last signed-in connection closes, or 30 minutes pass (`SignInDuration`); a player keeps its oldest held lease plus at most one later candidate (a NAT claim proves no account), a further proof replaces the candidate, and `Confirm` retires the ones it does not pick. A player already in the lobby keeps at most one unconfirmed lease: a proof from a new endpoint replaces it (`replaced`), so one player cannot fill the pool. Observe reuses the player's lease for the same endpoint, else leases the first free pool port (not leased, past its 5 s reuse delay). **Forced:** NAT reports the lease in the codec's `NATView` (below); an unknown player, the relay address or a full pool declines (no address reply; info `relay proof declined`, reason `relay-address`, `ambiguous-player` or `not-signed-in`, or warn `relay capacity exhausted`). **Adaptive:** NAT always reports the observed endpoint, as without a relay; a known player's lease is kept in reserve so that a failure later can relay it without a new probe. An unknown player or a full pool gets the observed endpoint and no lease (not relayable). |
 | 2. Confirmation | the player publishes data (parent or room 42); lobby calls `Confirm(peer, info)` | **Forced:** `Codec.PlayerEndpoint(info)` must name a NAT endpoint at the relay address (or the player's own address, for a confirmed lease or a `NATOwnAddress` codec; or no address, for data that carries only a port) and the player's own lease: bound to its presence, or held for its account and address (then bound to `peer`). A bound lease must be confirmed within 30 s, a held one within 30 minutes. The stored data is rewritten by `Codec.WithPlayerEndpoint` to the relay endpoint; a rejection closes the publishing connection. **Adaptive:** the data is published unchanged; data naming the endpoint the player's lease observed (only its port, for port-only data) confirms that lease (binding a held one). Data naming another endpoint leaves the player direct-only, and data naming the relay address is checked as in forced mode. In both modes older confirmed or held leases of the player are retired (`replaced`); the player's active relayed rooms advertised at a retired port move onto the new lease and are announced again (`RelayedRoom`; info `room relayed`, reason `lease-replaced`), and data the codec reports as naming no endpoint (`ErrNoEndpoint`, XIII's empty self-join data) publishes unchanged. Titles without parent-lobby members are confirmed too, and their host channel receives the data. |
 | 3. Room advertisement | lobby room creation (before activation), activation of a launcher-registered room, a room update, or (adaptive) a failed direct attempt; lobby or the relay calls `Room(room)` | Finds the owner's confirmed, live lease, or confirms its pending lease (bound within 30 s, or held within 30 minutes and then bound to the owner's peer) whose port is the room's registered `GamePort` (XIII registers its NAT-reported port: the relay port in forced mode, the observed port in adaptive mode, where the registration confirms the lease even while the room stays direct). If the room is routed: sets `GamePort` to the lease port and `PublicAddress`/`LocalIP` to the relay address, then `Codec.RelayRoom(room, endpoint)` rewrites title records (idempotent; applied after every update). Ownership (`PeerIP`) stays real. Forced: no lease closes the owner's connection for a lobby-created room; a launcher room's activation is refused (info `room activation refused`): the room stays pending and unlisted, a UDP host-channel login gets no reply and leaves the handoff unused so the host can retry, and a TCP lobby-server login closes. Re-activating an already active room only logs `room not relayed`. Adaptive: a direct room is untouched, and a routed room not yet relayed whose owner holds no confirmed lease stays direct (debug `room not relayed`, reason `no-owner-lease`); once relayed, a missing lease is an error as in forced mode. |
 | 4. Member events | every lobby push (`MemberEvent(event, viewer)`) and every host-channel notification (`HostEvents(room, events)`, viewer = owner) | For an event `Codec.MemberEvent(channel, event)` recognizes. **Forced:** the viewer's own event, when it holds the confirmed lease its data names, gets `View{Self, Real, Relay}` (187 keeps its real address for its same-NAT comparison); other members get `View{Relay: relay address and their lease port, or 0}`. **Adaptive:** a member the policy routes, found by the confirmed lease its data names (its observed endpoint) or, for an event without player data, its only confirmed lease, is shown with `View{Relay, Real}`, so the codec rewrites its addresses and its player data to the relay endpoint; a member kept direct is shown unchanged, and so is anyone to a guest of the same room that joined it while it was direct; a member's own event is never rewritten. `Codec.ViewMemberEvent` returns the copy. Other events pass unchanged; shared events are never modified. |
@@ -74,12 +82,15 @@ reports the observed endpoint):
 
 | `NATView` | Reply | Titles |
 | --- | --- | --- |
-| `NATRelay` (default, no `NATViewer`) | relay address, lease port | `rod`, `xiii`, `r6` |
-| `NATOwnAddress` | the client's own public address, lease port | `bia`, `eib` |
+| `NATRelay` (default, no `NATViewer`) | relay address, lease port | `rod`, `r6` |
+| `NATOwnAddress` | the client's own public address, lease port | `bia`, `eib`, `xiii` |
 
 `NATOwnAddress` is for a client that compares other members' addresses with
 its own NAT result: through the relay every member appears at the relay
-address, which with `NATRelay` would equal the client's own. `Confirm`
+address, which with `NATRelay` would equal the client's own. XIII's
+`0x00382670` then takes its same-network branch and dials the alternate
+address on its own configured port (7777) instead of the advertised relay
+port. `Confirm`
 accepts the own-address form for the player's lease and stores and
 announces the relay endpoint, so other members still see the relay
 address. The client's other copies of its NAT result must be records the
@@ -90,8 +101,9 @@ the default stays `NATRelay`.
 
 ## Adaptive policy
 
-GS titles put one host endpoint in each room record and never try a second,
-and the server cannot see a peer connection. Adaptive here is therefore *a
+Adaptive mode is an operator opt-in (`TUBISOFT_<SLUG>_RELAY_MODE=adaptive`);
+no title uses it by default. GS titles put one host endpoint in each room
+record and never try a second, and the server cannot see a peer connection. Adaptive here is therefore *a
 later attempt routed through the relay after a detected failure*: the first
 attempt goes direct, and once the lobby shows that it failed, that host's
 later attempts are relayed. There is no fallback within an attempt; one
@@ -184,7 +196,7 @@ account key follows the player to another connection. Under carrier-grade
 NAT the address is shared, so every host behind it is relayed after one
 failure, which is usually what such hosts need.
 
-### Limits
+### Adaptive limits
 
 - One failed attempt per host (per 24 h) is the cost; the guest that
   failed is not retried by the server.
@@ -193,23 +205,37 @@ failure, which is usually what such hosts need.
 - A player can be relayed only if its published data (or XIII's registered
   port) names the endpoint its NAT proof observed. A title that publishes a
   fixed or LAN port instead stays direct-only for that player.
+- `StayedInRoom` wrongly records success for a guest that fails but stays in
+  the room past the timeout (a client that waits on an error screen). A
+  retail XIII test hit this: the failing guest stayed 64 s, past the 60 s
+  timeout, so adaptive mode never relayed the host. This is why adaptive is
+  opt-in and forced relay the default.
+- Adaptive recovery is unverified on real networks: covered by unit tests
+  with a fake clock and synthetic topic events, an end-to-end test with a neutral codec over
+  loopback UDP (`internal/service/relay/fallback_test.go`), and a loopback test
+  for XIII, R6, Brothers in Arms and 187 (first join direct, failure by an early
+  leave, next join relayed with UDP both ways, no second NAT probe). Earned in
+  Blood shares Brothers in Arms' relay codec and adaptive signal, but its socket
+  tests cover forced relay only.
+
+## Limits
+
+- **Anonymous NAT lookups and shared addresses.** A lookup without a
+  username (XIII) reserves a lease held for the observed address, one per
+  game endpoint (at most 8 unclaimed per address), and the account there that
+  publishes the lease port claims it (registration or player data), so
+  several consoles behind one public address are all relayed. Until it is
+  claimed, any account signed in from that address could claim it; once
+  claimed it is that account's.
 - Forwarding requires the source endpoint the NAT proof observed, so a player
   behind destination-dependent (symmetric) NAT, whose game socket maps to a
   different external port toward the relay, cannot be relayed. Native
   datagrams carry nothing that could authenticate a new mapping, and matching
   on source IP alone is unsafe behind shared addresses.
 - Every known player holds a pool port while signed in (pools hold up to 128
-  ports per title); beyond that, players get no reserve lease and cannot be
-  relayed.
-- `StayedInRoom` wrongly records success for a guest that fails but stays in
-  the room past the timeout (a client that waits on an error screen).
-- Unverified on real networks: covered by unit tests with a fake clock and
-  synthetic topic events, an end-to-end test with a neutral codec over
-  loopback UDP (`internal/service/relay/fallback_test.go`), and a loopback test
-  for XIII, R6, Brothers in Arms and 187 (first join direct, failure by an early
-  leave, next join relayed with UDP both ways, no second NAT probe). Earned in
-  Blood shares Brothers in Arms' relay codec and adaptive signal, but its socket
-  tests cover forced relay only.
+  ports per title); beyond that, players get no lease and cannot be relayed
+  (forced mode declines their proof: `relay capacity exhausted`).
+- Adaptive mode has limits of its own ([adaptive limits](#adaptive-limits)).
 
 ## Configuration
 
@@ -217,7 +243,7 @@ failure, which is usually what such hosts need.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `TUBISOFT_<SLUG>_RELAY_MODE` | unset: the title's default | `adaptive`, `relay` or `direct`; empty counts as unset |
+| `TUBISOFT_<SLUG>_RELAY_MODE` | unset: `relay` (forced) for a peer-hosted title | `relay`, `adaptive` (opt-in, titles that declare `Adaptive`) or `direct` (LAN testing); empty counts as unset |
 | `TUBISOFT_<SLUG>_RELAY_FIRST_PORT`, `_LAST_PORT` | `game.Info.RelayPool` ([ports](../ports.md): `32000 + 100n` to `+99`) | the title's pool: 2 to 128 unprivileged ports, overlapping no other pool, game port, HTTP or results port; part of `ReservedPorts` |
 | `TUBISOFT_RELAY_ADVERTISE_IP` | `TUBISOFT_ADVERTISE_IP` | the relay address put in records; must be a reachable unicast IPv4 when a relay runs, and should differ from players' public addresses |
 | `TUBISOFT_RELAY_BIND_IP` | `TUBISOFT_BIND_IP` | pool socket address |
@@ -247,7 +273,7 @@ Lobby codecs read the host address guests dial with `Room.HostAddress()` and
 
 | Direction | What |
 | --- | --- |
-| needs (`relay.Lobby`) | `RelayPeers()`, `ActiveRoom(id)`, `SignedIn(address, account)`, `RelayedRoom(room)`; NAT's `Request` type |
+| needs (`relay.Lobby`) | `RelayPeers()`, `ActiveRoom(id)`, `SignedIn(address, account)`, `SignedInAccounts(address)` (anonymous lookups), `RelayedRoom(room)`; NAT's `Request` type |
 | provides | implements `lobby.Relay` (`MemberEvent`, `MembershipChanged`, `Confirm`, `Room`) and `hostchannel.Relay` (`HostEvents`); `Observe` is a `nat.Mapper` |
 | events | in adaptive mode, subscribes to `lobby.GuestJoined`, `lobby.GameConnected`, `lobby.GuestLeft`, `lobby.RoomRemoved` while running |
 | state | pool writers, leases in allocation order (bound to a peer, or held for a signed-in account and address), reuse deadlines, open paths, held packets |
@@ -255,11 +281,14 @@ Lobby codecs read the host address guests dial with `Room.HostAddress()` and
 
 ## Titles using it
 
+Every peer-hosted title defaults to forced relay; the `Adaptive` signal in
+the Connectivity column is what an operator's `adaptive` opt-in uses.
+
 | Title | Connectivity | Evidence |
 | --- | --- | --- |
 | `rod` | `Relay: RelayCodec{}, Adaptive: StayedInRoom 30 s` (NAT probe on each parent join): 12-byte player data (NAT flag, host-order IPv4 at +4, port at +8), 36-byte session settings, member event 50 | [UDP relay](../games/rod/network.md#forced-udp-relay) |
 | `gr2` | `Dedicated` | [GR2 workers](../games/gr2/workers.md) |
-| `xiii` | `Relay: RelayCodec{}, Adaptive: StayedInRoom 60 s`: 4-byte port player data (no address), the registration description's `:port`, host-channel events 50 (both addresses) and 66 (port); the host's lease is confirmed by its registered game port | [connectivity](../games/xiii/network-protocol.md#connectivity) |
+| `xiii` | `Relay: RelayCodec{}, Adaptive: StayedInRoom 60 s` (anonymous NAT lookups, `NATAnonymous`; `NATOwnAddress` for `0x00382670`'s same-network branch; adaptive did not recover in a retail test): 4-byte port player data (no address), the registration description's `:port`, host-channel events 50 (both addresses) and 66 (port); the host's lease is confirmed by its registered game port | [connectivity](../games/xiii/network-protocol.md#connectivity) |
 | `r6` | `Relay: RelayCodec{}, Adaptive: GameConnectedReport 90 s` (NAT discovery once per sign-in, held until operation 42; `NATRelay`): 24-byte player record (IPv4 at +0, little-endian port at +4), 84-byte game data (host endpoint at +0x4c/+0x50), member event 50 (both addresses and the record) | [connectivity](../games/r6/network.md#connectivity) |
 | `bia`, `eib` | `Relay: bia.RelayCodec{}, Adaptive: GameConnectedReport 90 s` (NAT discovery once per sign-in, held until operation 42; `NATOwnAddress` for `0x0052b2c0`'s own-address rule): 12-byte player record (host-order IPv4 at +0, port at +4), 0x50-byte session info (host endpoint at +4/+8), member event 50 (both addresses and the record) | [BiA connectivity](../games/bia/network.md#connectivity), [EiB](../games/eib/network.md#connectivity) |
 

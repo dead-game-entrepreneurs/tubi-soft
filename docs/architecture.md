@@ -64,8 +64,8 @@ NAT reaches the relay through the mapper function the relay hands it.
 | `service/lobby` | Lobby server: matchmaking | `d2` lobby-server login, every `d1` lobby operation, launcher `d5` registration and `d9` groups; rooms, parent lobbies, membership | lobby codec (directory, rooms, member records) and behavior options |
 | `service/match` | match lifecycle on the lobby | `d1` results (30, handed over by the lobby for member-lobby titles), round start after an accepted 17, recording after a completed 45 report; match bookkeeping | match events and an optional ladder |
 | `service/hostchannel` | reliable UDP host channel | router UDP port: host login, host operations, member notifications | host-operation and member-event codec |
-| `service/nat` | NAT traversal | NAT UDP port | address byte order |
-| `service/relay` | peer relay for NAT and CGNAT (Tubisoft addition) | UDP port pool per title, leases, forwarding | endpoint rewriting codec, optional adaptive failure signal |
+| `service/nat` | NAT traversal | NAT UDP port | address byte order, lookup layout (with or without a username) |
+| `service/relay` | peer relay for NAT and CGNAT (Tubisoft addition) | UDP port pool per title, leases, forwarding | endpoint rewriting codec (forced relay by default), optional adaptive failure signal for the operator's opt-in |
 | `service/ladder`, `service/results` | shared match results | raw-stat ladder; loopback worker ingestion | — |
 
 Build order (`title.Assemble`), which sets precedence for message types two
@@ -136,8 +136,10 @@ Rooms, sessions, handoffs and presence are transient and reset on restart.
    [ports](ports.md) for `DefaultPorts` and `RelayPool`), `Definition()` and the
    codecs for the services it uses; the [service pages](services/README.md)
    list each service's hooks and defaults. Declare its `Connectivity`:
-   dedicated, or peer-hosted with a relay codec (adaptive only with a verified
-   failure signal).
+   dedicated, or peer-hosted with a relay codec, which defaults to forced
+   relay. An optional `Adaptive` signal lets operators opt in to adaptive
+   mode; declare one only with its failure and success signals and their
+   evidence documented under `docs/games/<slug>/`.
 3. Persistent data: add a storage interface, a migration and (if it existed in the
    Python service) an importer under `cmd/tubisoft-import-sqlite`.
 4. Register it in `cmd/tubisoft/main.go`.

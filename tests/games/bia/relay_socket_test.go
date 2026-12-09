@@ -290,9 +290,9 @@ func TestForcedRelayCarriesAFourPlayerRoomFromOneAddress(t *testing.T) {
 // once; the next guest's join goes through the relay with no new NAT probe.
 func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
 	logs := &logBuffer{}
-	r := biatest.NewLogged(t, bia.Definition(), "", 3,
+	r := biatest.NewLogged(t, bia.Definition(), "adaptive", 3,
 		slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	require.Equal(t, relay.ModeAdaptive, r.Mode, "default mode")
+	require.Equal(t, relay.ModeAdaptive, r.Mode, "adaptive mode")
 	steps := recordSteps(r)
 	host := r.Direct("DirectHost", "1")
 	first := r.Direct("DirectGuest", "1")

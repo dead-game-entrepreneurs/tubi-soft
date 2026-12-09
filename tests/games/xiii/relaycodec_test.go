@@ -17,13 +17,22 @@ import (
 
 func le32(n uint32) []byte { return binary.LittleEndian.AppendUint32(nil, n) }
 
-func TestDefinitionDefaultsToAdaptive(t *testing.T) {
+// XIII's NAT reply must not name the relay address: 0x00382670 would then match GAME_STARTED's
+// relay host address and dial its LAN branch (the alternate address on its own port 7777).
+func TestNATReplyNamesThePlayersOwnAddress(t *testing.T) {
+	var codec relay.Codec = xiii.RelayCodec{}
+	viewer, ok := codec.(relay.NATViewer)
+	require.True(t, ok)
+	require.Equal(t, relay.NATOwnAddress, viewer.NATView())
+}
+
+func TestDefinitionDefaultsToForcedRelay(t *testing.T) {
 	conn := build(t).Connectivity
 	require.IsType(t, xiii.RelayCodec{}, conn.Relay)
 	// No game-connected report: a guest still in the room counts as connected.
 	require.Equal(t, &relay.Adaptive{ConnectTimeout: 60 * time.Second, Success: relay.StayedInRoom}, conn.Adaptive)
 	require.NoError(t, relay.Implemented(conn.Relay))
-	for requested, want := range map[string]relay.Mode{"": relay.ModeAdaptive, "adaptive": relay.ModeAdaptive,
+	for requested, want := range map[string]relay.Mode{"": relay.ModeRelay, "adaptive": relay.ModeAdaptive,
 		"relay": relay.ModeRelay, "direct": relay.ModeDirect} {
 		mode, fallback, err := conn.Mode(xiii.Info.Slug, requested)
 		require.NoError(t, err, requested)

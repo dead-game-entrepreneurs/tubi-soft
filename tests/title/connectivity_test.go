@@ -80,8 +80,8 @@ func TestModeDefaultsAndOverrides(t *testing.T) {
 		placeholder bool
 	}{
 		{"no failure signal defaults to relay", forced, "", relay.ModeRelay, false},
-		{"a failure signal defaults to adaptive", adaptive, "", relay.ModeAdaptive, false},
-		{"adaptive can be forced", adaptive, "relay", relay.ModeRelay, false},
+		{"a failure signal still defaults to relay", adaptive, "", relay.ModeRelay, false},
+		{"adaptive is opt-in", adaptive, "adaptive", relay.ModeAdaptive, false},
 		{"direct is an override", forced, "direct", relay.ModeDirect, false},
 		{"adaptive direct override", adaptive, "direct", relay.ModeDirect, false},
 		{"placeholder codec needs an explicit direct", placeholder, "direct", relay.ModeDirect, true},

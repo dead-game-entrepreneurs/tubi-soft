@@ -11,6 +11,7 @@ package xiii_test
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
@@ -36,7 +37,14 @@ const (
 
 func loopbackUDP(t *testing.T) *net.UDPConn {
 	t.Helper()
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return udpOn(t, loopbackIP)
+}
+
+// udpOn binds a UDP socket on ip; players get distinct loopback addresses because XIII's
+// anonymous NAT lookups are matched to a player by address.
+func udpOn(t *testing.T, ip string) *net.UDPConn {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(ip)})
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
 	return conn
@@ -106,11 +114,11 @@ func srpFrames(t *testing.T, packet []byte) (srp.Header, [][]gs.Value) {
 
 // natLookup runs XIII's SYN/token/probe flow from control and game sockets
 // and returns the reported endpoint (s_addr word, first octet low).
-func natLookup(t *testing.T, server netip.AddrPort, control, gameSocket *net.UDPConn, username string) netip.AddrPort {
+func natLookup(t *testing.T, server netip.AddrPort, control, gameSocket *net.UDPConn) netip.AddrPort {
 	t.Helper()
 	sendUDP(t, control, finished(t, syn()), server)
 	mustRecvUDP(t, control)
-	encoded, _ := gs.Encode([]gs.Value{gs.S("1"), gs.L(strs("7", username, xiii.Info.Product, xiii.Info.SDKVersion)...)})
+	encoded, _ := gs.Encode([]gs.Value{gs.S("1"), gs.L(strs("7", xiii.Info.Product, xiii.Info.SDKVersion, xiii.Info.GameVersion)...)})
 	payload, _ := gs.XOREncrypt(encoded)
 	header, _ := gs.Header{Size: gs.HeaderSize + len(payload), Priority: 1, MessageType: 0xdd, Sender: 8, Receiver: 2}.Encode()
 	frame := append(header, payload...)
@@ -204,7 +212,7 @@ func newModeRig(t *testing.T, requested string, want relay.Mode, ports int) *rel
 
 	natConn := loopbackUDP(t)
 	discovery := nat.New(nat.Options{Allowed: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
-		BigEndian: h.Title.Services.NATBigEndian, Mapper: r.Observe}, h.RT.Log)
+		BigEndian: h.Title.Services.NATBigEndian, Anonymous: h.Title.Services.NATAnonymous, Mapper: r.Observe}, h.RT.Log)
 	hostConn := loopbackUDP(t)
 	done := make(chan struct{}, 2)
 	go func() { discovery.Serve(ctx, natConn); done <- struct{}{} }()
@@ -237,15 +245,17 @@ func TestForcedRelayLauncherHostGuestAndTwoWayUDP(t *testing.T) {
 	relayIP := netip.MustParseAddr(relayAddress)
 
 	// The host signs in on the launcher, then proves its game socket's
-	// mapping before registering: NAT reports a relay lease.
+	// mapping before registering: NAT reports a relay lease at the host's own address, since
+	// 0x00382670 takes its LAN branch (alternate address, own port 7777) when GAME_STARTED's
+	// host address equals the NAT address.
 	h.CreateAccount("Host", "fixture-password")
 	l := h.Connect(loopbackIP, servicetest.LauncherPort)
 	l.Handshake()
 	l.SendEncrypted(0x66, strs("Host", "fixture-password", "1.0")...)
 	l.Expect(0x26, gs.B([]byte{0x66}), gs.L(gs.S("")))
 	hostGame := loopbackUDP(t)
-	hostLease := natLookup(t, rig.nat, loopbackUDP(t), hostGame, "Host")
-	require.Equal(t, relayIP, hostLease.Addr(), "host NAT address")
+	hostLease := natLookup(t, rig.nat, loopbackUDP(t), hostGame)
+	require.Equal(t, netip.MustParseAddr(loopbackIP), hostLease.Addr(), "host NAT address: its own")
 	require.Contains(t, rig.ports, int(hostLease.Port()), "host NAT port")
 	l.Send(0xd5, relayRegistration(int(hostLease.Port()))...)
 	expectRegistered(l, "1000")
@@ -287,10 +297,13 @@ func TestForcedRelayLauncherHostGuestAndTwoWayUDP(t *testing.T) {
 	// The guest proves its mapping before joining and publishes the
 	// NAT-reported port as its player data.
 	h.CreateAccount("Guest", "fixture-password")
-	guestLobby := h.PlainLobbyLogin(loopbackIP, "Guest", strs("1", "", "", "")...)
-	guestGame := loopbackUDP(t)
-	guestLease := natLookup(t, rig.nat, loopbackUDP(t), guestGame, "Guest")
-	require.Equal(t, relayIP, guestLease.Addr(), "guest NAT address")
+	// The guest shares the host's address, as two consoles in one household do.
+	const guestIP = loopbackIP
+	guestLobby := h.PlainLobbyLogin(guestIP, "Guest", strs("1", "", "", "")...)
+	guestGame := udpOn(t, guestIP)
+	guestLease := natLookup(t, rig.nat, udpOn(t, guestIP), guestGame)
+	require.Equal(t, netip.MustParseAddr(guestIP), guestLease.Addr(), "guest NAT address: its own")
+	require.NotEqual(t, relayIP, guestLease.Addr(), "GAME_STARTED's relay address must differ from the guest's NAT address")
 	require.Contains(t, rig.ports, int(guestLease.Port()), "guest NAT port")
 	require.NotEqual(t, hostLease.Port(), guestLease.Port())
 	guestLobby.Send(0xd1, op("24", strs("1000", "", "0", "0", xiii.Info.Product)...)...)
@@ -363,7 +376,7 @@ func TestForcedRelayRefusesARoomWithoutTheOwnersLease(t *testing.T) {
 	l.Handshake()
 	l.SendEncrypted(0x66, strs("Host", "fixture-password", "1.0")...)
 	l.Expect(0x26, gs.B([]byte{0x66}), gs.L(gs.S("")))
-	hostLease := natLookup(t, rig.nat, loopbackUDP(t), loopbackUDP(t), "Host")
+	hostLease := natLookup(t, rig.nat, loopbackUDP(t), loopbackUDP(t))
 	l.Send(0xd5, relayRegistration(7777)...)
 	expectRegistered(l, "1000")
 	control := loopbackUDP(t)
@@ -420,7 +433,7 @@ func hostEvents(t *testing.T, rig *relayRig, control *net.UDPConn, what string, 
 // once, and the next guest goes through the relay with no new probe by the
 // host.
 func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
-	rig := newModeRig(t, "", relay.ModeAdaptive, 3)
+	rig := newModeRig(t, "adaptive", relay.ModeAdaptive, 3)
 	h := rig.h
 	h.CreateAccount("Host", "fixture-password")
 	l := h.Connect(loopbackIP, servicetest.LauncherPort)
@@ -428,7 +441,7 @@ func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
 	l.SendEncrypted(0x66, strs("Host", "fixture-password", "1.0")...)
 	l.Expect(0x26, gs.B([]byte{0x66}), gs.L(gs.S("")))
 	hostGame := loopbackUDP(t)
-	hostNAT := natLookup(t, rig.nat, loopbackUDP(t), hostGame, "Host")
+	hostNAT := natLookup(t, rig.nat, loopbackUDP(t), hostGame)
 	require.Equal(t, loopbackEndpoint(udpPort(hostGame)), hostNAT, "host NAT reply: the observed endpoint")
 	l.Send(0xd5, relayRegistration(int(hostNAT.Port()))...)
 	expectRegistered(l, "1000")
@@ -454,13 +467,16 @@ func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
 	hostLobby.Receive() // GAME_STARTED
 
 	// guest proves its game socket, joins and publishes the reported port.
+	guests := 0
 	guest := func(name string) (*servicetest.Client, *net.UDPConn, []byte, []gs.Value) {
 		t.Helper()
+		guests++
+		ip := fmt.Sprintf("127.0.0.%d", guests+1)
 		h.CreateAccount(name, "fixture-password")
-		c := h.PlainLobbyLogin(loopbackIP, name, strs("1", "", "", "")...)
-		game := loopbackUDP(t)
-		reported := natLookup(t, rig.nat, loopbackUDP(t), game, name)
-		require.Equal(t, loopbackEndpoint(udpPort(game)), reported, "%s NAT reply", name)
+		c := h.PlainLobbyLogin(ip, name, strs("1", "", "", "")...)
+		game := udpOn(t, ip)
+		reported := natLookup(t, rig.nat, udpOn(t, ip), game)
+		require.Equal(t, netip.AddrPortFrom(netip.MustParseAddr(ip), uint16(udpPort(game))), reported, "%s NAT reply", name)
 		c.Send(0xd1, op("24", strs("1000", "", "0", "0", xiii.Info.Product)...)...)
 		expectLobby(c, op("38", gs.S("24"), gs.L(gs.S("1000"))))
 		c.Receive() // room record

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strconv"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
@@ -55,6 +56,17 @@ func (f *Lobby) SignedIn(address, name string) bool {
 		}
 	}
 	return false
+}
+
+// SignedInAccounts lists the distinct accounts with a session from address.
+func (f *Lobby) SignedInAccounts(address string) []string {
+	var out []string
+	for _, s := range f.Sessions {
+		if s.IP == address && !slices.Contains(out, s.User) {
+			out = append(out, s.User)
+		}
+	}
+	return out
 }
 
 // SignOut drops every session with address and account name.

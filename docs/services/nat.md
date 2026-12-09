@@ -28,7 +28,7 @@ itself.
 | ACK flag | marks a port or address reply with that sequence acknowledged |
 | empty data segment without ACK | pure ACK |
 | a segment already answered | its replies are resent |
-| GS `dd` lookup `["1", [id, username, product, sdk]]` (property 0; ID decimal up to 255; strings up to 132 bytes) | a fresh 4-byte token; the port reply, subtype `2`, carries the token as a big-endian u32 and the NAT port, sent until ACKed (or until a matching probe proves it was received) |
+| GS `dd` lookup `["1", [id, username, product, sdk]]`, or with `Anonymous` `["1", [id, product, sdk, version]]` (no username; XIII, observed `[id, "XIIIPS2US", "XIIIPS21.0", "1.0"]`) (property 0; ID decimal up to 255; strings up to 132 bytes) | a fresh 4-byte token; the port reply, subtype `2`, carries the token as a big-endian u32 and the NAT port, sent until ACKed (or until a matching probe proves it was received) |
 
 Replies are GS `dd` messages `[subtype, [id, address (decimal u32), port]]` in
 an SRP data segment acknowledging the request, with sender and receiver
@@ -53,7 +53,8 @@ The address is the IPv4 octets read as a 32-bit word:
 | --- | --- | --- |
 | `Allowed []netip.Prefix` | `TUBISOFT_ALLOWED_CIDRS` (default `0.0.0.0/0`) | peers served |
 | `BigEndian bool` | `title.Services.NATBigEndian` | address word order above |
-| `Mapper Mapper` | the title's relay, when its mode is `relay` or `adaptive` | replaces the observed endpoint (a forced relay's lease; an adaptive relay always returns it unchanged and keeps a lease in reserve), or declines: no address reply |
+| `Anonymous bool` | `title.Services.NATAnonymous` (`xiii`) | lookups use the anonymous layout above; the mapper sees an empty `Request.Username` |
+| `Mapper Mapper` | the title's relay, when its mode is `relay` (the default for peer-hosted titles) or `adaptive` | replaces the observed endpoint (a forced relay's lease; an adaptive relay always returns it unchanged and keeps a lease in reserve), or declines: no address reply |
 
 The socket is the title's NAT port (`TUBISOFT_NAT_PORT` for XIII,
 `TUBISOFT_<SLUG>_NAT_PORT` otherwise) on `TUBISOFT_BIND_IP`; GSConnect
@@ -61,13 +62,14 @@ advertises it.
 
 ## Title codec
 
-None: a title chooses only the byte order (`NATBigEndian`). The lobby's
+None: a title chooses only the byte order (`NATBigEndian`) and the lookup
+layout (`NATAnonymous`). The lobby's
 `Base.BigEndianAddresses` should agree, since player data carries the same
 word.
 
 `Mapper` is `func(Request, observed netip.AddrPort) (netip.AddrPort, bool)`,
-where `Request` is the control peer, ID, username, product and SDK version from
-the lookup. It is called with the NAT service's lock held; it may take the
+where `Request` is the control peer, ID, username (empty for an anonymous
+lookup), product and SDK version from the lookup. It is called with the NAT service's lock held; it may take the
 game runtime's `Mu` but must not call back into the NAT service.
 
 ## Collaborators

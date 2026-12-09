@@ -16,7 +16,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
 )
 
-func TestConnectivityDefaultsToAdaptive(t *testing.T) {
+func TestConnectivityDefaultsToForcedRelay(t *testing.T) {
 	h, _ := newTitle(t)
 	conn := h.Title.Services.Connectivity
 	require.IsType(t, bia.RelayCodec{}, conn.Relay)
@@ -26,7 +26,7 @@ func TestConnectivityDefaultsToAdaptive(t *testing.T) {
 	require.Equal(t, &relay.Adaptive{ConnectTimeout: 90 * time.Second, Success: relay.GameConnectedReport},
 		conn.Adaptive, "adaptive signal")
 	require.Equal(t, relay.NATOwnAddress, bia.RelayCodec{}.NATView())
-	for requested, want := range map[string]relay.Mode{"": relay.ModeAdaptive, "adaptive": relay.ModeAdaptive,
+	for requested, want := range map[string]relay.Mode{"": relay.ModeRelay, "adaptive": relay.ModeAdaptive,
 		"relay": relay.ModeRelay, "direct": relay.ModeDirect} {
 		mode, fallback, err := conn.Mode(bia.Info.Slug, requested)
 		require.NoError(t, err, requested)

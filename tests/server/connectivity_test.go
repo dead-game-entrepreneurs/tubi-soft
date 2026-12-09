@@ -165,14 +165,14 @@ func TestPeerHostedTitleStartsItsRelayByDefault(t *testing.T) {
 	})
 	require.NoError(t, err)
 	pool := strconv.Itoa(first) + "-" + strconv.Itoa(first+1)
-	require.Contains(t, logs.String(), "msg=connectivity game=rod mode=adaptive relay_address=192.0.2.1 relay_bind=127.0.0.1 relay_ports="+pool)
+	require.Contains(t, logs.String(), "msg=connectivity game=rod mode=relay relay_address=192.0.2.1 relay_bind=127.0.0.1 relay_ports="+pool)
 	// The pool is bound.
 	_, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: first})
 	require.Error(t, err, "relay pool not bound")
 }
 
-func TestXIIIDefaultsToAdaptiveAndCanBeForced(t *testing.T) {
-	for requested, want := range map[string]string{"": "adaptive", "relay": "relay"} {
+func TestXIIIDefaultsToForcedRelayAndCanBeAdaptive(t *testing.T) {
+	for requested, want := range map[string]string{"": "relay", "adaptive": "adaptive"} {
 		first := udpPair(t)
 		logs, err := startTitle(t, "xiii", map[string]string{
 			"TUBISOFT_RELAY_ADVERTISE_IP": "192.0.2.1", "TUBISOFT_XIII_RELAY_MODE": requested,

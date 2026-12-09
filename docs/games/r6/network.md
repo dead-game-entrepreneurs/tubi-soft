@@ -847,12 +847,16 @@ account names and addresses are not reproduced here.
 
 R6 is peer-hosted (the owner's client hosts the Unreal match). It declares
 `title.Connectivity{Relay: r6.RelayCodec{}, Adaptive: &r6.Adaptive}`, so the
-[relay](../../services/relay.md) is **adaptive by default**
-(`TUBISOFT_R6_RELAY_MODE` unset or `adaptive`): direct first, and a host
-whose direct attempt fails is relayed from then on. `relay` forces the relay
-for everyone (set it if adaptive mode does not recover in testing); `direct`
-is only the operator's LAN override. Status: loopback-verified; retail play
-in either mode is **Pending**.
+[relay](../../services/relay.md) is **forced by default**
+(`TUBISOFT_R6_RELAY_MODE` unset or `relay`): every player is relayed before
+handoff. `adaptive` is an operator opt-in (direct first, and a host whose
+direct attempt fails is relayed from then on, using the operation-34 signal
+below); `direct` is only the operator's LAN override. Forced relay is the
+default for every peer-hosted title since a retail XIII test showed that
+adaptive mode cannot recover when its signal misses a failure
+([XIII connectivity](../xiii/network-protocol.md#connectivity)). Status:
+loopback-verified; retail play through the relay in either mode is
+**Pending**.
 
 Internet play is limited for players behind destination-dependent (symmetric)
 NAT: the relay forwards only from the endpoint the NAT proof observed, so a game
@@ -913,7 +917,7 @@ endpoint, where the own-address form would name the player's real address
 with a port its NAT never mapped. Adaptive mode always reports the observed
 endpoint.
 
-### Adaptive route
+### Adaptive route (opt-in)
 
 | Part | What |
 | --- | --- |
@@ -937,8 +941,8 @@ relay address). No such branch has been traced in R6.
 
 | Case | Status |
 | --- | --- |
-| Adaptive (default): sign-in proofs, first join direct, the guest leaves without operation 34, the open room relayed at the host's reserved lease, the next guest through the relay with UDP both ways, no second NAT probe | verified: `TestAdaptiveRelaysTheHostAfterADirectFailure` in `tests/games/r6/relay_socket_test.go` |
-| Forced (`relay`): NAT proofs at sign-in (before the parent join) and after it, a room created and joined, relay endpoints in records, listings and events, datagrams both ways (two players, and a host with two guests) | verified: same file |
+| Adaptive (opt-in): sign-in proofs, first join direct, the guest leaves without operation 34, the open room relayed at the host's reserved lease, the next guest through the relay with UDP both ways, no second NAT probe | verified: `TestAdaptiveRelaysTheHostAfterADirectFailure` in `tests/games/r6/relay_socket_test.go` |
+| Forced (`relay`, the default): NAT proofs at sign-in (before the parent join) and after it, a room created and joined, relay endpoints in records, listings and events, datagrams both ways (two players, and a host with two guests) | verified: same file |
 | Unproved player data and non-84-byte game data close the connection (forced) | verified: same file |
 | Codec layouts and per-viewer views; operation 34 reaching `lobby.GameConnected` | verified: `tests/games/r6/relaycodec_test.go` |
 | Working-direct and blocked-direct play at retail | **Pending** |
@@ -969,9 +973,9 @@ are created through lobby operation 12, and parent members are announced with
 operations 50 and 51. Guests join with operation 24. Two retail clients have
 hosted and joined games in both directions, played rounds, and had results
 recorded on the Tubisoft ladder. The friends, messages, ignore list and
-country settings work too. Gameplay uses adaptive relay by default: direct
-first, relayed after a failed direct attempt; `TUBISOFT_R6_RELAY_MODE=relay`
-relays everyone (see Connectivity). Remaining limitations: tests used two players on PCSX2; the DEDICATE stages are untraced; the lobby player count is not pushed
+country settings work too. Gameplay goes through the forced relay by
+default; `TUBISOFT_R6_RELAY_MODE=adaptive` opts in to direct first, relayed
+after a failed direct attempt (see Connectivity). Remaining limitations: tests used two players on PCSX2; the DEDICATE stages are untraced; the lobby player count is not pushed
 live; and ratings use Tubisoft's own Elo formula, not Ubisoft's.
 
 R6 needs no Compose overlay. `compose.yaml` passes the R6 settings through;
@@ -1007,7 +1011,7 @@ unsent backlog would exceed 256 KiB has stopped reading and is disconnected
    possible: check that each player's 24-byte record carries its NAT-reported
    endpoint, and that the guest's game socket is the one it probed. Trace
    whether a guest sends operation 34 and whether any path repeats NAT
-   discovery after sign-in (both are needed for adaptive relay).
+   discovery after sign-in (both are needed for the opt-in adaptive mode).
 5. For any new `unsupported lobby request` log, trace its sender and reader
    in `MP.SOZ` before implementing it. A PCSX2 save state of the online state
    is useful when a reader depends on runtime objects.
