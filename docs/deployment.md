@@ -318,9 +318,48 @@ later requires an empty PostgreSQL database.
 ## Updating and rollback
 
 The repository includes CI for tests, publication audit, image build and a
-Compose startup check. It intentionally has no automatic VPS deployment or
-shared TSFP infrastructure mutations. Deploy an audited commit, take a `pg_dump`
-first, and keep the previous image and configuration.
+Compose startup check. Each push to `main` that passes it is deployed
+automatically; nothing else on the host (TSFP, DNS/DNAS, the HTTP proxy) is
+touched.
+
+### Automatic deployment
+
+[`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) runs when
+"Test and audit" succeeds on a push to `main`. In the `production` environment
+(restricted to `main`) it streams `git archive` of that revision over SSH with a
+key that may run only [`deploy/tubisoft-deploy`](../deploy/tubisoft-deploy):
+
+1. accept only `deploy <40-hex revision>`, under `shared/deployment.lock`;
+2. refuse archive paths that are absolute or contain `..`, and unpack the
+   revision into `releases/<revision>`;
+3. validate the Compose configuration and build `tubisoft-game-service:<revision>`;
+4. take a `pg_dump` with `bin/backup` (migrations cannot be undone by an older image);
+5. tag the running image `:rollback`, make the new one `:local`, and
+   `docker compose up -d --no-build --wait` with the release's `compose.yaml`
+   and the host's `shared/compose.go-local.yaml`;
+6. if the service does not become healthy within 120 s, retag `:rollback` and
+   bring the previous release back up (after a migration this fails; restore the
+   dump from step 4 as under [Backup and restore](#backup-and-restore)); on
+   success, point `current` at the release.
+
+A deploy that changes the image restarts the game service, which disconnects
+everyone signed in; XIII hosts and 187 players should restart the game before
+playing again (see the titles' connectivity notes). Merge when a restart is
+acceptable.
+
+The host layout is `~/tubisoft-game-service/{releases/<revision>, current, shared/.env,
+shared/compose.go-local.yaml, bin/tubisoft, bin/backup, backups/}`, where
+`bin/tubisoft` runs `docker compose --project-name tubisoft --env-file shared/.env
+-f current/compose.yaml -f shared/compose.go-local.yaml` and `bin/backup` keeps
+fourteen daily `pg_dump` archives (cron). To set it up on a new host: install
+`deploy/tubisoft-deploy` as root-owned `/usr/local/sbin/tubisoft-deploy`, add a
+dedicated ed25519 key to the deploy user's `authorized_keys` as
+`restrict,command="/usr/local/sbin/tubisoft-deploy" <key>`, and set the
+`production` environment secrets `TUBISOFT_DEPLOY_KEY` (the private key),
+`TUBISOFT_KNOWN_HOSTS` (the host's verified `known_hosts` lines),
+`TUBISOFT_RACK_HOST` and `TUBISOFT_RACK_USER`. A manual deploy is the same
+command over a normal SSH session:
+`git archive <revision> | ssh host 'SSH_ORIGINAL_COMMAND="deploy <revision>" /usr/local/sbin/tubisoft-deploy'`.
 
 Migrations run at startup, each in its own transaction under an advisory lock.
 An older binary refuses a database migrated by a newer one, so rolling back

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# GitHub Actions deployment entrypoint for Tubisoft (.github/workflows/deploy.yml): the forced command of the
+# tubisoft-github-deploy key. Reads `git archive` of <revision> on stdin.
+set -euo pipefail
+
+base="$(getent passwd "$(id -un)" | cut -d: -f6)/tubisoft-game-service"
+command=${SSH_ORIGINAL_COMMAND:-}
+revision=${command#deploy }
+if [[ $command != "deploy $revision" || ! $revision =~ ^[0-9a-f]{40}$ ]]; then
+  echo 'Unsupported deployment command' >&2
+  exit 1
+fi
+
+umask 077
+exec 9>"$base/shared/deployment.lock"
+flock 9
+archive=$(mktemp "$base/.archive.XXXXXX")
+stage=$(mktemp -d "$base/.release.XXXXXX")
+trap 'rm -f "$archive"; rm -rf "$stage"' EXIT
+cat > "$archive"
+if tar -tf "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo 'Unsafe archive path' >&2
+  exit 1
+fi
+tar -xf "$archive" -C "$stage" --no-same-owner --no-same-permissions
+test -f "$stage/Dockerfile" && test -f "$stage/compose.yaml"
+
+release="$base/releases/$revision"
+if [[ ! -d $release ]]; then
+  mv "$stage" "$release"
+  stage=$(mktemp -d "$base/.release.XXXXXX")
+fi
+previous=$(readlink -f "$base/current")
+
+compose() {
+  local dir=$1
+  shift
+  docker compose --project-name tubisoft --env-file "$base/shared/.env" \
+    -f "$dir/compose.yaml" -f "$base/shared/compose.go-local.yaml" "$@"
+}
+
+compose "$release" config --quiet
+docker build -t "tubisoft-game-service:$revision" "$release"
+# Migrations run at startup and cannot be undone by an older image: dump first.
+"$base/bin/backup"
+if running=$(docker inspect --format '{{.Image}}' tubisoft-game-service-1 2>/dev/null); then
+  docker tag "$running" tubisoft-game-service:rollback
+fi
+docker tag "tubisoft-game-service:$revision" tubisoft-game-service:local
+if ! compose "$release" up -d --no-build --wait --wait-timeout 120; then
+  echo "Deployment of $revision failed; restoring $(basename "$previous")" >&2
+  if docker image inspect tubisoft-game-service:rollback >/dev/null 2>&1; then
+    docker tag tubisoft-game-service:rollback tubisoft-game-service:local
+    compose "$previous" up -d --no-build --wait --wait-timeout 120 ||
+      echo 'Rollback did not become healthy; if a migration ran, restore the latest backups/ dump' >&2
+  fi
+  exit 1
+fi
+ln -sfn "releases/$revision" "$base/current"
+echo "Deployed $revision"
