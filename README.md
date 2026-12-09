@@ -129,7 +129,9 @@ python tools/publication_audit.py
 Tests use testify. Suites that test a package through its public API live in
 `tests/`; unit tests of internals sit next to the code. CI runs formatting, vet,
 the race-detector suite against PostgreSQL, the publication audit, and a Compose
-start-up check; it never deploys. Pull requests are reviewed by CodeRabbit
+start-up check. A push to `main` that passes it is deployed automatically,
+which restarts the game service ([automatic deployment](docs/deployment.md#automatic-deployment)).
+Pull requests are reviewed by CodeRabbit
 (`.coderabbit.yaml`); adding or changing a game's connectivity requires a relay
 assessment, as described in [Architecture](docs/architecture.md#adding-a-title).
 

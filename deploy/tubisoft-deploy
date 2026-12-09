@@ -14,6 +14,13 @@ fi
 umask 077
 exec 9>"$base/shared/deployment.lock"
 flock 9
+# A failed deployment that may have migrated the database leaves this marker naming its
+# pre-deploy dump; nothing deploys until an operator restores it and removes the marker
+# (docs/deployment.md#automatic-deployment).
+if [[ -e $base/shared/recovery-required ]]; then
+  echo "Recovery pending; not deploying: $(cat "$base/shared/recovery-required")" >&2
+  exit 1
+fi
 archive=$(mktemp "$base/.archive.XXXXXX")
 stage=$(mktemp -d "$base/.release.XXXXXX")
 partial=
@@ -47,18 +54,19 @@ docker build -t "tubisoft-game-service:$revision" "$release"
 # database volume) has nothing to dump; a stopped PostgreSQL is started and dumped like a running one.
 predeploy=
 if [[ -L $base/current ]] || docker volume inspect tubisoft_tubisoft-postgres >/dev/null 2>&1; then
-  compose "$release" up -d --no-build --wait --wait-timeout 120 postgres
+  # Dump the database the deployed release uses, before any candidate change to PostgreSQL.
+  dbrelease=$release
+  [[ -L $base/current ]] && dbrelease=$previous
+  compose "$dbrelease" up -d --no-build --wait --wait-timeout 120 postgres
   install -d -m 0700 "$base/backups"
   predeploy="$base/backups/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ)-${revision:0:12}"
   partial="$predeploy.partial"
   install -d -m 0700 "$partial"
-  compose "$release" exec -T postgres pg_dump -U tubisoft -d tubisoft -Fc > "$partial/tubisoft.dump"
-  compose "$release" exec -T postgres pg_restore --list < "$partial/tubisoft.dump" > /dev/null
+  compose "$dbrelease" exec -T postgres pg_dump -U tubisoft -d tubisoft -Fc > "$partial/tubisoft.dump"
+  compose "$dbrelease" exec -T postgres pg_restore --list < "$partial/tubisoft.dump" > /dev/null
   mv -- "$partial" "$predeploy"
   partial=
   echo "Pre-deploy backup: $predeploy/tubisoft.dump"
-  # Keep the ten newest pre-deploy dumps (bin/backup's daily archives are separate).
-  ls -d "$base"/backups/pre-deploy-*Z-* 2>/dev/null | grep -v '\.partial$' | sort | head -n -10 | xargs -r rm -rf --
 fi
 if running=$(docker inspect --format '{{.Image}}' tubisoft-game-service-1 2>/dev/null); then
   docker tag "$running" tubisoft-game-service:rollback
@@ -68,10 +76,18 @@ if ! compose "$release" up -d --no-build --wait --wait-timeout 120; then
   echo "Deployment of $revision failed; restoring $(basename "$previous")" >&2
   if docker image inspect tubisoft-game-service:rollback >/dev/null 2>&1; then
     docker tag tubisoft-game-service:rollback tubisoft-game-service:local
-    compose "$previous" up -d --no-build --wait --wait-timeout 120 ||
+    if ! compose "$previous" up -d --no-build --wait --wait-timeout 120; then
       echo "Rollback did not become healthy; if a migration ran, restore ${predeploy:-the pre-deploy dump}/tubisoft.dump" >&2
+      if [[ -n $predeploy ]]; then
+        printf '%s/tubisoft.dump (deploying %s over %s)\n' "$predeploy" "$revision" "$(basename "$previous")" \
+          > "$base/shared/recovery-required"
+      fi
+    fi
   fi
   exit 1
 fi
 ln -sfn "releases/$revision" "$base/current"
+# After a successful deployment, keep the ten newest pre-deploy dumps (bin/backup's daily
+# archives are separate); a failed one keeps them all for recovery.
+{ ls -d "$base"/backups/pre-deploy-*Z-* 2>/dev/null || true; } | sort | head -n -10 | xargs -r rm -rf --
 echo "Deployed $revision"

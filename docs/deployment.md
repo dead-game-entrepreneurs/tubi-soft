@@ -335,7 +335,9 @@ key that may run only [`deploy/tubisoft-deploy`](../deploy/tubisoft-deploy):
 3. validate the Compose configuration and build `tubisoft-game-service:<revision>`;
 4. start PostgreSQL if it is stopped and take this deployment's own `pg_dump` into
    `backups/pre-deploy-<timestamp>-<revision>/tubisoft.dump`, printing its path
-   (migrations cannot be undone by an older image; the ten newest are kept). Only
+   (migrations cannot be undone by an older image). It starts and dumps
+   PostgreSQL with the deployed release's Compose file, before any change the
+   candidate makes to it. Only
    a host's first deployment, with no `current` release and no PostgreSQL volume,
    skips it;
 5. tag the running image `:rollback`, make the new one `:local`, and
@@ -354,7 +356,9 @@ have been taken after the migration, so do not pick the newest of those:
 ```sh
 set -e
 cd ~/tubisoft-game-service
+exec 9>shared/deployment.lock && flock 9   # no deployment can start meanwhile
 dump=backups/pre-deploy-<timestamp>-<revision>/tubisoft.dump  # from the deploy's output
+readlink current                           # the release the dump belongs to
 bin/tubisoft stop game-service
 bin/tubisoft exec -T postgres pg_restore --list < "$dump" > /dev/null
 bin/tubisoft exec -T postgres dropdb -U tubisoft --if-exists tubisoft
@@ -362,10 +366,16 @@ bin/tubisoft exec -T postgres createdb -U tubisoft tubisoft
 bin/tubisoft exec -T postgres pg_restore -U tubisoft -d tubisoft --no-owner \
   --exit-on-error --single-transaction < "$dump"
 bin/tubisoft up -d game-service
+rm -f shared/recovery-required             # allow deployments again
 ```
 
 with `current` and the `:local` image pointing at the release that matches the
-dump (the previous release's image is `tubisoft-game-service:rollback`).
+dump (the previous release's image is `tubisoft-game-service:rollback`). The
+restore holds the deployment lock, so no deployment can change the image or
+release while it runs. A failed deployment whose rollback did not come up healthy
+writes `shared/recovery-required`, naming its dump; until that file is removed
+the deploy script refuses every revision, and pre-deploy dumps are pruned
+(keeping the ten newest) only after a successful deployment.
 
 A deploy that changes the image restarts the game service, which disconnects
 everyone signed in; XIII hosts and 187 players should restart the game before
