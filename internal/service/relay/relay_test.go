@@ -182,7 +182,10 @@ func TestTCPConfirmationAndSameRoomRequiredThenOpaqueBidirectional(t *testing.T)
 	require.Len(t, a.sinks[gp].sent, 1, "forwarded after leaving the room")
 }
 
-func TestUnconfirmedSourceIsNeitherForwardedNorQueued(t *testing.T) {
+// An unconfirmed lease's NAT-proved endpoint may send before its player publishes (a Brothers in
+// Arms member pings the lobby first): the datagram is held and replayed only once the lease is
+// confirmed, then waits like any first datagram for the reverse path.
+func TestUnconfirmedSourceIsHeldUntilConfirmed(t *testing.T) {
 	a := newAdmission(t)
 	hp := a.admitted(a.host, 41000)
 	mapped, _ := a.proof(a.guest, 42000)
@@ -190,22 +193,103 @@ func TestUnconfirmedSourceIsNeitherForwardedNorQueued(t *testing.T) {
 	room := a.roomFor(a.host, a.host, a.guest)
 	require.NoError(t, a.relay.Room(room))
 	a.forward(gp, "permit", a.host, 41000) // dropped: the guest's lease is unconfirmed
-	a.forward(hp, "unconfirmed", a.guest, 42000)
+	a.forward(hp, "early", a.guest, 42000)
 	require.True(t, a.nothingSent(), "unconfirmed source forwarded")
+	a.forward(hp, "stranger", a.guest, 42999) // not the NAT-proved endpoint: dropped
 
 	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
 	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
 	require.NoError(t, err)
-	a.forward(gp, "permit", a.host, 41000)
 	require.True(t, a.nothingSent(), "released before the reverse path opened")
+	a.forward(gp, "permit", a.host, 41000)
+	s := a.sinks[hp].sent
+	require.Len(t, s, 1, "host socket sent %v", s)
+	require.Equal(t, "permit", string(s[0].packet))
+	s = a.sinks[gp].sent
+	require.Len(t, s, 1, "guest socket sent %v", s)
+	require.Equal(t, "early", string(s[0].packet), "the early datagram after confirmation")
+	require.Equal(t, endpoint(a.host.Address, 41000), s[0].peer)
+}
+
+// Expired early datagrams make room for fresh ones, and only the fresh ones are replayed.
+func TestExpiredEarlyDatagramsYieldToFreshOnes(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	mapped, _ := a.proof(a.guest, 42000)
+	gp := int(mapped.Port())
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, a.guest)))
+	for range relay.StartupPackets {
+		a.forward(hp, "stale", a.guest, 42000)
+	}
+	a.clock = a.clock.Add(relay.StartupDuration + time.Second)
+	a.forward(hp, "fresh", a.guest, 42000)
+	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	s := a.sinks[gp].sent
+	require.Len(t, s, 1, "guest socket sent %v", s)
+	require.Equal(t, "fresh", string(s[0].packet))
+}
+
+// A membership change drops early datagrams, as it drops held ones: they were sent under the old
+// membership.
+func TestMembershipChangeDropsEarlyDatagrams(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	mapped, _ := a.proof(a.guest, 42000)
+	gp := int(mapped.Port())
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, a.guest)))
+	a.forward(hp, "early", a.guest, 42000)
+	a.relay.MembershipChanged(a.guest)
+	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	require.True(t, a.nothingSent(), "early datagram replayed after a membership change")
 	a.forward(hp, "fresh", a.guest, 42000)
 	s := a.sinks[gp].sent
 	require.Len(t, s, 1, "guest socket sent %v", s)
-	require.Equal(t, "fresh", string(s[0].packet), "an unconfirmed datagram was released")
-	require.Equal(t, endpoint(a.host.Address, 41000), s[0].peer)
-	s = a.sinks[hp].sent
-	require.Len(t, s, 1, "host socket sent %v", s)
-	require.Equal(t, "permit", string(s[0].packet))
+	require.Equal(t, "fresh", string(s[0].packet))
+	require.Len(t, a.sinks[hp].sent, 1, "held permit flushed")
+}
+
+// The destination's membership change drops early datagrams addressed to it too.
+func TestDestinationMembershipChangeDropsEarlyDatagrams(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	mapped, _ := a.proof(a.guest, 42000)
+	gp := int(mapped.Port())
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, a.guest)))
+	a.forward(hp, "early", a.guest, 42000)
+	a.relay.MembershipChanged(a.host)
+	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	require.True(t, a.nothingSent(), "early datagram to a moved player replayed")
+}
+
+// A sign-in lease held for the player (no lobby presence bound yet) loses its early datagrams on a
+// membership change too.
+func TestMembershipChangeDropsAHeldLeasesEarlyDatagrams(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	guest := a.lobby.Members[1]
+	a.lobby.Members = a.lobby.Members[:1]
+	a.lobby.Sessions = append(a.lobby.Sessions, lobby.Member{IP: guest.Address, User: storage.Fold(guest.Name)})
+	mapped, ok := a.proof(guest, 42000)
+	require.True(t, ok, "no sign-in lease")
+	gp := int(mapped.Port())
+	a.forward(hp, "early", guest, 42000)
+	a.lobby.Members = append(a.lobby.Members, guest)
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, guest)))
+	a.relay.MembershipChanged(guest)
+	guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(guest), guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	require.True(t, a.nothingSent(), "a held lease's early datagram replayed after a membership change")
 }
 
 func TestSpoofedClaimSameNATCannotReplaceConfirmedMapping(t *testing.T) {
@@ -435,4 +519,15 @@ func TestCloseForgetsLeasesAndDeclinesProofs(t *testing.T) {
 	require.Zero(t, a.relay.Leases(), "leases survived close")
 	_, ok := a.proof(a.guest, 42000)
 	require.False(t, ok, "closed relay mapped")
+}
+
+// Brothers in Arms and Earned in Blood end the NAT lookup with the game version ("1.0") where XIII,
+// R6 and 187 send the SDK version; both identify the title.
+func TestNATLookupMayCarryTheGameVersion(t *testing.T) {
+	a := newAdmission(t)
+	mapped, ok := a.relay.Observe(nat.Request{Username: a.host.Name, Product: rod.Info.Product, SDK: rod.Info.GameVersion},
+		endpoint(a.host.Address, 41000))
+	require.True(t, ok, "game-version lookup declined")
+	leased, _ := a.relay.Lease(int(mapped.Port()))
+	require.True(t, leased, "no lease for the game-version lookup")
 }

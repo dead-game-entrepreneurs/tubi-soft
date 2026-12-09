@@ -146,21 +146,25 @@ func (r *Service) createAccount(ctx context.Context, s *service.Session, m *serv
 			return service.Close, err
 		}
 		s.Log.Info("account created", "user", fields[1].Text)
-	} else {
-		reason := problem
-		if reason == "" {
-			reason = "duplicate"
-		}
-		if failure := r.failure(1, reason); failure != nil {
-			if err := s.Reply(m.Header, service.Failure, failure...); err != nil {
-				return service.Close, err
-			}
-			s.Log.Info("account refused", "user", fields[1].Text, "reason", reason, "reply", true)
-		} else {
-			s.Log.Info("account refused", "user", fields[1].Text, "reason", reason, "reply", false)
-		}
+		return service.Keep, nil
 	}
-	// Python closed the connection after every account request.
+	reason := problem
+	if reason == "" {
+		reason = "duplicate"
+	}
+	if failure := r.failure(1, reason); failure != nil {
+		if err := s.Reply(m.Header, service.Failure, failure...); err != nil {
+			return service.Close, err
+		}
+		s.Log.Info("account refused", "user", fields[1].Text, "reason", reason, "reply", true)
+		return service.Keep, nil
+	}
+	s.Log.Info("account refused", "user", fields[1].Text, "reason", reason, "reply", false)
+	// An answered request keeps the connection: R6 queues the reply and reads it on its next tick
+	// only while the connection is up (0x0040d990 -> 0x0040d3a0 tears down a closed router
+	// connection first), so closing right after the reply can lose it on a slow client. The game
+	// closes the connection itself; the idle timeout covers one that does not. A request the title
+	// does not answer closes, as in the Python service. See docs/services/router.md.
 	return service.Close, nil
 }
 

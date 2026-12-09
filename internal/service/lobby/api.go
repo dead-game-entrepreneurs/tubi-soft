@@ -180,6 +180,8 @@ type Relay interface {
 	// Room rewrites a created, activated or updated hosted room's
 	// advertisement.
 	Room(room *Room) error
+	// OwnerRoom is a relayed room as its owner must see it (the room itself for most titles).
+	OwnerRoom(room *Room) *Room
 }
 
 // Peer is a signed-in player as a relay sees it (RelayPeers).

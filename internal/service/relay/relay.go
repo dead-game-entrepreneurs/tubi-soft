@@ -143,6 +143,18 @@ type PacketRewriter interface {
 	RewritePacket(packet []byte, relay netip.Addr, member func(port int) bool) []byte
 }
 
+// OwnerViewer is implemented by a Codec whose room owner must see its own room at its real
+// address (docs/services/relay.md#title-codec).
+type OwnerViewer interface {
+	OwnerSeesRealAddress() bool
+}
+
+// LobbyPinger is implemented by a Codec whose players ping each other in the parent lobby
+// (docs/services/relay.md#title-codec): the relay then forwards between members of one lobby.
+type LobbyPinger interface {
+	LobbyPings() bool
+}
+
 // NATViewer is implemented by a Codec whose client must not be told the
 // relay address as its own; a Codec without it gets NATRelay.
 type NATViewer interface {
@@ -256,6 +268,8 @@ type lease struct {
 	budgetAt  time.Time
 	packets   int
 	bytes     int
+	// early holds datagrams sent from this lease's endpoint before it was confirmed.
+	early []earlyPacket
 	// dropped counts datagrams refused on this relay port; logged* are the totals at the last summary.
 	dropped                                int
 	loggedPackets, loggedBytes, loggedDrop int
@@ -264,6 +278,15 @@ type lease struct {
 type heldPacket struct {
 	target  int
 	payload []byte
+	expires time.Time
+}
+
+// earlyPacket is a datagram from a lease's NAT-proved endpoint before the lease is confirmed (a
+// Brothers in Arms member pings the lobby before publishing its data); replayed on confirmation.
+type earlyPacket struct {
+	port    int
+	payload []byte
+	from    netip.AddrPort
 	expires time.Time
 }
 
@@ -284,6 +307,9 @@ type Relay struct {
 	policy  policy
 	product string
 	sdk     string
+	// version is the title's game version, which Brothers in Arms and Earned in Blood send where
+	// the other titles send the SDK version.
+	version string
 	log     *slog.Logger
 	// now is the clock; it must be monotonic (time.Now is).
 	now func() time.Time
@@ -291,6 +317,8 @@ type Relay struct {
 	ownAddress bool
 	// rewriter edits forwarded datagrams (nil for most titles).
 	rewriter PacketRewriter
+	// lobbyPings forwards between members of one parent lobby (LobbyPinger).
+	lobbyPings bool
 
 	// Guarded by rt.Mu.
 	writers    map[int]packetWriter
@@ -326,7 +354,7 @@ func New(rt *service.Runtime, cfg *Config, members Lobby, codec Codec) *Relay {
 	}
 	r := &Relay{
 		cfg: *cfg, rt: rt, lobby: members, codec: codec, policy: forced{}, product: rt.Info.Product,
-		sdk: rt.Info.SDKVersion, log: log, now: time.Now,
+		sdk: rt.Info.SDKVersion, version: rt.Info.GameVersion, log: log, now: time.Now,
 		writers: map[int]packetWriter{}, leases: map[int]*lease{}, reuseAfter: map[int]time.Time{},
 		opened: map[path]*lobby.Room{}, pending: map[int][]heldPacket{},
 		packetLog: log.Enabled(context.Background(), slog.LevelDebug),
@@ -336,6 +364,9 @@ func New(rt *service.Runtime, cfg *Config, members Lobby, codec Codec) *Relay {
 	}
 	if rw, ok := codec.(PacketRewriter); ok {
 		r.rewriter = rw
+	}
+	if lp, ok := codec.(LobbyPinger); ok {
+		r.lobbyPings = lp.LobbyPings()
 	}
 	if cfg.Adaptive != nil {
 		r.policy = newDirectFirst(*cfg.Adaptive, func() time.Time { return r.now() }, log)
@@ -508,15 +539,25 @@ func (r *Relay) forgetPaths(port int) {
 
 // MembershipChanged drops the open paths and held packets of the player whose lobby.Peer Key is
 // key when its room changed; a membership event in the same room (XIII's host joining its own room)
-// keeps them. Called with Runtime.Mu held.
+// keeps them. Datagrams held before confirmation, from the player or addressed to it, are always
+// dropped: they were sent under the old membership. Called with Runtime.Mu held.
 func (r *Relay) MembershipChanged(key any) {
 	if key == nil {
 		return
 	}
-	current := r.peers()[key].Room
+	moved, live := r.peers()[key]
+	current := moved.Room
 	for _, port := range r.order {
+		if l := r.leases[port]; held(l) && live && heldFor(l, moved.Name, moved.Address) {
+			l.early = nil // a sign-in lease held for the player: no paths yet
+			continue
+		}
 		if r.leases[port].peer.Key != key {
 			continue
+		}
+		r.leases[port].early = nil
+		for _, other := range r.leases {
+			other.early = slices.DeleteFunc(other.early, func(e earlyPacket) bool { return e.port == port })
 		}
 		for p, room := range r.opened {
 			if (p.from == port || p.to == port) && (current == nil || room != current) {
@@ -594,6 +635,9 @@ func (r *Relay) sweep() {
 		} else {
 			delete(r.pending, port)
 		}
+	}
+	for _, l := range r.leases {
+		pruneEarly(l, now)
 	}
 	r.settle()
 	r.flush()
@@ -704,7 +748,7 @@ func (r *Relay) settle() {
 					r.retire(port, "member-left")
 					continue
 				}
-				l.peer.Key, l.confirmed, l.created = nil, false, r.now()
+				l.peer.Key, l.confirmed, l.created, l.early = nil, false, r.now(), nil
 				r.forgetPaths(port)
 				r.leaseLog(l).Info("relay lease pending", "reason", "member-left")
 				continue
@@ -735,7 +779,7 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 		}
 		return netip.AddrPort{}, false
 	}
-	if r.closed || request.Product != r.product || request.SDK != r.sdk {
+	if r.closed {
 		return unrouted()
 	}
 	declined := func(reason string) (netip.AddrPort, bool) {
@@ -744,6 +788,11 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 				"port", int(observed.Port()), "reason", reason)
 		}
 		return unrouted()
+	}
+	// The lookup's last field is the SDK version (XIII, R6, 187) or the game version ("1.0":
+	// Brothers in Arms and Earned in Blood, [id, user, product, "1.0"]).
+	if request.Product != r.product || (request.SDK != r.sdk && (r.version == "" || request.SDK != r.version)) {
+		return declined("other-title")
 	}
 	if observed.Addr() == r.cfg.Address {
 		// Equal public addresses trigger the native same-NAT branch (187's
@@ -940,6 +989,7 @@ func (r *Relay) admit(l *lease, peer lobby.Peer) {
 		r.leaseLog(l).Info("relay lease confirmed")
 	}
 	r.readvertise(peer, replaced)
+	r.replayEarly(l)
 }
 
 // readvertise moves the player's relayed rooms off replaced lease ports and, in adaptive mode,
@@ -1043,6 +1093,7 @@ func (r *Relay) Room(room *lobby.Room) error {
 		r.leaseLog(found).Info("relay lease confirmed", "room", room.ID)
 	}
 	*room = next
+	r.replayEarly(found)
 	if r.packetLog {
 		info := string(next.Info)
 		if i := strings.IndexByte(info, 0); i >= 0 {
@@ -1052,6 +1103,26 @@ func (r *Relay) Room(room *lobby.Room) error {
 			"info", strconv.Quote(info))
 	}
 	return nil
+}
+
+// OwnerRoom is a relayed room as its OwnerViewer owner sees it (real address, relay port), else
+// room. Called with Runtime.Mu held.
+func (r *Relay) OwnerRoom(room *lobby.Room) *lobby.Room {
+	v, ok := r.codec.(OwnerViewer)
+	if !ok || !v.OwnerSeesRealAddress() || !room.Relayed() {
+		return room
+	}
+	real, err := parseIPv4(room.PeerIP)
+	port, perr := strconv.Atoi(room.GamePort)
+	if err != nil || perr != nil || port < 1 || port > 65535 {
+		return room
+	}
+	view := *room
+	view.PublicAddress, view.LocalIP = "", room.PeerIP
+	if err := r.codec.RelayRoom(&view, netip.AddrPortFrom(real, uint16(port))); err != nil {
+		return room
+	}
+	return &view
 }
 
 // roomOwner is the one relay peer with the room owner's account and
@@ -1234,6 +1305,17 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 		}
 	}
 	if count == 0 {
+		pending := r.pendingSource(peer)
+		if pending != nil {
+			pruneEarly(pending, r.now())
+		}
+		if pending != nil && len(pending.early) < StartupPackets {
+			pending.early = append(pending.early, earlyPacket{port, append([]byte(nil), packet...), peer,
+				r.now().Add(StartupDuration)})
+			r.log.Debug("relay packet early", "from", pending.peer.Name, "from_port", pending.port, "relay_port", port,
+				"bytes", len(packet), "held", len(pending.early))
+			return
+		}
 		drop("unknown-source")
 		return
 	}
@@ -1323,8 +1405,47 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 			"to", source.peer.Name, "to_port", source.port, "packets", flushed)
 	}
 	if newlyOpened && reverseOpen {
-		r.log.Debug("relay path open", "room", from.Room.ID, "from", source.peer.Name,
+		room := 0
+		if from.Room != nil {
+			room = from.Room.ID
+		}
+		r.log.Debug("relay path open", "room", room, "from", source.peer.Name,
 			"to", destination.peer.Name, "from_port", source.port, "to_port", destination.port, "queued", flushed)
+	}
+}
+
+// pendingSource is the unconfirmed, unexpired lease whose NAT-proved endpoint is from, or nil.
+func (r *Relay) pendingSource(from netip.AddrPort) *lease {
+	for _, p := range r.order {
+		if l := r.leases[p]; !l.confirmed && l.endpoint == from && !r.expired(l) {
+			return l
+		}
+	}
+	return nil
+}
+
+// pruneEarly drops l's early datagrams that have expired.
+func pruneEarly(l *lease, now time.Time) {
+	kept := l.early[:0]
+	for _, e := range l.early {
+		if e.expires.After(now) {
+			kept = append(kept, e)
+		}
+	}
+	clear(l.early[len(kept):])
+	l.early = kept
+}
+
+// replayEarly forwards the datagrams l's endpoint sent before l was confirmed. Called with
+// Runtime.Mu held, after confirmation.
+func (r *Relay) replayEarly(l *lease) {
+	early := l.early
+	l.early = nil
+	now := r.now()
+	for _, e := range early {
+		if e.expires.After(now) {
+			r.forward(e.port, e.payload, e.from)
+		}
 	}
 }
 
@@ -1332,7 +1453,17 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 // the lobby records its members.
 func (r *Relay) sameRoom(from, to lobby.Peer) bool {
 	room := from.Room
+	if room == nil && to.Room == nil && r.lobbyPings {
+		return sameLobby(from, to)
+	}
 	return room != nil && room == to.Room && room.Product == r.product && r.lobby.ActiveRoom(room.ID) == room
+}
+
+// sameLobby reports two members of one parent lobby, outside any room.
+func sameLobby(from, to lobby.Peer) bool {
+	a, ok := from.Key.(*lobby.LobbyMember)
+	b, ok2 := to.Key.(*lobby.LobbyMember)
+	return ok && ok2 && a.Lobby != "" && a.Lobby == b.Lobby && a.Product == b.Product
 }
 
 // send transmits from the source player's socket, preserving the endpoint

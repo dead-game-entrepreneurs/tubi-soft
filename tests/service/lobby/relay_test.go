@@ -41,6 +41,8 @@ func (r *recordingRelay) Room(room *lobby.Room) error {
 	return nil
 }
 
+func (r *recordingRelay) OwnerRoom(room *lobby.Room) *lobby.Room { return room }
+
 type guestStep struct {
 	kind, name, reason string
 	room               int

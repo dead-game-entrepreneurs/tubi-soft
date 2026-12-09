@@ -106,6 +106,13 @@ func TestAccountFailureRepliesAreTheTitles(t *testing.T) {
 		if tc.want != nil {
 			c.Expect(0x27, tc.want...)
 		}
+		if tc.kind == 1 && tc.want != nil {
+			// An answered account request keeps the connection (R6 reads its reply on a later tick
+			// only while connected); the game closes it.
+			c.ExpectSilence(100 * time.Millisecond)
+			c.Close()
+			continue
+		}
 		c.ExpectClosed()
 	}
 	h.Locked(func() {
@@ -315,7 +322,8 @@ func TestSignInEventsNameTheAccountButNeverThePassword(t *testing.T) {
 	c.Handshake()
 	c.SendEncrypted(1, game.Strs("1.0", "Fixture", "created-secret", "", "", "", "")...)
 	c.Expect(0x26, gs.B([]byte{1}))
-	c.ExpectClosed()
+	c.ExpectSilence(100 * time.Millisecond)
+	c.Close()
 	expect("account created", map[string]any{"user": "Fixture", "ip": hostIP, "game": "xiii"})
 
 	c = h.Connect(hostIP, servicetest.WaitPort)

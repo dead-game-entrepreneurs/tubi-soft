@@ -24,7 +24,19 @@ const (
 // 84-byte game data and lobby member event 50.
 type RelayCodec struct{}
 
-var _ relay.Codec = RelayCodec{}
+var (
+	_ relay.Codec       = RelayCodec{}
+	_ relay.NATViewer   = RelayCodec{}
+	_ relay.OwnerViewer = RelayCodec{}
+)
+
+// OwnerSeesRealAddress: the host skips NAT ENABLE for members at its own game data's address.
+// See docs/games/r6/network.md#nat-reply-form.
+func (RelayCodec) OwnerSeesRealAddress() bool { return true }
+
+// NATView reports the player's own address with its lease port (a relay address sent guests to
+// relay:3658). See docs/games/r6/network.md#nat-reply-form.
+func (RelayCodec) NATView() relay.NATView { return relay.NATOwnAddress }
 
 // readEndpoint reads the NAT word as the client stores it (octets in order)
 // and a little-endian port.

@@ -363,8 +363,9 @@ relayed in either mode ([relay limits](../../services/relay.md#limits)).
 events at the relay, UDP held until the host's permit and then forwarded
 both ways, operation 34 reaching `GameConnected`) and keeps a sign-in lease
 across a lobby-type switch. The opt-in adaptive path is Road to Hill 30's
-test (same codec and signal). Working-direct, blocked-direct and retail relay
-play are **Pending**.
+test (same codec and signal). Retail run 16 played through the forced relay
+with direct UDP blocked. Working-direct play and the adaptive mode at retail
+are **Pending**.
 
 ## Voice
 
@@ -565,6 +566,10 @@ Unreal traffic between peers. No server work is expected.
     sends operation 30, and Tubisoft records what it sends: the guest gets
     no round. An Objective start (game mode 1) was left
     by both players within 11 seconds, with no results.
+16. **Forced relay, direct UDP blocked.** A PC and a tablet played with a
+    firewall rule dropping UDP between them, so every game packet went
+    through the relay. Both signed in, entered the lobby, joined a room and
+    played a match.
 
 Suggested next runs: sign-in only (watch for IRC connects and new
 wait-module messages); a lobby join with two PCs (member events, pings both
