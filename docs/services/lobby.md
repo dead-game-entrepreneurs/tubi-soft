@@ -24,9 +24,9 @@ failure.
 
 | Type | Taken when | Reply | Closes when |
 | --- | --- | --- | --- |
-| `d2` lobby-server login | non-empty, at least 2 fields, `[user, room or lobby, ...]` with field 1 a string or binary | `26 ["210", [field 1]]`; sets `Session.User`, marks the connection lobby-logged-in and resets its parent join | 2 fields (host login) without `Rooms`, more fields (discovery login) without `Discovery`/`Rooms`; no router handoff for this IP and user (consumed); host login: room ID not decimal or not this owner's pending/active room |
+| `d2` lobby-server login | non-empty, at least 2 fields, `[user, room or lobby, ...]` with field 1 a string or binary | `26 ["210", [field 1]]`; sets `Session.User`, marks the connection lobby-logged-in and resets its parent join | 2 fields (host login) without `Rooms`, more fields (discovery login) without `Discovery`/`Rooms`; the connection is already signed in as a different account (`lobby login rejected`, reason `account-change`, checked case-insensitively before the handoff is consumed); no router handoff for this IP and user (consumed); host login: room ID not decimal or not this owner's pending/active room |
 | `d9` launcher groups | **launcher listener**, `Session.Account` set, 2 strings | `26 [bin d9, [Codec.LauncherGroups()...]]` | the codec errors (default: unsupported) |
-| `d5` launcher registration | launcher listener, `Session.Account` set, non-empty | `26 [bin d5, [WaitHost, WaitPort, room ID, ""]]`; grants a handoff for this IP and account until the room's pending deadline (120 s) | `Register` refuses it (no `Rooms`, codec error, wrong product, owner already has an active room) |
+| `d5` launcher registration | launcher listener, `Session.Account` set, non-empty | `26 [bin d5, [WaitHost, WaitPort, room ID, ""]]`; grants a handoff for this IP and account until the room's pending deadline (120 s) | a `LobbyCreate` title (`room registration rejected`, reason `lobby-created-rooms`, before registering or granting a handoff: its rooms come from operation 12 and no host login could redeem a launcher room); `Register` refuses it (no `Rooms`, codec error, wrong product, owner already has an active room) |
 | `d1` lobby operation | `Session.User` set, body `[subtype (1-3 digits), [values...]]` | per subtype, below | per subtype, below; any operation not taken |
 
 A successful `d2` host login (2 fields) activates the owner's registered room
@@ -49,12 +49,12 @@ row handles the request:
 | 3 | 3 with `values[0] == "1"` (lobby-server address) | grants a 120 s handoff for this IP and user; `["38", ["3", ["1", WaitHost, WaitPort]]]` |
 | 4 | 9 with `values[0]` one of `Codec.LobbyIDs()` (group refresh) | `Codec.GroupRefresh` decides children and member resend; `["53", [lobby, Codec.GroupRefreshFlags(), parent, [children]]]`; with `Members` and resend, a member event for every announced peer of that lobby |
 | 5 | 106, `FriendJoining`, one string of 1-32 bytes | `["106", [target, locations...]]`; locations come from `Codec.FriendLocation(member)` only when `Friends.IsFriend(user, target)` and the target is a lobby member |
-| 6 | 23 parent join | requires the lobby-server login (else close); `Codec.JoinParentLobby(values)`; `["38", ["23", [result]]]`, then `["53", [lobby, "256", parent, [children]]]`. With `Members`: joins the member list (moving lobbies departs the old one first), sends every announced peer's member event, and with `SelfMemberEvent` the joiner's own event last |
+| 6 | 23 parent join | requires the lobby-server login (else close); `Codec.JoinParentLobby(values)`; `["38", ["23", [result]]]`, then `["53", [lobby, "256", parent, [children]]]`. With `Members`: joins the member list (moving to another parent lobby first leaves the current room, publishing `GuestLeft` reason `moved`, unbinding a hosted room and recording the closed room, then departs the old lobby), sends every announced peer's member event, and with `SelfMemberEvent` the joiner's own event last |
 | 7 | 42 after a parent join, not in a room (parent player data) | `Codec.ParentPlayerInfo(values)`; relay `Confirm` when a relay is attached; `["38", ["42"]]`; with `Members`: stores the data and announces the member (`LobbyMemberEvent` the first time, `LobbyPlayerUpdate` after), publishing `MemberChanged` |
 | 8 | 12, `LobbyCreate` (create a room) | requires lobby login, a parent join and no hosted room (else close); multi-lobby titles must name their own lobby; `Register`, relay `Room` (before activation), activate, bind the creator as host; `["38", ["12", [Codec.LobbyCreateResult()]]]`. With `Members`: pushes the room listing `["53", [lobby, "256", parent, [[group]]]]` to the lobby's peers (and the creator with `CreatorRoomListing`) and moves the creator into the room |
 | 9 | 30, `Members` and a match service attached, `values[0]` a match ID (string) | handed to [match](match.md) `Results` |
 | 10 | 15, 17, 30, 31, 33 from a connection hosting a room, `LobbyCreate` | room update: `Codec.RoomUpdate`, relay `Room`, `["38", [subtype, [reply]]]`; with `Members` a non-nil `Codec.RoomUpdateEvent` goes to the room's lobby; 17 then calls match `RoundStarted` |
-| 11 | a subtype in `RoomNoticeSubtypes`, `LobbyCreate` (one-way room report) | in an active joined room: `Codec.RoomNotice`; a non-nil `Codec.RoomNoticeReply` is sent and then match `NoticeCompleted` runs; a report naming the connection's last closed room is ignored; otherwise close |
+| 11 | a subtype in `RoomNoticeSubtypes`, `LobbyCreate` (one-way room report) | in an active joined room: `Codec.RoomNotice`; a non-nil `Codec.RoomNoticeReply` is sent and then match `NoticeCompleted` runs; a report naming the connection's last closed room is ignored, even after joining another room, unless that room is the current one; otherwise close |
 | 12 | 24 with 5 strings (join a room) | see *Joining* below |
 | 13 | 46 with one room number (additional room info) | `["38", ["46", [id, bin AdditionalInfo]]]`, or no reply when the room is not active |
 | 14 | 34 or 70, `IgnoreLateGameReports`, lobby-logged-in, naming the last closed room (and not the current one) | ignored without a reply; the sign-in stays |
@@ -67,11 +67,11 @@ row handles the request:
 Rows 10 and 11 come before 15 and 16, so a title that lists 34 or 70 in
 `RoomNoticeSubtypes` (R6, 187) treats them as room reports.
 
-**Joining (24).** `values` are `[room, password, _, decimal, decimal]`. The
+**Joining (24).** `values` are `[room, password, decimal, decimal, string]` (the last is not parsed). The
 room must be active and of this product, else close. A wrong password asks
 `Codec.RoomJoinFailure(room, "password")`: nil closes, otherwise
 `["39", ["24", [failure]]]`. A full room asks for `"full"` the same way. On
-success the previous room is left, the member added (the owner rebinds as
+success the previous room is left (for a different room, the host channel gets `MemberLeft` when its host had been told about the guest; rejoining the same room sends none), the member added (the owner rebinds as
 host), `["38", ["24", [Codec.RoomJoinResult()]]]` is sent, then the room
 record `["53", [id, "64", [group]]]`. With `Members` the member moves into the
 room; `SelfRoomMemberEvent` sends the joiner's own event before the room
@@ -123,7 +123,7 @@ when its last host connection unbinds; removal publishes `RoomRemoved`.
 `GroupFields` is the common 20-field group record with
 `Codec.GroupFlags(room.Flags)`. With `Options.Dedicated`, a dedicated room
 (owner `tubisoft-worker`, never signable) mirrors the provider's advertisement;
-lookups re-sync it, and `internal/server` runs `PollDedicated(ctx, 1s)` so a
+lookups re-sync it, and `internal/server` runs `PollDedicated(ctx, 1s)`, as the Python service's worker watcher did, so a
 stopped server's room disappears (and its members are told) even when no
 client asks.
 
@@ -188,7 +188,7 @@ NAT order), `NoRefreshMemberResend`.
 | `RoomPlayerInfo(fields)` | room player data (42) | one binary of at most 16,384 bytes |
 | `GameStartedFields(room)` | GAME_STARTED (56) | unsupported |
 | `GameConnected`, `GameTransition` | validate 34 and 70 | unsupported |
-| `HostEndpoint(room, peerIP)`, `PlayerEndpoint(info, peerIP)` | log descriptions that never reveal addresses | `"unknown"`; `EndpointShape` |
+| `HostEndpoint(room, peerIP)`, `PlayerEndpoint(info, peerIP)` | log descriptions of the endpoint (`EndpointShape` includes the address and port with its classification) | `"unknown"`; `EndpointShape` |
 | **Members** | | |
 | `LobbyMemberEvent(member)` | member joined/moved | unsupported |
 | `LobbyPlayerUpdate(member)` | member data changed | `LobbyMemberEvent` |

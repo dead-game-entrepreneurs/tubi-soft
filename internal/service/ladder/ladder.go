@@ -199,10 +199,8 @@ func sortPlayers(players []Player) {
 	}
 }
 
-// Canonical returns the normalized report's canonical JSON, byte for byte the
-// Python service's json.dumps(value, sort_keys=True, separators=(',',':'),
-// ensure_ascii=True), whose SHA-256 is the stored digest. Call it on a
-// Normalized report.
+// Canonical returns a Normalized report's canonical JSON, whose SHA-256 is
+// the stored digest (docs/services/ladder.md#report-validation-ladder).
 func (r Report) Canonical() []byte {
 	var b strings.Builder
 	b.WriteString(`{"match":`)
@@ -297,10 +295,8 @@ type Ladder struct{ store storage.ResultLadder }
 
 func New(store storage.ResultLadder) *Ladder { return &Ladder{store: store} }
 
-// Record validates and stores one round idempotently. A retry with the same
-// normalized content returns Inserted false; different content under the
-// same identity returns ErrConflictingReport; an unknown account returns
-// ErrUnknownAccount and stores nothing.
+// Record validates and stores one round idempotently; retry and conflict
+// rules: docs/services/ladder.md#request-flow-results-api.
 func (l *Ladder) Record(ctx context.Context, report Report) (Receipt, error) {
 	value, err := report.Normalized()
 	if err != nil {

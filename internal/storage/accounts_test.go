@@ -232,6 +232,10 @@ func testPythonHashVerifies(t *testing.T, s testStore) {
 	check(t, "verify Python hash", ok, err, true)
 	ok, err = s.VerifyAccount(ctx, "LegacyName", "fixture-password")
 	check(t, "verify wrong password", ok, err, false)
+	// Python 3.13 (Unicode 15.1) keeps U+1C89; Python 3.14 folds it to U+1C8A.
+	s.testInsert(t, "\u1c89legacy", "\u1c89Legacy", salt, hash)
+	ok, err = s.VerifyAccount(ctx, "\u1c89LEGACY", "fixture-pässword")
+	check(t, "verify a Python 3.13 key", ok, err, true)
 }
 
 func TestCreationProblem(t *testing.T) {

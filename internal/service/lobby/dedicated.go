@@ -5,18 +5,15 @@ import (
 	"time"
 )
 
-// SyncDedicated refreshes the dedicated-server room from Options.Dedicated.
-// Call with Runtime.Mu held. Lookups sync on their own; PollDedicated also
-// syncs on a timer so a stopped server's room disappears (and its members
-// are told) even when no client asks.
+// SyncDedicated refreshes the dedicated-server room from Options.Dedicated. Call with
+// Runtime.Mu held; lookups sync on their own (docs/services/lobby.md#rooms).
 func (l *Service) SyncDedicated() { l.syncDedicated() }
 
 // HasDedicated reports whether the title polls a dedicated server.
 func (l *Service) HasDedicated() bool { return l.opts.Dedicated != nil }
 
-// PollDedicated syncs the dedicated room every interval until ctx ends, as
-// the Python service's worker watcher did. It returns at once for titles
-// without a dedicated-server provider.
+// PollDedicated syncs the dedicated room every interval until ctx ends; it returns at once
+// for titles without a dedicated-server provider.
 func (l *Service) PollDedicated(ctx context.Context, interval time.Duration) {
 	if !l.HasDedicated() {
 		return

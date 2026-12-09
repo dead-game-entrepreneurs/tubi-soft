@@ -739,6 +739,11 @@ Queries:
   finished match gets zeros, as before.
 - Type 3 `[start, count]` returns rows from a 0-based position.
 - Type 1 `[alias, count]` returns a window around the player.
+- The ladder number, start and count accept any Unicode decimal digits (as
+  Python's `isdecimal` and `int` did) and saturate at MaxInt32. A page holds
+  at most 100 rows, fewer when that many full rows would not fit the GS
+  encoder's item limit beside the reply envelope.
+- A requested column that is unknown or repeated gets the empty form.
 - Rows are ordered by rating, then kills. `GLOBAL_RANK` is the position.
 - `RATIO` is kills ÷ deaths and `TEAMRATIO` is team wins ÷ team rounds,
   each ×100 and rounded down (1.5 is sent as 150). Every cell except

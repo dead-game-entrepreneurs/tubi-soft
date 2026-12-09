@@ -21,9 +21,8 @@ func fields(m *service.Message) ([]gs.Value, bool, error) {
 	return f, true, nil
 }
 
-// handleLogin is 0xd2, the lobby-server login: [user, room] logs in a
-// room's host, [user, lobby, ...] a discovery client. Either redeems the
-// router's handoff for this IP and account.
+// handleLogin is 0xd2, the lobby-server login ([user, room] host, [user, lobby, ...] client);
+// it redeems the router's handoff. See docs/services/lobby.md#messages-it-owns.
 func (l *Service) handleLogin(_ context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
 	f, ok, err := fields(m)
 	if err != nil {
@@ -40,6 +39,11 @@ func (l *Service) handleLogin(_ context.Context, s *service.Session, m *service.
 	}
 	if err != nil {
 		return service.Close, err
+	}
+	if s.User != "" && storage.Fold(s.User) != storage.Fold(f[0].Text) {
+		// Rooms and members are keyed by the signed-in account; a connection keeps one.
+		s.Log.Info("lobby login rejected", "user", f[0].Text, "reason", "account-change")
+		return service.Close, nil
 	}
 	if !l.handoffs.Take(s.Peer, f[0].Text) {
 		s.Log.Info("lobby login rejected", "user", f[0].Text, "reason", "no-handoff")
@@ -106,9 +110,8 @@ func (l *Service) handleGroups(_ context.Context, s *service.Session, m *service
 	return service.Keep, nil
 }
 
-// handleRegistration is the launcher's 0xd5 room registration: the room
-// waits for its host's lobby or host-channel login, which the granted
-// handoff allows.
+// handleRegistration is the launcher's 0xd5 room registration; the granted handoff lets the
+// host's lobby or host-channel login activate it. See docs/services/lobby.md#messages-it-owns.
 func (l *Service) handleRegistration(_ context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
 	if !s.OnLauncher() || s.Account == "" {
 		return service.Pass, nil
@@ -122,6 +125,11 @@ func (l *Service) handleRegistration(_ context.Context, s *service.Session, m *s
 	}
 	if len(f) == 3 && f[2].IsList() {
 		s.Log.Debug("registration structure", "field_types", kinds(f[2].Items))
+	}
+	if l.opts.LobbyCreate {
+		// These titles create rooms with operation 12; no host login can redeem a launcher room.
+		s.Log.Info("room registration rejected", "reason", "lobby-created-rooms")
+		return service.Close, nil
 	}
 	room, err := l.Register(s.Account, s.Peer, f)
 	if err != nil {

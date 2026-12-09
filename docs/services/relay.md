@@ -39,9 +39,9 @@ A dedicated title accepts no mode setting. Startup logs one `connectivity`
 line per title with its mode and pool.
 
 `relay.Unsupported(slug)` is a placeholder codec for a title whose relay is
-not written yet: with the mode unset it runs direct with the warning above
-(reason `relay codec not implemented for <slug>`), `relay` or `adaptive` is a
-configuration error, and a relay refuses to start with it. No registered
+not written yet: an unset mode is a startup error, explicit `direct` runs with
+the warning above (reason `relay codec not implemented for <slug>`), `relay`
+or `adaptive` is a configuration error, and a relay refuses to start with it. No registered
 title uses it.
 
 ## Flow
@@ -58,12 +58,12 @@ recorded in, else the active room it hosts.
 
 | Step | Trigger | Behavior |
 | --- | --- | --- |
-| 1. NAT proof | a NAT game-socket probe; NAT calls `Observe(request, observed)` as its mapper | Needs the runtime's product and SDK version, an observed IP other than the relay's own address, and a known player: the one peer with the observed IP and the request's username (the account the lookup names, `["1", [id, username, product, sdk]]`), or with no such peer a signed-in player, `Lobby.SignedIn(ip, username)` (any connection of the title from that IP signed in as that account: router or launcher login, wait-module or lobby handoff). That is a **sign-in proof**: Brothers in Arms, Earned in Blood and R6 run NAT discovery once per sign-in, before the lobby login and the parent join. Its lease is *held* for the account and address (no peer yet) and stays pending until `Confirm` or `Room` binds it, the player's last signed-in connection closes, or 30 minutes pass (`SignInDuration`); a player holds at most one, and a new lease for it replaces it. Observe reuses the player's lease for the same endpoint, else leases the first free pool port (not leased, past its 5 s reuse delay). **Forced:** NAT reports the lease in the codec's `NATView` (below); an unknown player, the relay address or a full pool declines (no address reply; info `relay proof declined`, reason `relay-address`, `ambiguous-player` or `not-signed-in`, or warn `relay capacity exhausted`). **Adaptive:** NAT always reports the observed endpoint, as without a relay; a known player's lease is kept in reserve so that a failure later can relay it without a new probe. An unknown player or a full pool gets the observed endpoint and no lease (not relayable). |
+| 1. NAT proof | a NAT game-socket probe; NAT calls `Observe(request, observed)` as its mapper | Needs the runtime's product and SDK version, an observed IP other than the relay's own address, and a known player: the one peer with the observed IP and the request's username (the account the lookup names, `["1", [id, username, product, sdk]]`), or with no such peer a signed-in player, `Lobby.SignedIn(ip, username)` (any connection of the title from that IP signed in as that account: router or launcher login, wait-module or lobby handoff). That is a **sign-in proof**: Brothers in Arms, Earned in Blood and R6 run NAT discovery once per sign-in, before the lobby login and the parent join. Its lease is *held* for the account and address (no peer yet) and stays pending until `Confirm` or `Room` binds it, the player's last signed-in connection closes, or 30 minutes pass (`SignInDuration`); a player keeps its oldest held lease plus at most one later candidate (a NAT claim proves no account), a further proof replaces the candidate, and `Confirm` retires the ones it does not pick. Observe reuses the player's lease for the same endpoint, else leases the first free pool port (not leased, past its 5 s reuse delay). **Forced:** NAT reports the lease in the codec's `NATView` (below); an unknown player, the relay address or a full pool declines (no address reply; info `relay proof declined`, reason `relay-address`, `ambiguous-player` or `not-signed-in`, or warn `relay capacity exhausted`). **Adaptive:** NAT always reports the observed endpoint, as without a relay; a known player's lease is kept in reserve so that a failure later can relay it without a new probe. An unknown player or a full pool gets the observed endpoint and no lease (not relayable). |
 | 2. Confirmation | the player publishes data (parent or room 42); lobby calls `Confirm(peer, info)` | **Forced:** `Codec.PlayerEndpoint(info)` must name a NAT endpoint at the relay address (or the player's own address, for a confirmed lease or a `NATOwnAddress` codec; or no address, for data that carries only a port) and the player's own lease: bound to its presence, or held for its account and address (then bound to `peer`). A bound lease must be confirmed within 30 s, a held one within 30 minutes. The stored data is rewritten by `Codec.WithPlayerEndpoint` to the relay endpoint; a rejection closes the publishing connection. **Adaptive:** the data is published unchanged; data naming the endpoint the player's lease observed (only its port, for port-only data) confirms that lease (binding a held one). Data naming another endpoint leaves the player direct-only, and data naming the relay address is checked as in forced mode. In both modes older confirmed or held leases of the player are retired (`replaced`); the player's active relayed rooms advertised at a retired port move onto the new lease and are announced again (`RelayedRoom`; info `room relayed`, reason `lease-replaced`), and data the codec reports as naming no endpoint (`ErrNoEndpoint`, XIII's empty self-join data) publishes unchanged. Titles without parent-lobby members are confirmed too, and their host channel receives the data. |
 | 3. Room advertisement | lobby room creation (before activation), activation of a launcher-registered room, a room update, or (adaptive) a failed direct attempt; lobby or the relay calls `Room(room)` | Finds the owner's confirmed, live lease, or confirms its pending lease (bound within 30 s, or held within 30 minutes and then bound to the owner's peer) whose port is the room's registered `GamePort` (XIII registers its NAT-reported port: the relay port in forced mode, the observed port in adaptive mode, where the registration confirms the lease even while the room stays direct). If the room is routed: sets `GamePort` to the lease port and `PublicAddress`/`LocalIP` to the relay address, then `Codec.RelayRoom(room, endpoint)` rewrites title records (idempotent; applied after every update). Ownership (`PeerIP`) stays real. Forced: no lease closes the owner's connection for a lobby-created room; a launcher room's activation is refused (info `room activation refused`): the room stays pending and unlisted, a UDP host-channel login gets no reply and leaves the handoff unused so the host can retry, and a TCP lobby-server login closes. Re-activating an already active room only logs `room not relayed`. Adaptive: a direct room is untouched, and a routed room not yet relayed whose owner holds no confirmed lease stays direct (debug `room not relayed`, reason `no-owner-lease`); once relayed, a missing lease is an error as in forced mode. |
 | 4. Member events | every lobby push (`MemberEvent(event, viewer)`) and every host-channel notification (`HostEvents(room, events)`, viewer = owner) | For an event `Codec.MemberEvent(channel, event)` recognizes. **Forced:** the viewer's own event, when it holds the confirmed lease its data names, gets `View{Self, Real, Relay}` (187 keeps its real address for its same-NAT comparison); other members get `View{Relay: relay address and their lease port, or 0}`. **Adaptive:** a member the policy routes, found by the confirmed lease its data names (its observed endpoint) or, for an event without player data, its only confirmed lease, is shown with `View{Relay, Real}`, so the codec rewrites its addresses and its player data to the relay endpoint; a member kept direct is shown unchanged, and so is anyone to a guest of the same room that joined it while it was direct; a member's own event is never rewritten. `Codec.ViewMemberEvent` returns the copy. Other events pass unchanged; shared events are never modified. |
 | 5. Room moves | a player changes group or room; `MembershipChanged(peer.Key)` | drops the player's open paths and held packets |
-| 6. Forwarding | a datagram of at most 2,048 bytes on pool port P from endpoint E | P's lease must be confirmed and its player live; exactly one other confirmed live lease must have endpoint E (the endpoint its NAT proof observed); both players' `Room` must be the same active room of this product. 600 packets per second per source (token bucket). Until the reverse path has carried a packet, up to 8 packets are held for 5 s; then they are flushed. Sent from the source's pool socket to the destination's endpoint. |
+| 6. Forwarding | a datagram of at most 2,048 bytes on pool port P from endpoint E | P's lease must be confirmed and its player live; exactly one other confirmed live lease must have endpoint E (the endpoint its NAT proof observed); both players' `Room` must be the same active room of this product. 600 packets per second per source (token bucket). Until the reverse path has carried a packet, up to 8 packets are held for 5 s; then they are flushed. The NAT probe opened a path to the discovery server, not to this peer's relay socket, and PCSX2's sockets backend (and filtering NATs) admit the relay source only after a native outbound peer packet, so the initial burst is held until the reverse path opens. A rejected `Confirm` or `Room` closes the connection, as `rod_relay.py` raised `ValueError`. Sent from the source's pool socket to the destination's endpoint. |
 | 7. Sweep | every 5 s, and before each NAT proof, confirmation and room advertisement | ends timed-out adaptive attempts, advertises the rooms they flip (below) and forgets expired failures; expires held packets. A lease whose peer is gone is retired (`member-left`) unless its player is still signed in: then it is held for the account and address again, unconfirmed, for up to 30 minutes (`relay lease pending`), so a player that leaves and rejoins the parent lobby (or moves to Earned in Blood's other lobby type) keeps the mapping it proved at sign-in and confirms it with its next operation 42. Held leases are retired when the player has no signed-in connection left (`signed-out`); bound leases unconfirmed after 30 s and held ones after 30 minutes are retired (`unconfirmed`) |
 
 ### NAT reply form
@@ -133,9 +133,11 @@ At most 4,096 attempts are open; a join beyond that is not tracked (warn
 | --- | --- | --- |
 | success | the signal above | debug `direct attempt connected` (`room`, `owner`, `ip`, `guest`, `duration_ms`; reason `stayed` for `StayedInRoom`) |
 | failure | no report within `ConnectTimeout` (`GameConnectedReport`, reason `timeout`), or `GuestLeft` with `left`, `moved` or `disconnected` first | info `direct attempt failed` (`room`, `owner`, `ip` = host address, `guest`, `reason`); the failure is recorded and the room is advertised again at once (info `room relayed`, reason `direct-failure`) |
-| no verdict | `GuestLeft` with `room-removed`, or `RoomRemoved` | debug `direct attempt ended` |
+| no verdict | `GuestLeft` with `room-removed`, or `RoomRemoved` (even past the deadline: the removed room's attempts end before timeouts are processed) | debug `direct attempt ended` |
 
-A late report does not undo a timeout. Timeouts are found by the 5 s sweep
+A join first expires due attempts and applies any pending flip, so the new
+guest is routed the way the room it is told to dial is. A late report does not
+undo a timeout. Timeouts are found by the 5 s sweep
 and before every routing decision and signal, so a decision never uses a
 stale open attempt. An attempt in a room that was already relayed when the
 guest joined is judged the same way but records nothing (info `relayed
@@ -161,7 +163,14 @@ policy keeps them direct (they are not routed, and nobody is rewritten for
 them), so their established connections are left alone. The room record
 itself is shared, though: a later room update sent to them names the relay
 endpoint, and a guest that reconnected would go through the relay (its lease
-is confirmed, so that works).
+is confirmed, so that works). A guest kept direct that has not yet sent its
+player data (XIII operation 42) when the room flips gets the relay endpoint in
+GAME_STARTED while its host was told its direct endpoint; a per-guest room view
+is not implemented yet.
+
+A failed room left direct because its owner had no confirmed lease is relayed
+when the owner confirms one (info `room relayed`, reason `direct-failure`); the
+flip is announced only after the rewrite succeeds.
 
 ### Decisions
 
@@ -184,6 +193,11 @@ failure, which is usually what such hosts need.
 - A player can be relayed only if its published data (or XIII's registered
   port) names the endpoint its NAT proof observed. A title that publishes a
   fixed or LAN port instead stays direct-only for that player.
+- Forwarding requires the source endpoint the NAT proof observed, so a player
+  behind destination-dependent (symmetric) NAT, whose game socket maps to a
+  different external port toward the relay, cannot be relayed. Native
+  datagrams carry nothing that could authenticate a new mapping, and matching
+  on source IP alone is unsafe behind shared addresses.
 - Every known player holds a pool port while signed in (pools hold up to 128
   ports per title); beyond that, players get no reserve lease and cannot be
   relayed.

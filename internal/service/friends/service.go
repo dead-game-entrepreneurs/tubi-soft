@@ -28,6 +28,9 @@ type Options struct {
 	// Presence is a lobby member's friend status and product; nil is 9 and
 	// the title's product in a room, 0 and "" in the parent lobby.
 	Presence func(inRoom bool) (status int, product string)
+	// Lists is the friends-list cache shared by titles on one store; nil
+	// gives this title its own.
+	Lists *Lists
 }
 
 // Lobby lists the title's signed-in parent-lobby members in join order
@@ -68,20 +71,20 @@ type Service struct {
 	opts  Options
 	lobby Lobby
 
-	// channels: case-folded account -> its signed-in friends channel.
+	// channels: case-folded account -> its signed-in friends channel; each
+	// keeps the account's list cached in lists, shared by the store's titles.
 	channels map[string]channel
-	// lists: stored friends of each signed-in watcher, friend key -> entry.
-	lists map[string]map[string]storage.Friend
-	// listWrites counts stored friend-list changes; a friends login reloads
-	// when one lands while it reads.
-	listWrites uint64
+	lists    *Lists
 }
 
 // New registers the friends handlers, close hook and presence subscription in
 // rt. members is a nil interface for titles without parent-lobby members.
 func New(rt *service.Runtime, opts Options, members Lobby) *Service {
-	f := &Service{rt: rt, opts: opts, lobby: members,
-		channels: map[string]channel{}, lists: map[string]map[string]storage.Friend{}}
+	lists := opts.Lists
+	if lists == nil {
+		lists = NewLists()
+	}
+	f := &Service{rt: rt, opts: opts, lobby: members, channels: map[string]channel{}, lists: lists}
 	rt.Handle(0x5c, f.disconnect)
 	rt.Handle(0x54, f.ignoreList)
 	rt.Handle(0x13, f.playerInfo)
@@ -105,7 +108,11 @@ var _ lobby.Friends = (*Service)(nil)
 // IsFriend reports whether owner's stored list (while owner is signed in to
 // friends) has target. It implements lobby.Friends.
 func (f *Service) IsFriend(owner, target string) bool {
-	_, listed := f.lists[storage.Fold(owner)][storage.Fold(target)]
+	key := storage.Fold(owner)
+	if _, ok := f.channel(key); !ok {
+		return false
+	}
+	_, listed := f.lists.friend(key, storage.Fold(target))
 	return listed
 }
 
@@ -191,9 +198,9 @@ func (f *Service) notifyPresence(name string) {
 	}
 	key := storage.Fold(name)
 	sent := 0
-	for watcher, friends := range f.lists {
-		entry, ok := friends[key]
+	for watcher := range f.channels {
 		ch, open := f.channel(watcher)
+		entry, ok := f.lists.friend(watcher, key)
 		if !ok || !open {
 			continue
 		}
@@ -231,7 +238,7 @@ func (f *Service) signOut(s *service.Session, reason string) {
 	ch, ok := f.channels[key]
 	if ok && ch.s == s {
 		delete(f.channels, key)
-		delete(f.lists, key)
+		f.lists.release(key)
 		service.Publish(f.rt, SignedOut, key)
 		f.notifyPresence(key)
 	}
@@ -453,6 +460,9 @@ func (f *Service) friendsLogin(ctx context.Context, s *service.Session, m *servi
 	f.bound(s).account = key
 	if f.opts.Full {
 		// Registered before the reply so a message sent right after is deliverable.
+		if _, held := f.channels[key]; !held {
+			f.lists.acquire(key)
+		}
 		f.channels[key] = channel{s: s, host: s.Peer}
 	}
 	if err := s.Reply(m.Header, opSuccess, op(0x4e)); err != nil {
@@ -460,26 +470,22 @@ func (f *Service) friendsLogin(ctx context.Context, s *service.Session, m *servi
 	}
 	if f.opts.Full {
 		var listed []storage.Friend
-		for loaded := false; !loaded; {
-			writes := f.listWrites
-			if err := s.Storage(ctx, func(ctx context.Context) error {
+		if err := s.Storage(ctx, func(ctx context.Context) error {
+			return f.lists.serialize(key, func() error {
 				var err error
-				listed, err = f.rt.Store.Friends(ctx, s.User)
+				if listed, err = f.rt.Store.Friends(ctx, s.User); err == nil {
+					f.lists.load(key, listed)
+				}
 				return err
-			}); err != nil {
-				return service.Close, err
-			}
-			// Another session's add or remove may have landed after this read.
-			loaded = f.listWrites == writes
+			})
+		}); err != nil {
+			return service.Close, err
 		}
-		entries := map[string]storage.Friend{}
 		for _, friend := range listed {
 			if err := s.Reply(m.Header, 0x4a, f.friendRecord(friend.Name, friend.Group)...); err != nil {
 				return service.Close, err
 			}
-			entries[storage.Fold(friend.Name)] = storage.Friend{Name: friend.Name, Group: friend.Group}
 		}
-		f.lists[key] = entries
 		s.Log.Info("friends sign-in", "friends", len(listed))
 		f.notifyPresence(s.User)
 	} else {
@@ -505,10 +511,17 @@ func (f *Service) addFriend(ctx context.Context, s *service.Session, m *service.
 	}
 	name, group := fields[0].Text, fields[1].Text
 	var added string
+	key := storage.Fold(s.User)
 	if err := s.Storage(ctx, func(ctx context.Context) error {
-		var err error
-		added, ok, err = f.rt.Store.AddFriend(ctx, s.User, name, group)
-		return err
+		return f.lists.serialize(key, func() error {
+			var err error
+			if added, ok, err = f.rt.Store.AddFriend(ctx, s.User, name, group); err == nil && ok {
+				f.lists.edit(key, func(friends map[string]storage.Friend) {
+					friends[storage.Fold(added)] = storage.Friend{Name: added, Group: group}
+				})
+			}
+			return err
+		})
 	}); err != nil {
 		return service.Close, err
 	}
@@ -520,12 +533,6 @@ func (f *Service) addFriend(ctx context.Context, s *service.Session, m *service.
 		if err := s.Reply(m.Header, opSuccess, op(0x4b), gs.S(added)); err != nil {
 			return service.Close, err
 		}
-		f.listWrites++
-		key := storage.Fold(s.User)
-		if f.lists[key] == nil {
-			f.lists[key] = map[string]storage.Friend{}
-		}
-		f.lists[key][storage.Fold(added)] = storage.Friend{Name: added, Group: group}
 		if err := s.Reply(m.Header, 0x4a, f.friendRecord(added, group)...); err != nil {
 			return service.Close, err
 		}
@@ -642,18 +649,19 @@ func (f *Service) removeFriend(ctx context.Context, s *service.Session, m *servi
 	}
 	name := fields[0].Text
 	var removed bool
+	key := storage.Fold(s.User)
 	if err := s.Storage(ctx, func(ctx context.Context) error {
-		var err error
-		removed, err = f.rt.Store.RemoveFriend(ctx, s.User, name)
-		return err
+		return f.lists.serialize(key, func() error {
+			var err error
+			if removed, err = f.rt.Store.RemoveFriend(ctx, s.User, name); err == nil && removed {
+				f.lists.edit(key, func(friends map[string]storage.Friend) { delete(friends, storage.Fold(name)) })
+			}
+			return err
+		})
 	}); err != nil {
 		return service.Close, err
 	}
 	if removed {
-		f.listWrites++
-		if list := f.lists[storage.Fold(s.User)]; list != nil {
-			delete(list, storage.Fold(name))
-		}
 		err = s.Reply(m.Header, opSuccess, op(0x4c), gs.S(name))
 	} else {
 		err = s.Reply(m.Header, opFailure, op(0x4c), gs.L(zero4()))

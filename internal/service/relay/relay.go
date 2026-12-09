@@ -1,20 +1,5 @@
-// Package relay is the per-title peer relay: opaque UDP forwarding for
-// authenticated room members of a peer-hosted title (generalized from the
-// Python service's rod_relay.py).
-//
-// Each UDP socket of the title's pool represents one player to the others,
-// so a room holds as many relayed players as the title allows. Source
-// mappings are proved through GS NAT tokens (Observe is a nat.Mapper) and
-// then confirmed on that player's signed-in lobby connection. Native game
-// datagrams are never decoded or rewritten; the title's Codec reads and
-// rewrites only the GS records that name endpoints. In adaptive mode a
-// policy decides per player and room whether the relay is used at all.
-//
-// Concurrency: all relay state is guarded by the game runtime's Runtime.Mu.
-// The lobby and the host channel call MemberEvent, HostEvents,
-// MembershipChanged, Confirm and Room with it held; Observe (from the NAT
-// service), the receive loops and the sweep timer take it themselves.
-// Datagrams are sent with it held: UDP writes do not wait for a peer.
+// Package relay forwards UDP for authenticated room members of peer-hosted titles (docs/services/relay.md).
+// All state is guarded by Runtime.Mu, held even while sending: UDP writes do not wait for a peer.
 package relay
 
 import (
@@ -40,9 +25,8 @@ import (
 const (
 	MaxPacket       = 2048
 	PendingDuration = 30 * time.Second
-	// SignInDuration bounds a lease held for a signed-in player that is not
-	// yet a relay peer (a NAT proof made at sign-in, before the parent
-	// lobby), or whose presence ended while it stayed signed in.
+	// SignInDuration bounds a lease held for a signed-in player that is not (or no longer) a relay
+	// peer, such as a NAT proof made at sign-in.
 	SignInDuration   = 30 * time.Minute
 	ReuseDuration    = 5 * time.Second
 	PacketsPerSecond = 600
@@ -85,9 +69,8 @@ type Endpoint struct {
 	Port    int
 }
 
-// ErrNoEndpoint is returned by Codec.PlayerEndpoint for valid player data
-// that names no endpoint (XIII's empty self-join data); it is published
-// unchanged.
+// ErrNoEndpoint is Codec.PlayerEndpoint's error for valid player data naming no endpoint (XIII's
+// empty self-join data), which is published unchanged.
 var ErrNoEndpoint = errors.New("player data names no endpoint")
 
 // Channel is where a member event is delivered.
@@ -120,15 +103,11 @@ type Codec interface {
 	// WithPlayerEndpoint returns a copy of valid player data naming
 	// endpoint.
 	WithPlayerEndpoint(info []byte, endpoint netip.AddrPort) ([]byte, error)
-	// RelayRoom rewrites a room's records so guests dial host, the owner's
-	// relay endpoint. The relay has already set GamePort, PublicAddress and
-	// LocalIP; the codec rewrites title records such as Info. It is applied
-	// again after every update, so it must be idempotent; an error rejects
-	// the room.
+	// RelayRoom rewrites title records (GamePort and the addresses are set already) so guests dial
+	// host; it is reapplied after every update, so it must be idempotent. An error rejects the room.
 	RelayRoom(room *lobby.Room, host netip.AddrPort) error
-	// MemberEvent reads an event that names a member's endpoint: the
-	// member's name and player data (nil if none). ok=false leaves it
-	// unchanged.
+	// MemberEvent reads the member name and player data (nil if none) of an event naming a member's
+	// endpoint; ok=false leaves the event unchanged.
 	MemberEvent(channel Channel, event []gs.Value) (name string, info []byte, ok bool)
 	// ViewMemberEvent returns a copy of a recognized event as one viewer
 	// must see it. The event is shared and must not be modified.
@@ -141,9 +120,8 @@ type NATView int
 const (
 	// NATRelay reports the relay address and the lease port (the default).
 	NATRelay NATView = iota
-	// NATOwnAddress reports the client's own public address with its lease
-	// port, for a client that compares members' addresses with its own NAT
-	// address. Confirm accepts player data naming it.
+	// NATOwnAddress reports the client's own public address with its lease port; Confirm accepts it
+	// (docs/services/relay.md#nat-reply-form).
 	NATOwnAddress
 )
 
@@ -204,9 +182,8 @@ type Config struct {
 	Adaptive *Adaptive
 }
 
-// Validate checks the addresses and the pool: an IPv4 bind address, a
-// reachable unicast IPv4 relay address, and 2 to MaxPorts unprivileged
-// ports.
+// Validate requires an IPv4 bind address, a reachable unicast IPv4 relay address and 2 to MaxPorts
+// unprivileged pool ports.
 func (c Config) Validate() error {
 	if !c.Bind.Is4() {
 		return errors.New("relay bind address must be IPv4")
@@ -234,11 +211,8 @@ func parseIPv4(s string) (netip.Addr, error) {
 }
 
 type lease struct {
-	// peer is the holder as listed when the lease opened or was confirmed;
-	// Key is its identity, Room is not kept. A nil Key means the lease is
-	// held for the signed-in player Name at Address, which is not a relay
-	// peer yet: it is pending (never confirmed) until Confirm or Room binds
-	// it to the player's presence.
+	// peer is the holder (Room is not kept). A nil Key is a lease held for the signed-in player Name
+	// at Address, pending until Confirm or Room binds it to the player's presence.
 	peer      lobby.Peer
 	endpoint  netip.AddrPort
 	port      int
@@ -330,10 +304,8 @@ func (r *Relay) Mode() Mode {
 	return ModeRelay
 }
 
-// Start binds every pool port, then forwards datagrams and sweeps leases in
-// the background until ctx ends or Close is called. On a bind failure every
-// socket opened so far is closed. A placeholder codec (Unsupported) refuses
-// to start.
+// Start binds the pool (closing it again on failure), then forwards and sweeps in the background
+// until ctx ends or Close. A placeholder codec (Unsupported) refuses to start.
 func (r *Relay) Start(ctx context.Context) error {
 	if err := Implemented(r.codec); err != nil {
 		return err
@@ -405,9 +377,8 @@ func (r *Relay) Serve(ctx context.Context) error {
 	return nil
 }
 
-// Close stops forwarding, closes the sockets and forgets every lease. It
-// waits for the background goroutines and must not be called with
-// Runtime.Mu held.
+// Close stops forwarding, closes the sockets and forgets every lease. It waits for the goroutines,
+// so it must not be called with Runtime.Mu held.
 func (r *Relay) Close() {
 	r.rt.Mu.Lock()
 	r.closed = true
@@ -488,9 +459,8 @@ func (r *Relay) forgetPaths(port int) {
 	}
 }
 
-// MembershipChanged drops a player's open paths and held packets when it
-// moves between groups or rooms; key is its lobby.Peer Key. Called with
-// Runtime.Mu held.
+// MembershipChanged drops the open paths and held packets of the player whose lobby.Peer Key is
+// key. Called with Runtime.Mu held.
 func (r *Relay) MembershipChanged(key any) {
 	if key == nil {
 		return
@@ -570,10 +540,8 @@ func (r *Relay) sweep() {
 	r.flush()
 }
 
-// flush advertises again, through the relay, the open rooms whose direct
-// attempt just failed (adaptive mode), so the next guest's join reads the
-// owner's relay endpoint: the owner's lease, held since its NAT proof, needs
-// no new probe. Called with Runtime.Mu held.
+// flush advertises again the open rooms whose direct attempt just failed
+// (docs/services/relay.md#advertising-a-failed-room). Called with Runtime.Mu held.
 func (r *Relay) flush() {
 	d, ok := r.policy.(*directFirst)
 	if !ok || r.closed {
@@ -624,11 +592,8 @@ func (r *Relay) expired(l *lease) bool {
 	return !l.confirmed && r.now().Sub(l.created) > limit
 }
 
-// settle retires leases of players that are gone and leases left
-// unconfirmed too long. A bound lease whose presence ended while its player
-// stays signed in is held for it again (pending), so a player that leaves
-// and rejoins the parent lobby keeps the mapping it proved at sign-in.
-// Called with Runtime.Mu held.
+// settle retires departed and long-unconfirmed leases; a departed player still signed in keeps its
+// lease pending (docs/services/relay.md#flow, step 7). Called with Runtime.Mu held.
 func (r *Relay) settle() {
 	if len(r.order) == 0 {
 		return
@@ -657,16 +622,8 @@ func (r *Relay) settle() {
 	}
 }
 
-// Observe maps a NAT-token proof to a pending relay lease; the player's
-// signed-in lobby publication (Confirm) admits it. A proof from a signed-in
-// player that is not a relay peer yet (NAT discovery at sign-in) is held
-// for that account and address until Confirm or Room binds it, the player
-// signs out, or SignInDuration passes. It is a nat.Mapper and takes
-// Runtime.Mu itself. In forced mode NAT reports the lease (Codec NATView)
-// and a request the relay cannot lease is declined. In adaptive mode NAT
-// always reports the observed endpoint, as without a relay, and a known
-// player's lease is kept in reserve: if its host later fails, the relay
-// routes it through that lease without a new probe.
+// Observe is the nat.Mapper: a known player's NAT proof leases a pool port (docs/services/relay.md#flow,
+// step 1). It takes Runtime.Mu itself.
 func (r *Relay) Observe(request nat.Request, observed netip.AddrPort) (netip.AddrPort, bool) {
 	r.rt.Mu.Lock()
 	defer r.rt.Mu.Unlock()
@@ -749,9 +706,15 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 		// Adaptive: direct, and not relayable until a later proof.
 		return unrouted()
 	}
-	for _, port := range append([]int(nil), r.order...) {
-		// At most one lease is held per signed-in account and address.
-		if l := r.leases[port]; heldFor(l, peer.Name, address) {
+	// A NAT claim proves no account: keep the oldest held proof and replace only a later candidate.
+	var candidates []int
+	for _, port := range r.order {
+		if heldFor(r.leases[port], peer.Name, address) {
+			candidates = append(candidates, port)
+		}
+	}
+	if len(candidates) > 1 {
+		for _, port := range candidates[1:] {
 			r.retire(port, "replaced")
 		}
 	}
@@ -767,9 +730,8 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 	return r.natReply(observed, available), true
 }
 
-// natReply is the endpoint NAT reports for a lease on port: in adaptive mode
-// the observed one; else the relay's, or with NATOwnAddress the client's own
-// address.
+// natReply is what NAT reports for a lease on port: the observed endpoint in adaptive mode, else
+// the relay address (or with NATOwnAddress the client's own) and port.
 func (r *Relay) natReply(observed netip.AddrPort, port int) netip.AddrPort {
 	if r.cfg.Adaptive != nil {
 		return observed
@@ -784,13 +746,8 @@ func (r *Relay) natReply(observed netip.AddrPort, port int) netip.AddrPort {
 // NAT-proved relay lease.
 var ErrNoProof = errors.New("relay endpoint has no matching NAT proof")
 
-// Confirm admits the player's pending lease named by its published player
-// data, binding a lease held for its sign-in to peer. In forced mode it
-// returns the canonical record (naming the relay address); the data may
-// name the relay address or, for a confirmed lease or with NATOwnAddress,
-// the player's own address, and a rejection (rod_relay.py raised
-// ValueError) closes the publishing connection. In adaptive mode the data is
-// published unchanged (confirmDirect). Called with Runtime.Mu held.
+// Confirm admits the lease the player's published data names (docs/services/relay.md#flow, step 2) and
+// returns the data to store; an error closes the connection. Called with Runtime.Mu held.
 func (r *Relay) Confirm(peer lobby.Peer, info []byte) ([]byte, error) {
 	r.settle()
 	if r.cfg.Adaptive != nil {
@@ -821,12 +778,8 @@ func (r *Relay) confirmRelayed(peer lobby.Peer, info []byte, parsed Endpoint) ([
 	return r.codec.WithPlayerEndpoint(info, netip.AddrPortFrom(r.cfg.Address, uint16(l.port)))
 }
 
-// confirmDirect is Confirm in adaptive mode: the data is published
-// unchanged, and data naming the player's own NAT-observed endpoint (the
-// one its lease forwards to) confirms that lease, so the relay can route the
-// player later without a new probe. Data that names another endpoint leaves
-// the player direct-only; data naming the relay address is checked as in
-// forced mode.
+// confirmDirect is Confirm in adaptive mode: data is published unchanged and confirms the lease
+// observed at the endpoint it names; data naming the relay address is checked as in forced mode.
 func (r *Relay) confirmDirect(peer lobby.Peer, info []byte) ([]byte, error) {
 	parsed, err := r.codec.PlayerEndpoint(info)
 	if err != nil || !parsed.NAT {
@@ -873,20 +826,26 @@ func (r *Relay) admit(l *lease, peer lobby.Peer) {
 		l.confirmed = true
 		r.leaseLog(l).Info("relay lease confirmed")
 	}
-	if len(replaced) > 0 {
-		r.readvertise(peer, replaced)
-	}
+	r.readvertise(peer, replaced)
 }
 
-// readvertise moves the player's relayed rooms off its replaced lease ports
-// onto its confirmed lease, so the next join reads a live endpoint.
+// readvertise moves the player's relayed rooms off replaced lease ports and, in adaptive mode,
+// relays its failed rooms still direct for want of a lease.
 func (r *Relay) readvertise(peer lobby.Peer, replaced []string) {
 	owner := storage.Fold(peer.Name)
 	seen := map[*lobby.Room]bool{}
 	for _, p := range r.lobby.RelayPeers() {
 		room := p.Room
-		if room == nil || seen[room] || !room.Relayed() || room.Owner != owner || room.PeerIP != peer.Address ||
-			!slices.Contains(replaced, room.GamePort) || r.lobby.ActiveRoom(room.ID) != room {
+		if room == nil || seen[room] || room.Owner != owner || room.PeerIP != peer.Address ||
+			r.lobby.ActiveRoom(room.ID) != room {
+			continue
+		}
+		reason := "lease-replaced"
+		switch {
+		case room.Relayed() && slices.Contains(replaced, room.GamePort):
+		case !room.Relayed() && r.cfg.Adaptive != nil && r.policy.RouteRoom(room):
+			reason = "direct-failure"
+		default:
 			continue
 		}
 		seen[room] = true
@@ -894,24 +853,19 @@ func (r *Relay) readvertise(peer lobby.Peer, replaced []string) {
 			r.log.Warn("room not relayed", "room", room.ID, "owner", room.OwnerLabel(), "err", err)
 			continue
 		}
-		r.log.Info("room relayed", "room", room.ID, "owner", room.OwnerLabel(), "ip", room.PeerIP,
-			"game_port", room.GamePort, "reason", "lease-replaced")
-		r.lobby.RelayedRoom(room)
+		if room.Relayed() {
+			r.log.Info("room relayed", "room", room.ID, "owner", room.OwnerLabel(), "ip", room.PeerIP,
+				"game_port", room.GamePort, "reason", reason)
+			r.lobby.RelayedRoom(room)
+		}
 	}
 }
 
 // ErrNoOwnerEndpoint rejects a room whose owner has no confirmed lease.
 var ErrNoOwnerEndpoint = errors.New("relay room owner has no confirmed endpoint")
 
-// Room advertises the owner's relay endpoint in a created, activated or
-// updated room; ownership (PeerIP) stays real. A rejection (rod_relay.py
-// raised ValueError) closes the owner's connection, before a created room
-// is activated. An owner's pending lease on the room's registered game port
-// is confirmed by it (a lease held for the owner's sign-in is bound to the
-// owner's listed presence): the relay port in forced mode, the NAT-observed
-// port in adaptive mode. In adaptive mode a room the policy keeps direct, or
-// a direct room whose owner has no confirmed lease, is left alone. Called
-// with Runtime.Mu held.
+// Room advertises the owner's relay endpoint in a routed room, keeping PeerIP real
+// (docs/services/relay.md#flow, step 3). Called with Runtime.Mu held.
 func (r *Relay) Room(room *lobby.Room) error {
 	adaptive := r.cfg.Adaptive != nil
 	if !adaptive && !r.policy.RouteRoom(room) {
@@ -992,9 +946,8 @@ func (r *Relay) roomOwner(room *lobby.Room) (lobby.Peer, bool) {
 	return owner, count == 1
 }
 
-// MemberEvent rewrites a lobby push for one viewer (lobby.Relay). Called
-// with Runtime.Mu held; the event is shared between recipients and is never
-// modified.
+// MemberEvent rewrites a lobby push for one viewer (lobby.Relay); the shared event is never
+// modified. Called with Runtime.Mu held.
 func (r *Relay) MemberEvent(event []gs.Value, viewer string) []gs.Value {
 	return r.view(LobbyChannel, event, viewer)
 }
@@ -1024,9 +977,8 @@ func (r *Relay) infoLease(info []byte) *lease {
 	return nil
 }
 
-// view rewrites one member event for viewer. Each client keeps its real
-// self address for the game's same-NAT comparison (187); other members
-// appear at the relay, matching UDP sources. Adaptive mode: adaptiveView.
+// view rewrites one member event for viewer (docs/services/relay.md#flow, step 4); a client keeps
+// its real self address for 187's same-NAT comparison.
 func (r *Relay) view(channel Channel, event []gs.Value, viewer string) []gs.Value {
 	name, info, ok := r.codec.MemberEvent(channel, event)
 	if !ok {
@@ -1055,13 +1007,8 @@ func (r *Relay) view(channel Channel, event []gs.Value, viewer string) []gs.Valu
 	return r.codec.ViewMemberEvent(channel, event, v)
 }
 
-// adaptiveView shows a routed member at the relay address and its lease
-// port, with its endpoint in its player data rewritten by the codec (the
-// stored data names its NAT-observed endpoint). A member the policy keeps
-// direct (in a direct room, or a guest that joined its room before the room
-// was relayed) is shown unchanged, and so is anyone to such a guest of the
-// same room, which keeps its direct connections; a member's own event is
-// never rewritten.
+// adaptiveView shows a routed member at its relay lease; a member kept direct, anyone to a direct
+// guest of the same room, and a member's own event are unchanged (docs/services/relay.md#decisions).
 func (r *Relay) adaptiveView(channel Channel, event []gs.Value, name string, info []byte, viewer string) []gs.Value {
 	if storage.Fold(name) == storage.Fold(viewer) {
 		return event
@@ -1090,9 +1037,8 @@ func (r *Relay) adaptiveView(channel Channel, event []gs.Value, name string, inf
 	return r.codec.ViewMemberEvent(channel, event, View{Real: real, Relay: netip.AddrPortFrom(r.cfg.Address, uint16(l.port))})
 }
 
-// memberLease is the confirmed lease of the member an event names: the one
-// its player data names (its NAT-observed endpoint, or its relay port), or
-// for an event without player data the member's only confirmed lease.
+// memberLease is the confirmed lease of the member an event names: the one its player data names,
+// or without data the member's only confirmed lease.
 func (r *Relay) memberLease(name string, info []byte) *lease {
 	parsed, err := r.codec.PlayerEndpoint(info)
 	withEndpoint := len(info) > 0 && err == nil
@@ -1154,10 +1100,8 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 		return
 	}
 	source.tokens--
-	// The NAT probe opened a path to the discovery server, not to this
-	// peer's relay socket. PCSX2's sockets backend (and filtering NATs)
-	// admit that relay source only after a native outbound peer packet.
-	// Hold a bounded initial burst until the reverse path is open.
+	// Filtering NATs (and PCSX2's sockets backend) admit this relay source only after an outbound
+	// peer packet; the NAT probe went to the discovery server. Hold a burst until the reverse path opens.
 	forward := path{source.port, destination.port}
 	_, known := r.opened[forward]
 	newlyOpened := !known

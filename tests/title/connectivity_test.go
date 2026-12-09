@@ -62,6 +62,7 @@ func TestEveryRegisteredTitleDeclaresItsConnectivity(t *testing.T) {
 			assert.Zero(t, def.Info.RelayPool, "%s: a dedicated title has a relay pool", def.Info.Slug)
 		} else {
 			assert.NotZero(t, def.Info.RelayPool, "%s: a peer-hosted title has no relay pool", def.Info.Slug)
+			assert.NoError(t, relay.Implemented(conn.Relay), "%s: placeholder relay codec", def.Info.Slug)
 		}
 	}
 }
@@ -72,25 +73,24 @@ func TestModeDefaultsAndOverrides(t *testing.T) {
 	placeholder := title.Connectivity{Relay: relay.Unsupported("xiii")}
 	dedicated := title.Connectivity{Dedicated: true}
 	for _, tc := range []struct {
-		name      string
-		conn      title.Connectivity
-		requested string
-		want      relay.Mode
-		fallback  bool
+		name        string
+		conn        title.Connectivity
+		requested   string
+		want        relay.Mode
+		placeholder bool
 	}{
 		{"no failure signal defaults to relay", forced, "", relay.ModeRelay, false},
 		{"a failure signal defaults to adaptive", adaptive, "", relay.ModeAdaptive, false},
 		{"adaptive can be forced", adaptive, "relay", relay.ModeRelay, false},
 		{"direct is an override", forced, "direct", relay.ModeDirect, false},
 		{"adaptive direct override", adaptive, "direct", relay.ModeDirect, false},
-		{"placeholder codec defaults to direct", placeholder, "", relay.ModeDirect, true},
-		{"placeholder codec direct", placeholder, "direct", relay.ModeDirect, false},
+		{"placeholder codec needs an explicit direct", placeholder, "direct", relay.ModeDirect, true},
 		{"dedicated", dedicated, "", "", false},
 	} {
-		mode, fallback, err := tc.conn.Mode("rod", tc.requested)
+		mode, got, err := tc.conn.Mode("rod", tc.requested)
 		require.NoError(t, err, tc.name)
 		assert.Equal(t, tc.want, mode, tc.name)
-		assert.Equal(t, tc.fallback, fallback, tc.name)
+		assert.Equal(t, tc.placeholder, got, tc.name)
 	}
 	for _, tc := range []struct {
 		name      string
@@ -100,6 +100,7 @@ func TestModeDefaultsAndOverrides(t *testing.T) {
 	}{
 		{"adaptive without a signal", forced, "adaptive", "TUBISOFT_ROD_RELAY_MODE"},
 		{"unknown mode", forced, "forced", "TUBISOFT_ROD_RELAY_MODE"},
+		{"placeholder unset", placeholder, "", "TUBISOFT_ROD_RELAY_MODE: relay codec not implemented for xiii; set direct"},
 		{"placeholder relay", placeholder, "relay", "relay codec not implemented for xiii"},
 		{"placeholder adaptive", placeholder, "adaptive", "TUBISOFT_ROD_RELAY_MODE"},
 		{"dedicated with a mode", dedicated, "direct", "dedicated"},

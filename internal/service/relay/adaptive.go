@@ -10,15 +10,11 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
-// Adaptive declares that a peer-hosted title has a usable failure signal for
-// its direct connections, so the relay can keep direct play and route a
-// host's later attempts through the relay after a detected failure. A title
-// without one leaves Connectivity.Adaptive nil and is relayed for everyone.
+// Adaptive is a peer-hosted title's direct-attempt failure signal; without one the relay is forced
+// (docs/services/relay.md#adaptive-policy).
 type Adaptive struct {
-	// ConnectTimeout bounds how long a guest that joined a direct room may
-	// go without the game-connected report (lobby operation 34) before the
-	// attempt counts as a failure; with StayedInRoom, how long it must stay
-	// in the room for the attempt to count as a success.
+	// ConnectTimeout bounds the wait for a direct guest's report (operation 34), or with StayedInRoom
+	// how long the guest must stay in the room.
 	ConnectTimeout time.Duration
 	// Success is the title's success signal.
 	Success Success
@@ -28,13 +24,11 @@ type Adaptive struct {
 type Success int
 
 const (
-	// GameConnectedReport: the guest's game-connected report (lobby
-	// operation 34, or the room notice carrying it) within ConnectTimeout;
-	// none in time is a failure.
+	// GameConnectedReport: the guest's operation 34 (or the room notice carrying it) within
+	// ConnectTimeout; none in time is a failure.
 	GameConnectedReport Success = iota
-	// StayedInRoom: the guest is still in the room after ConnectTimeout,
-	// for a title whose client reports nothing but leaves the room when its
-	// connection fails (a report, if one comes, counts too).
+	// StayedInRoom: the guest is still in the room after ConnectTimeout (or reports), for a client
+	// that reports nothing but leaves the room when its connection fails.
 	StayedInRoom
 )
 
@@ -87,7 +81,8 @@ func subscribe(rt *service.Runtime, s signals, after func()) func() {
 		}
 	}
 	stops := []func(){
-		service.Subscribe(rt, lobby.GuestJoined, func(g lobby.RoomGuest) { s.GuestJoined(g); then() }),
+		// A flip already due is applied first, so the guest is classified against the advertised room.
+		service.Subscribe(rt, lobby.GuestJoined, func(g lobby.RoomGuest) { s.Expire(); then(); s.GuestJoined(g); then() }),
 		service.Subscribe(rt, lobby.GameConnected, func(g lobby.RoomGuest) { s.GameConnected(g); then() }),
 		service.Subscribe(rt, lobby.GuestLeft, func(g lobby.RoomGuest) { s.GuestLeft(g); then() }),
 		service.Subscribe(rt, lobby.RoomRemoved, func(room *lobby.Room) { s.RoomRemoved(room); then() }),
@@ -172,9 +167,8 @@ func (d *directFirst) RouteRoom(room *lobby.Room) bool {
 	return room.Relayed() || d.failed(room.Owner, room.PeerIP)
 }
 
-// RoutePlayer relays players in a relayed room (except guests that joined
-// it while it was direct), and a failed host outside a room or in its own; a
-// direct room's guests stay direct.
+// RoutePlayer relays a relayed room's players except guests that joined it while direct, and a
+// failed host outside a room or in its own.
 func (d *directFirst) RoutePlayer(peer lobby.Peer) bool {
 	d.timeouts()
 	account := storage.Fold(peer.Name)
@@ -237,7 +231,7 @@ func (d *directFirst) GuestLeft(g lobby.RoomGuest) {
 }
 
 func (d *directFirst) RoomRemoved(room *lobby.Room) {
-	d.timeouts()
+	// The removed room's attempts end without a verdict, even past their deadline.
 	for key := range d.open {
 		if key.room == room {
 			delete(d.open, key)
@@ -248,6 +242,7 @@ func (d *directFirst) RoomRemoved(room *lobby.Room) {
 			delete(d.direct, key)
 		}
 	}
+	d.timeouts()
 }
 
 func (d *directFirst) Expire() {

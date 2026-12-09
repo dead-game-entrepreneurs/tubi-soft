@@ -239,3 +239,41 @@ func TestAdaptiveRelaysAHostAfterAFailedDirectJoin(t *testing.T) {
 		require.True(t, next.Relayed())
 	})
 }
+
+// A failure before the owner's lease is confirmed leaves the room direct;
+// the owner's first usable lease then relays it.
+func TestFailedRoomIsRelayedOnceTheOwnersLeaseIsConfirmed(t *testing.T) {
+	first := freePool(t, 2)
+	cfg := &relay.Config{Bind: netip.MustParseAddr("127.0.0.1"), Address: netip.MustParseAddr(textRelay),
+		First: first, Last: first + 1, Adaptive: &relay.Adaptive{ConnectTimeout: 10 * time.Second}}
+	rt := relaytest.NewRuntime()
+	host := &lobby.LobbyMember{Name: "Host", Product: rod.Info.Product, Address: "192.0.2.10", Group: "5", Lobby: "1"}
+	lob := &relaytest.Lobby{Rooms: map[int]*lobby.Room{}, Members: []*lobby.LobbyMember{host}}
+	r := relay.New(rt, cfg, lob, textCodec{})
+	require.NoError(t, r.Start(context.Background()))
+	t.Cleanup(r.Close)
+	mapped, ok := r.Observe(nat.Request{Username: "Host", Product: rod.Info.Product, SDK: rod.Info.SDKVersion},
+		netip.MustParseAddrPort("192.0.2.10:41000"))
+	require.True(t, ok)
+	rt.Mu.Lock()
+	defer rt.Mu.Unlock()
+	owner := lobby.Member{IP: host.Address, User: "host"}
+	room := &lobby.Room{RoomSpec: lobby.RoomSpec{Product: rod.Info.Product, Info: []byte("host=direct"), GamePort: "7777"},
+		ID: 5, Owner: "host", OwnerName: "Host", PeerIP: host.Address, Active: true,
+		Members: map[lobby.Member]struct{}{owner: {}}}
+	lob.Rooms[room.ID] = room
+	require.NoError(t, r.Room(room))
+	g := lobby.RoomGuest{Room: room, Member: lobby.Member{IP: "198.51.100.20", User: "guest"}, Name: "Guest"}
+	service.Publish(rt, lobby.GuestJoined, g)
+	g.Reason = "left"
+	service.Publish(rt, lobby.GuestLeft, g)
+	require.False(t, room.Relayed(), "relayed without an owner lease")
+	require.Empty(t, lob.Relayed)
+
+	info, err := r.Confirm(relaytest.Peer(host), textInfo(true, mapped.String()))
+	require.NoError(t, err)
+	require.Equal(t, textInfo(true, mapped.String()), info)
+	require.True(t, room.Relayed(), "the failed room stayed direct")
+	require.Equal(t, "host="+textRelay+":"+room.GamePort, string(room.Info))
+	require.Equal(t, []*lobby.Room{room}, lob.Relayed)
+}

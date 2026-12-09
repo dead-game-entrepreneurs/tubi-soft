@@ -40,8 +40,8 @@ func New(products map[string][]byte, log *slog.Logger) *Server {
 	return &Server{products: products, log: log}
 }
 
-// Serve accepts connections until ctx is done, then closes ln, waits for open
-// requests and returns nil. It returns an accept error other than closure.
+// Serve accepts connections until ctx is done, then closes ln and the open
+// requests, waits for them and returns nil. It returns an accept error other than closure.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -56,7 +56,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			if temporary(err) {
 				backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
-				time.Sleep(backoff)
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(backoff):
+				}
 				continue
 			}
 			return err
@@ -65,6 +69,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// Shutdown closes a request still waiting on its read deadline.
+			defer context.AfterFunc(ctx, func() { conn.Close() })()
 			s.handle(conn)
 		}()
 	}
@@ -195,9 +201,7 @@ func splitTarget(url string) (path, query string, err error) {
 			return "", "", errors.New("invalid IPv6 URL")
 		}
 		if open {
-			_, host, _ := strings.Cut(netloc, "[")
-			host, _, _ = strings.Cut(host, "]")
-			if err := checkBracketedHost(host); err != nil {
+			if err := checkBracketedNetloc(netloc); err != nil {
 				return "", "", err
 			}
 		}
@@ -205,6 +209,24 @@ func splitTarget(url string) (path, query string, err error) {
 	url, _, _ = strings.Cut(url, "#")
 	path, query, _ = strings.Cut(url, "?")
 	return path, query, nil
+}
+
+// checkBracketedNetloc is urllib.parse._check_bracketed_netloc: nothing may
+// precede the '[' or follow the ']' except a ':' port.
+func checkBracketedNetloc(netloc string) error {
+	if i := strings.LastIndexByte(netloc, '@'); i >= 0 {
+		netloc = netloc[i+1:]
+	}
+	before, bracketed, open := strings.Cut(netloc, "[")
+	if !open {
+		host, _, _ := strings.Cut(netloc, ":")
+		return checkBracketedHost(host)
+	}
+	host, port, _ := strings.Cut(bracketed, "]")
+	if before != "" || port != "" && !strings.HasPrefix(port, ":") {
+		return errors.New("invalid IPv6 URL")
+	}
+	return checkBracketedHost(host)
 }
 
 func checkBracketedHost(host string) error {

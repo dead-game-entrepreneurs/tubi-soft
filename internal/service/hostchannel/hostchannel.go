@@ -1,11 +1,5 @@
-// Package hostchannel is the experimental GS reliable-UDP host channel on the
-// router's UDP port (the Python service's srp_probe.py): a hosting client's
-// login (0xd2), its host operations (0xd1) and the member notifications the
-// lobby pushes to it. The datagram layer is internal/protocol/srp.
-//
-// The service implements lobby.HostChannel. Its sessions are guarded by the
-// runtime's state lock, Runtime.Mu, like the rooms they belong to; the receive
-// loop and timers take it themselves.
+// Package hostchannel is the experimental GS reliable-UDP host channel on the router's UDP
+// port; sessions are guarded by Runtime.Mu. See docs/services/hostchannel.md.
 package hostchannel
 
 import (
@@ -27,9 +21,8 @@ import (
 )
 
 const (
-	// ActiveIdle: the client may be quiet while a match loads. This is still
-	// only a fallback; proper room liveness must be confirmed from
-	// update/heartbeat behavior.
+	// ActiveIdle ends a quiet session, long because a loading match is quiet; a fallback
+	// until room liveness is confirmed from update or heartbeat behavior.
 	ActiveIdle = 900 * time.Second
 	// MaxDatagram bounds accepted host datagrams.
 	MaxDatagram = 2048
@@ -70,9 +63,8 @@ type Rooms interface {
 	ExpirePending()
 }
 
-// Relay rewrites the endpoints host-channel events name, as the owning host
-// must see them (internal/service/relay). Called with Runtime.Mu held; the
-// events are never modified in place.
+// Relay rewrites the endpoints in host events for the owning host (internal/service/relay).
+// Called with Runtime.Mu held; it never modifies the events in place.
 type Relay interface {
 	HostEvents(room *lobby.Room, events [][]gs.Value) [][]gs.Value
 }
@@ -131,9 +123,8 @@ func (p *Service) now() time.Time { return p.rt.Now() }
 // Runtime.Mu held, before serving.
 func (p *Service) AttachRelay(r Relay) { p.relay = r }
 
-// Serve runs the receive loop and the retry and cleanup timers on conn until
-// ctx ends or reading fails. It does not close conn. On return every host
-// session ends, removing its room.
+// Serve runs the receive loop and timers on conn until ctx ends or a read fails. It does not
+// close conn; on return every host session ends, removing its room.
 func (p *Service) Serve(ctx context.Context, conn *net.UDPConn) error {
 	p.rt.Mu.Lock()
 	if p.send != nil {
@@ -210,15 +201,26 @@ func (p *Service) sendTo(packet []byte, peer netip.AddrPort) {
 	}
 }
 
-// roomRemoved subscribes to lobby.RoomRemoved. A room can close through its
-// owner's TCP membership connection, independently of UDP FIN; its transport
-// and retry state go with it.
+// roomRemoved (lobby.RoomRemoved) drops the sessions of a room closed elsewhere, such as
+// through its owner's TCP connection.
 func (p *Service) roomRemoved(room *lobby.Room) {
 	for peer, s := range p.sessions {
 		if s.room == room {
 			delete(p.sessions, peer)
 			p.peerLog(peer).Info("host session ended", "room", room.ID, "user", room.OwnerLabel(),
 				"reason", "room-removed")
+		}
+	}
+}
+
+// retireSessions ends the room's other sessions without removing the room: its host logged
+// in again from a new port.
+func (p *Service) retireSessions(room *lobby.Room, keep netip.AddrPort) {
+	for peer, s := range p.sessions {
+		if s.room == room && peer != keep {
+			delete(p.sessions, peer)
+			p.peerLog(peer).Info("host session ended", "room", room.ID, "user", room.OwnerLabel(),
+				"reason", "replaced")
 		}
 	}
 }
@@ -301,9 +303,8 @@ func gsFrame(fields []gs.Value, priority, messageType, sender, receiver int) ([]
 	return append(header, payload...), nil
 }
 
-// NotifyHost sends ordered GS events (0xd1 pushes) on the owning host's
-// reliable UDP channel. It reports whether they were sent. Call it with
-// Runtime.Mu held.
+// NotifyHost sends ordered GS events (0xd1 pushes) on the owning host's channel and reports
+// whether they were sent. Call it with Runtime.Mu held.
 func (p *Service) NotifyHost(room *lobby.Room, events [][]gs.Value) bool {
 	if room.Product != p.rt.Info.Product {
 		return false
@@ -344,11 +345,8 @@ func (p *Service) NotifyHost(room *lobby.Room, events [][]gs.Value) bool {
 	return false
 }
 
-// MemberInfo notifies a room's host of a guest's player data through the
-// title's MemberEvents (lobby.HostChannel). It reports whether a
-// notification was sent; the owner's own data is never forwarded. A
-// PlayerPort or MemberEvents error is returned (it closes the guest's
-// connection, as the raised ValueError did). Call it with Runtime.Mu held.
+// MemberInfo sends the host a guest's player data (never the owner's) and reports whether it
+// was sent; a codec error closes the guest's connection. Call it with Runtime.Mu held.
 func (p *Service) MemberInfo(room *lobby.Room, username, ip string, info []byte, isNew bool) (bool, error) {
 	if ip == room.PeerIP && storage.Fold(username) == room.Owner {
 		return false, nil
@@ -378,10 +376,8 @@ func (p *Service) MemberLeft(room *lobby.Room, username string) {
 	p.NotifyHost(room, [][]gs.Value{event})
 }
 
-// sendAck sends XIII's pure-ACK form (0x01d52140): empty body, flags 0x3044,
-// sequence 0xffff, acknowledged peer sequence at +10. Control ACKs do not
-// consume a server data sequence or replace the cached GS reply needed when a
-// data segment is retransmitted.
+// sendAck sends XIII's pure ACK without using a data sequence or the cached reply. See
+// docs/games/xiii/network-protocol.md#reliable-udp-empty-segments.
 func (p *Service) sendAck(peer netip.AddrPort, s *session, segment uint16) {
 	p.sendTo(srp.Build(srp.Header{Checksum: s.seed, Signature: s.signature, Flags: srp.IDENT | srp.ACK,
 		Segment: 0xffff, Ack: segment}, nil), peer)
@@ -473,7 +469,7 @@ func (p *Service) receive(packet []byte, peer netip.AddrPort) {
 		return
 	}
 	if err := p.message(log, peer, s, h, packet[srp.HeaderSize:srp.HeaderSize+int(h.Size)], sourceIP); err != nil {
-		log.Info("host message rejected", "room", roomID(s), "reason", err.Error())
+		log.Debug("host message rejected", "room", roomID(s), "reason", err.Error())
 	}
 }
 
@@ -515,6 +511,11 @@ func (p *Service) message(log *slog.Logger, peer netip.AddrPort, s *session, h s
 			log.Info("host login rejected", "user", fields[0].Text, "room", id, "reason", "no-handoff")
 			return nil
 		}
+		if s.room != nil && s.room.ID != id {
+			// FIN, expiry and shutdown release only the bound room.
+			log.Info("host login rejected", "user", fields[0].Text, "room", id, "reason", "room-change")
+			return nil
+		}
 		var room *lobby.Room
 		if idErr == nil {
 			room = p.rooms.Activate(id, owner, sourceIP)
@@ -524,6 +525,7 @@ func (p *Service) message(log *slog.Logger, peer netip.AddrPort, s *session, h s
 			return nil
 		}
 		p.handoffs.Take(sourceIP, owner)
+		p.retireSessions(room, peer)
 		s.room = room
 		response, err := gsFrame([]gs.Value{gs.S("210"), gs.L(gs.S("1"), gs.S(strconv.Itoa(room.ID)))},
 			header.Priority, 0x26, header.Receiver, header.Sender)

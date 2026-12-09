@@ -23,12 +23,12 @@ the room, so without `Members` nobody receives them.
 
 | Entry point | Called when | Behavior | Reply / push |
 | --- | --- | --- | --- |
-| `Results` | `d1` 30 whose first value is the match ID (lobby dispatch row 9) | Only the room's owner reports (others: ignored, no reply). A match ID other than the room's current match is acknowledged and ignored. Entries (`values[2:]`) for players not in the room since the match started are dropped. With a ladder, `Ladder.Provisional` (lock released) checks them. A ladder or event error is acknowledged and the results are not kept. Otherwise, with a ladder, the result is kept as the match's unrecorded result. | ack `["38", ["30", [match ID]]]`; then `Codec.MatchResultsEvent(matchID, entries, mode, changes)` to every member in the room when non-nil |
+| `Results` | `d1` 30 whose first value is the match ID (lobby dispatch row 9) | Only the room's owner reports (others: ignored, no reply). A match ID other than the room's current match is acknowledged and ignored. Entries (`values[2:]`) for players not in the room since the match started are dropped. `Codec.MatchResultsEvent(..., nil)` validates them first: a codec error is acknowledged and the results are not kept (an earlier kept result stays). With a ladder, `Ladder.Provisional` (lock released) then checks them; its error is a storage failure that drops the kept result and closes the owner. Otherwise, with a ladder, the result is kept as the match's unrecorded result. | ack `["38", ["30", [match ID]]]`; then `Codec.MatchResultsEvent(matchID, entries, mode, changes)` to every member in the room when non-nil |
 | `RoundStarted` | after an accepted room update 17 from the owner | drops the room's unfinished match, allocates the next match ID (from 1), remembers `values[1]` as its mode when present, records the room's members as eligible | `Codec.MatchStartedEvent(room, matchID)` to every member in the room; an error closes the owner |
 | `NoticeCompleted` | after a room notice whose `RoomNoticeReply` was sent | only for subtype 45, from the room's owner, with a ladder: the match is forgotten first, then `Ladder.Record` (lock released) stores the kept result with its mode, so a storage error loses that result | `MatchResultsEvent(..., changes)` to every member in the room; an error closes the owner |
 
-A connection is never closed by `Results`; errors from the other two close the
-owner's connection, as the Python hooks raised. Bounds: at most 1,024
+`Results` closes the owner's connection only on a `Provisional` storage failure;
+errors from the other two close it too, as the Python hooks raised. Bounds: at most 1,024
 remembered modes and 256 unrecorded results (oldest dropped first).
 
 ## Configuration
@@ -49,7 +49,7 @@ No environment settings.
 | Hook | Used for |
 | --- | --- |
 | `MatchStartedEvent(room, matchID)` | push when a round starts |
-| `MatchResultsEvent(matchID, entries, mode, changes)` | push for accepted results (`changes` from `Provisional`, or nil without a ladder) and for the recorded finish (`changes` from `Record`); an error rejects the results |
+| `MatchResultsEvent(matchID, entries, mode, changes)` | validation (called first with nil `changes`), the push for accepted results (`changes` from `Provisional`, or nil without a ladder) and for the recorded finish (`changes` from `Record`); an error rejects the results. A ladder's `Provisional` must check no more strictly than its codec |
 
 `match.Ladder` (`game.Ladder` satisfies it): `Provisional(ctx, entries, mode)`
 validates a mid-round report and returns rating changes without storing;

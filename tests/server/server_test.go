@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -30,9 +31,9 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
 )
 
-// freePorts reserves n loopback ports free for both TCP and UDP (router and
-// NAT listeners also use UDP), releasing them when it returns.
-func freePorts(t *testing.T, n int) []int {
+// freePorts reserves n loopback ports outside exclude, free for TCP and UDP
+// (router and NAT listeners also use UDP), releasing them when it returns.
+func freePorts(t *testing.T, n int, exclude ...int) []int {
 	t.Helper()
 	var ports []int
 	var closers []io.Closer
@@ -46,6 +47,10 @@ func freePorts(t *testing.T, n int) []int {
 			ln, err := net.Listen("tcp4", "127.0.0.1:0")
 			require.NoError(t, err)
 			port := ln.Addr().(*net.TCPAddr).Port
+			if slices.Contains(exclude, port) {
+				closers = append(closers, ln) // held, so the next probe gets another port
+				continue
+			}
 			udp, err := net.ListenPacket("udp4", "127.0.0.1:"+strconv.Itoa(port))
 			if err != nil {
 				ln.Close()

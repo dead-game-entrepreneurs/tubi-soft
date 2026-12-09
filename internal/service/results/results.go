@@ -36,6 +36,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
@@ -157,10 +158,10 @@ func LoadGrants(path string) ([]Grant, error) {
 	return grants, nil
 }
 
-// readLimited reads a regular file (symlinks followed) of at most limit bytes,
-// bounding the read itself rather than trusting an earlier Stat.
+// readLimited reads a regular file (symlinks followed) of at most limit bytes;
+// O_NONBLOCK keeps a FIFO from blocking the open before the regular-file check.
 func readLimited(path string, limit int64, what string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -231,20 +232,37 @@ func (h *Handler) Serve(ctx context.Context, listener net.Listener) error {
 	defer stop()
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	var backoff time.Duration
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
+			if temporary(err) {
+				backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(backoff):
+				}
 				continue
 			}
 			return err
 		}
+		backoff = 0
 		wg.Go(func() { h.ServeConn(ctx, conn) })
 	}
+}
+
+// temporary matches accept errors that a later Accept may not repeat, such
+// as running out of file descriptors (EMFILE).
+func temporary(err error) bool {
+	var t interface {
+		Temporary() bool
+		Timeout() bool
+	}
+	return errors.As(err, &t) && (t.Temporary() || t.Timeout())
 }
 
 type outcome struct {

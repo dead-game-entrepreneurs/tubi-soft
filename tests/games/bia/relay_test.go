@@ -12,6 +12,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
 )
 
@@ -113,7 +114,7 @@ func TestRelayCodecMemberEvents(t *testing.T) {
 	_, _, ok = c.MemberEvent(relay.HostChannel, event)
 	require.False(t, ok, "host-channel event recognized")
 
-	shared := gs.L(event[1].Items...)
+	shown := servicetest.Show(event)
 	// Other members appear at the relay, in both addresses and their record.
 	viewed := c.ViewMemberEvent(relay.LobbyChannel, event,
 		relay.View{Relay: netip.MustParseAddrPort("203.0.113.9:32301"), Real: netip.MustParseAddr("198.51.100.7")})
@@ -129,7 +130,7 @@ func TestRelayCodecMemberEvents(t *testing.T) {
 	titletest.RequireValues(t, []gs.Value{gs.S("50"), gs.L(gs.S("Fixture"), gs.S("0"), gs.S("-1000"),
 		gs.S("198.51.100.7"), gs.S("203.0.113.77"), gs.B([]byte{7, 100, 51, 198, 0x2d, 0x7e, 0, 0, 0xa1, 0xa2, 0xa3, 0xa4}),
 		gs.S("0"))}, viewed, "self view")
-	titletest.RequireValue(t, shared, event[1], "shared event modified")
+	require.Equal(t, shown, servicetest.Show(event), "shared event modified")
 	// The self event a parent join sends carries no data and stays as is.
 	member.Info = nil
 	empty, _ := codec(h).LobbyMemberEvent(member)

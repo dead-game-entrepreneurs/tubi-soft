@@ -146,8 +146,6 @@ func TestTCPConfirmationAndSameRoomRequiredThenOpaqueBidirectional(t *testing.T)
 	hp := a.admitted(a.host, 41000)
 	mapped, _ := a.proof(a.guest, 42000)
 	gp := int(mapped.Port())
-	a.forward(hp, "unconfirmed", a.guest, 42000)
-	require.Empty(t, a.sinks[gp].sent, "unconfirmed source forwarded")
 	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
 	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
 	require.NoError(t, err)
@@ -181,6 +179,32 @@ func TestTCPConfirmationAndSameRoomRequiredThenOpaqueBidirectional(t *testing.T)
 	a.guest.Group = "1"
 	a.forward(hp, "after leave", a.guest, 42000)
 	require.Len(t, a.sinks[gp].sent, 1, "forwarded after leaving the room")
+}
+
+func TestUnconfirmedSourceIsNeitherForwardedNorQueued(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	mapped, _ := a.proof(a.guest, 42000)
+	gp := int(mapped.Port())
+	room := a.roomFor(a.host, a.host, a.guest)
+	require.NoError(t, a.relay.Room(room))
+	a.forward(gp, "permit", a.host, 41000) // dropped: the guest's lease is unconfirmed
+	a.forward(hp, "unconfirmed", a.guest, 42000)
+	require.True(t, a.nothingSent(), "unconfirmed source forwarded")
+
+	a.guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(a.guest), a.guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	require.True(t, a.nothingSent(), "released before the reverse path opened")
+	a.forward(hp, "fresh", a.guest, 42000)
+	s := a.sinks[gp].sent
+	require.Len(t, s, 1, "guest socket sent %v", s)
+	require.Equal(t, "fresh", string(s[0].packet), "an unconfirmed datagram was released")
+	require.Equal(t, endpoint(a.host.Address, 41000), s[0].peer)
+	s = a.sinks[hp].sent
+	require.Len(t, s, 1, "host socket sent %v", s)
+	require.Equal(t, "permit", string(s[0].packet))
 }
 
 func TestSpoofedClaimSameNATCannotReplaceConfirmedMapping(t *testing.T) {
@@ -278,6 +302,7 @@ func TestRoomRemovalSizeRateExpiryAndDisconnectCleanup(t *testing.T) {
 	room := a.roomFor(a.host, a.host, a.guest)
 	a.forward(gp, "permit", a.host, 41000)
 	a.relay.Forward(hp, make([]byte, relay.MaxPacket+1), endpoint(a.guest.Address, 42000))
+	require.True(t, a.nothingSent(), "oversized datagram forwarded")
 	for i := 0; i < relay.PacketsPerSecond+5; i++ {
 		a.forward(hp, "game", a.guest, 42000)
 	}

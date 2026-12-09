@@ -87,6 +87,13 @@ var recorded = []struct{ request, status, body string }{
 	{"GET //[192.0.2.4]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "", ""},
 	{"GET //[::1]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "HTTP/1.0 200 OK", "ok\x0a"},
 	{"GET //[v1.x]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "HTTP/1.0 200 OK", "ok\x0a"},
+	{"GET //[::1]suffix/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "", ""},
+	{"GET //x[::1]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "", ""},
+	{"GET //[::1]]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "", ""},
+	{"GET //[x]@h/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "", ""},
+	{"GET //[::1]:80/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "HTTP/1.0 200 OK", "ok\x0a"},
+	{"GET //u@[::1]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "HTTP/1.0 200 OK", "ok\x0a"},
+	{"GET //u[@[::1]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "HTTP/1.0 200 OK", "ok\x0a"},
 	{"GET //[vz]/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "", ""},
 	{"GET \x01/healthz HTTP/1.0\x0d\x0a\x0d\x0a", "HTTP/1.0 200 OK", "ok\x0a"},
 	{"GET /heal\x09thz HTTP/1.0\x0d\x0a\x0d\x0a", "HTTP/1.0 200 OK", "ok\x0a"},
@@ -176,5 +183,28 @@ func TestServeStopsWithContext(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "Serve did not return")
+	}
+}
+
+func TestServeClosesStalledRequestsOnShutdown(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- gsconnect.New(products, nil).Serve(ctx, ln) }()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.Write([]byte("GET /healthz HTTP/1.0\r\n")) // no blank line: the head never ends
+	require.NoError(t, err)
+	// Accept is in arrival order, so an answered later request means it was accepted.
+	require.Contains(t, string(exchange(t, ln.Addr().String(), []byte("GET /healthz HTTP/1.0\r\n\r\n"))), "200 OK")
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second): // well under the 10-second read deadline
+		require.FailNow(t, "Serve waited for a stalled request")
 	}
 }

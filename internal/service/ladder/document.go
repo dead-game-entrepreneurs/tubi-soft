@@ -10,10 +10,8 @@ import (
 	"unicode/utf8"
 )
 
-// Decode parses a JSON result document strictly, as the Python results API's
-// decode_document did: valid UTF-8, exactly one value, no duplicate object
-// fields at any depth, and no non-finite numbers. Objects decode to
-// map[string]any, arrays to []any and numbers to json.Number.
+// Decode parses a JSON result document strictly into map[string]any, []any
+// and json.Number (docs/services/ladder.md#report-validation-ladder).
 func Decode(raw []byte) (any, error) {
 	if !utf8.Valid(raw) {
 		return nil, invalid("result document is not UTF-8")
@@ -122,9 +120,8 @@ func decodeValue(dec *json.Decoder) (any, error) {
 	}
 }
 
-// integer is Python's type(value) is int for a decoded JSON value: a number
-// written without fraction or exponent. Values beyond int64 report out of
-// range, which every caller rejects.
+// integer is Python's type(value) is int (no fraction or exponent); inRange
+// is false beyond int64 (docs/services/ladder.md#report-validation-ladder).
 func integer(value any) (n int64, isInt, inRange bool) {
 	num, ok := value.(json.Number)
 	if !ok || strings.ContainsAny(string(num), ".eE") {

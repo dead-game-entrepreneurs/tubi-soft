@@ -19,6 +19,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/chat"
+	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/friends"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/gsconnect"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/nat"
@@ -44,7 +45,10 @@ type Options struct {
 }
 
 // accessAdapter exposes app.AccessPolicy to services that key by IP string.
-type accessAdapter struct{ p *app.AccessPolicy }
+type accessAdapter struct {
+	p       *app.AccessPolicy
+	refused *refusals
+}
 
 func (a accessAdapter) AllowAuthentication(ip string) bool {
 	addr, err := netip.ParseAddr(ip)
@@ -53,22 +57,73 @@ func (a accessAdapter) AllowAuthentication(ip string) bool {
 
 func (a accessAdapter) HashSlot(ctx context.Context) (func(), error) { return a.p.AcquireHash(ctx) }
 
-func (a accessAdapter) Acquire(ip string) bool {
-	addr, err := netip.ParseAddr(ip)
-	return err == nil && a.p.Acquire(addr)
-}
-
 func (a accessAdapter) Release(ip string) {
 	if addr, err := netip.ParseAddr(ip); err == nil {
 		a.p.Release(addr)
 	}
 }
 
-func (a accessAdapter) admit(ip string) (func(), bool) {
-	if !a.Acquire(ip) {
+// listener returns the adapter for one listener, which logs its refusals.
+func (a accessAdapter) listener(log *slog.Logger, name string) listenerAccess {
+	return listenerAccess{a, log, name}
+}
+
+// listenerAccess admits one listener's connections and warns about refusals.
+type listenerAccess struct {
+	accessAdapter
+	log  *slog.Logger
+	name string
+}
+
+func (l listenerAccess) Acquire(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err == nil {
+		err = l.p.Acquire(addr)
+	}
+	if err != nil {
+		l.refused.warn(l.log, ip, l.name, err)
+	}
+	return err == nil
+}
+
+func (l listenerAccess) admit(ip string) (func(), bool) {
+	if !l.Acquire(ip) {
 		return nil, false
 	}
-	return func() { a.Release(ip) }, true
+	return func() { l.Release(ip) }, true
+}
+
+const (
+	refusalInterval = time.Minute
+	refusalTable    = 2048
+)
+
+// refusals rate-limits refused-connection warnings to one per IP per minute,
+// tracking at most 2048 addresses, so a connection flood cannot spam the log.
+type refusals struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (r *refusals) warn(log *slog.Logger, ip, listener string, reason error) {
+	now := time.Now()
+	r.mu.Lock()
+	if _, seen := r.last[ip]; !seen && len(r.last) >= refusalTable {
+		for key, t := range r.last {
+			if now.Sub(t) >= refusalInterval {
+				delete(r.last, key)
+			}
+		}
+	}
+	t, seen := r.last[ip]
+	quiet := seen && now.Sub(t) < refusalInterval || !seen && len(r.last) >= refusalTable
+	if !quiet {
+		r.last[ip] = now
+	}
+	r.mu.Unlock()
+	if !quiet {
+		log.Warn("connection refused", "ip", ip, "listener", listener, "reason", reason.Error())
+	}
 }
 
 type task struct {
@@ -82,6 +137,8 @@ type process struct {
 	tasks   []task
 	closers []func()
 	shared  *ladder.Ladder
+	// friendLists is the friends-list cache every title on the store shares.
+	friendLists *friends.Lists
 }
 
 // listenTCP binds a TCP listener for the named service and logs it to log.
@@ -120,7 +177,8 @@ func (p *process) sharedLadder() (*ladder.Ladder, error) {
 
 // Run binds every listener, then serves until ctx ends or a service fails.
 func Run(ctx context.Context, o Options) error {
-	p := &process{o: o, access: accessAdapter{app.NewAccessPolicy(o.Config.AllowedCIDRs)}}
+	access := accessAdapter{app.NewAccessPolicy(o.Config.AllowedCIDRs), &refusals{last: map[string]time.Time{}}}
+	p := &process{o: o, access: access, friendLists: friends.NewLists()}
 	defer func() {
 		for i := len(p.closers) - 1; i >= 0; i-- {
 			p.closers[i]()
@@ -193,6 +251,9 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
+	if svcs.Friends != nil {
+		svcs.Friends.Lists = p.friendLists
+	}
 	rt := service.NewRuntime(&info, p.o.Store, log)
 	rt.WaitHost, rt.WaitPort = advertise, binding.RouterPort
 	rt.Access, rt.Timeout = p.access, SessionTimeout
@@ -217,7 +278,7 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 		if err != nil {
 			return nil, err
 		}
-		server := chat.New(rt, tr.Friends, p.access)
+		server := chat.New(rt, tr.Friends, p.access.listener(log, "chat"))
 		p.tasks = append(p.tasks, task{info.Slug + " chat", func(ctx context.Context) error { return server.Serve(ctx, ln) }})
 	}
 	if tr.Lobby != nil && tr.Lobby.HasDedicated() {
@@ -244,9 +305,10 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 		return nil, err
 	}
 	discovery := nat.New(nat.Options{Allowed: cfg.AllowedCIDRs, BigEndian: svcs.NATBigEndian, Mapper: mapper}, log)
+	router, launcher := p.access.listener(log, "router"), p.access.listener(log, "launcher")
 	p.tasks = append(p.tasks,
-		task{info.Slug + " router", func(ctx context.Context) error { return rt.Serve(ctx, routerLn, p.access.admit) }},
-		task{info.Slug + " launcher", func(ctx context.Context) error { return rt.Serve(ctx, launcherLn, p.access.admit) }},
+		task{info.Slug + " router", func(ctx context.Context) error { return rt.Serve(ctx, routerLn, router.admit) }},
+		task{info.Slug + " launcher", func(ctx context.Context) error { return rt.Serve(ctx, launcherLn, launcher.admit) }},
 		task{info.Slug + " host channel", func(ctx context.Context) error { return tr.HostChannel.Serve(ctx, hostUDP) }},
 		task{info.Slug + " NAT", func(ctx context.Context) error { return discovery.Serve(ctx, natUDP) }},
 	)
@@ -266,7 +328,7 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 func (p *process) relay(ctx context.Context, log *slog.Logger, binding app.Binding, conn title.Connectivity,
 	tr *title.Runtime) (nat.Mapper, error) {
 	cfg := p.o.Config
-	mode, fallback, err := conn.Mode(binding.Info.Slug, binding.RelayMode)
+	mode, placeholder, err := conn.Mode(binding.Info.Slug, binding.RelayMode)
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +337,7 @@ func (p *process) relay(ctx context.Context, log *slog.Logger, binding app.Bindi
 	case mode == "":
 		log.Info("connectivity", "mode", "dedicated")
 		return nil, nil
-	case fallback:
+	case placeholder:
 		log.Warn("relay disabled; players behind NAT may be unable to host", "mode", string(mode),
 			"relay_ports", pool, "reason", relay.Implemented(conn.Relay).Error())
 		return nil, nil

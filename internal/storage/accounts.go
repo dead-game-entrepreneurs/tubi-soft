@@ -58,15 +58,8 @@ func ValidCountry(code string) bool {
 	return true
 }
 
-// fold is Fold: x/text full case folding, except for the code points where it
-// differs from CPython 3.14's str.casefold() (checked over every code point):
-//   - Cherokee capitals U+13A0..U+13F5. Unicode folds Cherokee to the capitals,
-//     which Python leaves alone; x/text lowercases them instead.
-//   - Letters new in Unicode 17 (U+A7CE, U+A7D2, U+A7D4, U+16EA0..U+16EB8),
-//     unassigned in Python's Unicode 16 tables and so never folded there.
-//
-// Case folding maps each code point on its own, so the remaining text can be
-// folded in pieces around them.
+// fold is Fold: x/text full case folding per code point, except keepCase's,
+// where CPython 3.13's casefold differs (tests/storage/fold_test.go).
 func fold(s string) string {
 	if !strings.ContainsFunc(s, keepCase) {
 		return cases.Fold().String(s)
@@ -86,9 +79,18 @@ func fold(s string) string {
 	return b.String()
 }
 
+// keepCase: Cherokee capitals, which Python leaves as is but x/text lowercases,
+// and cased letters added in Unicode 16 and 17, unassigned in Python 3.13.
 func keepCase(r rune) bool {
-	return r >= 0x13A0 && r <= 0x13F5 || r == 0xA7CE || r == 0xA7D2 || r == 0xA7D4 ||
-		r >= 0x16EA0 && r <= 0x16EB8
+	switch {
+	case r >= 0x13A0 && r <= 0x13F5, r >= 0x10D50 && r <= 0x10D65, r >= 0x16EA0 && r <= 0x16EB8:
+		return true
+	}
+	switch r {
+	case 0x1C89, 0xA7CB, 0xA7CC, 0xA7CE, 0xA7D2, 0xA7D4, 0xA7DA, 0xA7DC:
+		return true
+	}
+	return false
 }
 
 func runeLen(s string) int { return utf8.RuneCountInString(s) }

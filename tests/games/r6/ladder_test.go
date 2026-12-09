@@ -348,6 +348,13 @@ func TestRankingQueriesReadTheStoredLadder(t *testing.T) {
 		}
 		browse := setLadder(rankingQuery(10, "3"), "0")
 		require.Len(t, table(t, h, browse)[1].Items[3].Items, 2, "browse rows")
+		// Windows take any Unicode decimal digits, as Python's isdecimal did; offsets saturate.
+		window := setSelection(setLadder(rankingQuery(13, "3", "ALIAS"), "3"), "0", "\u0661")
+		require.Equal(t, [][]string{{"LadderOne"}}, rowPrefixes(table(t, h, window), 1), "Unicode window")
+		for _, bad := range [][]string{{"4294967295", "1"}, {"99999999999999999999", "1"}, {"0", "1x"}} {
+			titletest.RequireValues(t, []gs.Value{gs.S("1"), gs.L(gs.S("13"), gs.S("0"), gs.L(), gs.L())},
+				table(t, h, setSelection(window, bad...)), "window %q", bad)
+		}
 		// Empty ladders and unranked players keep the empty form.
 		empty := rankingQuery(8, "3", "ALIAS", "GLOBAL_RANK", "RATING")
 		titletest.RequireValues(t, []gs.Value{gs.S("1"), gs.L(gs.S("8"), gs.S("0"), gs.L(), gs.L())}, table(t, h, empty))

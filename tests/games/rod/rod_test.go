@@ -417,6 +417,10 @@ func TestOwnerUpdateAndMatchReplyShapes(t *testing.T) {
 	titletest.RequireValues(t, game.Strs(rid), got)
 	require.Equal(t, "8888", room.GamePort)
 	require.Equal(t, "198.51.100.8", room.LocalIP)
+	// Guests dial the session record's port, so operation 33 writes it there too.
+	port, err := rod.SessionPort(room.Info)
+	require.NoError(t, err)
+	require.Equal(t, 8888, port, "session port")
 	_, err = c.RoomUpdate(room, 33, []gs.Value{gs.S(rid), gs.B(nil), gs.S("0"), gs.S("192.0.2.100")})
 	require.NoError(t, err)
 	require.Equal(t, "8888", room.GamePort, "endpoint changed")

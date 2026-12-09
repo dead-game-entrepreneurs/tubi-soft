@@ -13,7 +13,8 @@ import (
 	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
 )
 
-// foldVectors were produced by CPython 3.14 (Unicode 16.0) str.casefold().
+// foldVectors match CPython 3.13 (Unicode 15.1) str.casefold(), the deployed
+// Python service's account keys.
 var foldVectors = []struct{ in, want string }{
 	{"ExampleOne", "exampleone"},         // ExampleOne
 	{"MiXeD_Case-123", "mixed_case-123"}, // MiXeD_Case-123
@@ -67,6 +68,7 @@ var foldVectors = []struct{ in, want string }{
 	{"\ua7b4", "\ua7b5"},                                           // Ꞵ
 	{"\ua7b5", "\ua7b5"},                                           // ꞵ
 	{"\U00016e40", "\U00016e60"},                                   // 𖹀
+	{"\u1c89", "\u1c89"},                                           // Unicode 16; Python 3.14 folds it to U+1C8A
 }
 
 func TestFoldMatchesPythonCasefold(t *testing.T) {
@@ -75,15 +77,14 @@ func TestFoldMatchesPythonCasefold(t *testing.T) {
 	}
 }
 
-// Mixed strings: Cherokee capitals and Unicode 17 letters, which Fold keeps
-// as Python does, next to text that folds normally; Unicode 16 additions,
-// which both fold.
+// Mixed strings: Cherokee capitals and Unicode 16 and 17 letters, which Fold
+// keeps as Python 3.13 does, next to text that folds normally.
 var mixedFoldVectors = []struct{ in, want string }{
 	{"\u13e3\uab83\uab70 Stra\u00dfe", "\u13e3\u13b3\u13a0 strasse"},
 	{"\u13e3\u13b3\u13a9_\u03a3\u0391\u03a3", "\u13e3\u13b3\u13a9_\u03c3\u03b1\u03c3"},
 	{"\uab70\u13f8\u0130", "\u13a0\u13f0i\u0307"},
 	{"x\ua7ceY\U00016ea0Z", "x\ua7cey\U00016ea0z"},
-	{"\u1c89\ua7cb\ua7dc\U00010d50", "\u1c8a\u0264\u019b\U00010d70"},
+	{"\u1c89A\ua7cbB\ua7dc\U00010d50", "\u1c89a\ua7cbb\ua7dc\U00010d50"},
 }
 
 func TestFoldMixedScripts(t *testing.T) {
@@ -93,7 +94,7 @@ func TestFoldMixedScripts(t *testing.T) {
 }
 
 // TestFoldEveryCodePoint compares Fold with Python over every code point when
-// TUBISOFT_CASEFOLD_TABLE names a table made by:
+// TUBISOFT_CASEFOLD_TABLE names a table made by Python 3.13 (Unicode 15.1):
 //
 //	python3 -c 'import sys
 //	for cp in range(0x110000):

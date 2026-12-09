@@ -159,6 +159,18 @@ func TestRemovedRoomEndsAttemptsWithoutAVerdict(t *testing.T) {
 	require.Empty(t, h.lines("direct attempt failed"))
 }
 
+func TestRoomRemovedPastTheDeadlineRecordsNoFailure(t *testing.T) {
+	h := newPolicyHarness(t)
+	removed, open := hostRoom(1, "Host", "192.0.2.10"), hostRoom(2, "Other", "192.0.2.11")
+	h.d.GuestJoined(guest(removed, "Guest", "198.51.100.20", ""))
+	h.d.GuestJoined(guest(open, "Guest", "198.51.100.30", ""))
+	h.advance(connectTimeout)
+	h.d.RoomRemoved(removed)
+	require.False(t, h.d.RouteRoom(hostRoom(3, "Host", "192.0.2.10")), "the removed room's owner was charged")
+	require.True(t, h.d.RouteRoom(open), "an active room's attempt did not expire")
+	require.Equal(t, []*lobby.Room{open}, h.d.takeFlipped())
+}
+
 func TestFailureExpiresAfterItsTTL(t *testing.T) {
 	h := newPolicyHarness(t)
 	room := hostRoom(1, "Host", "192.0.2.10")
@@ -358,10 +370,32 @@ func TestSignalsArriveThroughLobbyTopics(t *testing.T) {
 	service.Publish(rt, lobby.GuestJoined, guest(room, "Other", "198.51.100.30", ""))
 	service.Publish(rt, lobby.GuestLeft, guest(room, "Other", "198.51.100.30", "left"))
 	require.True(t, h.d.RouteRoom(room))
-	require.Equal(t, 6, after, "the relay's hook after each signal")
+	require.Equal(t, 9, after, "the relay's hook after each signal, and before each join")
 
 	stop()
 	other := hostRoom(2, "Quiet", "192.0.2.12")
 	service.Publish(rt, lobby.GuestJoined, guest(other, "Guest", "198.51.100.20", ""))
 	require.Empty(t, h.d.open, "delivered after unsubscribing")
+}
+
+// A join after a failed attempt's deadline but before the sweep sees the flip
+// first, so the new guest is routed like the room it is told to dial.
+func TestJoinAppliesADueFlipFirst(t *testing.T) {
+	h := newPolicyHarness(t)
+	rt := service.NewRuntime(&game.Info{Product: "TEST"}, nil, slog.New(slog.DiscardHandler))
+	stop := subscribe(rt, h.d, func() {
+		for _, room := range h.d.takeFlipped() {
+			room.PublicAddress = "203.0.113.9" // Relay.Room rewrote it.
+		}
+	})
+	defer stop()
+	room := hostRoom(1, "Host", "192.0.2.10")
+	service.Publish(rt, lobby.GuestJoined, guest(room, "Early", "198.51.100.20", ""))
+	h.advance(connectTimeout)
+	service.Publish(rt, lobby.GuestJoined, guest(room, "Late", "198.51.100.30", ""))
+	require.True(t, room.Relayed())
+	late := lobby.Peer{Key: "Late", Name: "Late", Address: "198.51.100.30", Room: room}
+	early := lobby.Peer{Key: "Early", Name: "Early", Address: "198.51.100.20", Room: room}
+	require.True(t, h.d.RoutePlayer(late), "a guest that joined the relayed room")
+	require.False(t, h.d.RoutePlayer(early), "a guest that joined while direct")
 }

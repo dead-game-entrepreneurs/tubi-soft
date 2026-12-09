@@ -28,7 +28,7 @@ closes it.
 
 | Type | Taken when | Reply | Side effects |
 | --- | --- | --- | --- |
-| `4e` friends login | `[bin4, bin4]` | `26 [bin 4e]`; with Full, then one `4a` friend record per stored friend | Full: registers the friends channel before replying (so a message sent right after the reply is deliverable), binds it to the account it signed in under, remembers the list (re-read if a friend add or remove landed during the read), pushes this player's presence to watchers. Marks the connection logged in. |
+| `4e` friends login | `[bin4, bin4]` | `26 [bin 4e]`; with Full, then one `4a` friend record per stored friend | Full: registers the friends channel before replying (so a message sent right after the reply is deliverable), binds it to the account it signed in under, remembers the list (read in turn with the account's friend adds and removes, so none is missed), pushes this player's presence to watchers. Marks the connection logged in. |
 | `54` ignore list | empty, logged in | `26 [bin 54]`; with Full, then one `55 [name]` per stored ignore | |
 | `5c` friends disconnect | empty | none | ends the friends channel (see close hook); the sign-in stays |
 | `13` player info | one string | own name: `26 [bin 13, [id, name, "", "", country, "", ""]]` (country only with Full). Another name (Full only): the same for a lobby member or stored account, or `27 [bin 13, [bin4 0]]` | |
@@ -54,6 +54,7 @@ channel; else 1 (offline). Pushes go from module 1 to module 4.
 | `ProfileCountryUpdate` | encrypted `62` is R6's personal-info update (country stored) |
 | `PlayerInfoID func(name) string` | field 0 of player info; nil uses the name (EiB's IRC nick) |
 | `Presence func(inRoom bool) (status int, product string)` | a lobby member's status; nil is 9 and the title's product in a room, 0 and `""` in the parent lobby |
+| `Lists *friends.Lists` | the friends-list cache; `internal/server` creates one per process and gives it to every title; nil gives the title its own |
 
 No environment settings.
 
@@ -70,7 +71,7 @@ defaults given.
 | provides | `IsFriend(owner, target)` (`lobby.Friends`, operation 106), `SignedIn(user, address)` and `PlayerInfoID(name)` ([chat](chat.md)) |
 | publishes | `friends.SignedOut` (case-folded account) when a channel ends |
 | subscribes | `lobby.MemberChanged`: an announced member joining, moving, updating or leaving pushes its new record to watchers (Full) |
-| per-session state | the logged-in flag (`service.State` key `friends`); service-wide maps of channels and watcher lists |
+| per-session state | the logged-in flag (`service.State` key `friends`); service-wide map of channels; friends lists (watcher lists) are cached in the `Options.Lists` cache (one per process, shared by every title), kept while any title holds the account's friends channel. An account's list reads and writes run one at a time with their cache update, in storage commit order |
 | close hook | if this session still holds its account's channel: forget the channel and list, publish `SignedOut`, push the offline presence. Runs before the lobby's. A reauthentication to another account does the same for the former account (reason `identity-changed`) on the connection's next friends message or at close; until then the former channel receives no messages or presence. |
 
 ## Titles using it

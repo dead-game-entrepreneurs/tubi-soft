@@ -1,9 +1,5 @@
-// Package lobby is the Lobby server: parent lobbies (the game's directory),
-// hosted and dedicated rooms, membership and joins. It owns 0xd2 (lobby
-// server login), 0xd1 (lobby operations) and the launcher's 0xd5/0xd9 room
-// registration. Titles supply a Codec for their record layouts and choose
-// behaviors through Options; match results, host channels, relays and the
-// friends directory plug in through small interfaces.
+// Package lobby is the Lobby server: parent lobbies, hosted and dedicated rooms, membership and
+// joins (0xd2, 0xd1 and the launcher's 0xd5/0xd9). See docs/services/lobby.md.
 package lobby
 
 import (
@@ -158,11 +154,8 @@ type Options struct {
 	RoomNoticeSubtypes []int
 	// Dedicated, when set, is polled for a dedicated server room.
 	Dedicated func() *Dedicated
-	// IgnoreLateGameReports: a game-connected (34) or game-transition (70)
-	// report naming the client's last closed room, which raced that room's
-	// removal (a dedicated server expiring or restarting), is ignored without
-	// a reply and the lobby sign-in is kept, instead of closing the
-	// connection (GR2).
+	// IgnoreLateGameReports: a 34 or 70 naming the last closed room, which raced its removal, is
+	// ignored instead of closing (GR2). See docs/games/gr2/workers.md#join-and-lifetime.
 	IgnoreLateGameReports bool
 }
 
@@ -191,9 +184,8 @@ type Relay interface {
 
 // Peer is a signed-in player as a relay sees it (RelayPeers).
 type Peer struct {
-	// Key identifies the player's signed-in presence and is comparable: its
-	// *LobbyMember (or the *Room it hosts without being one) in a members
-	// title, else its Member, which all its connections and rooms share.
+	// Key is comparable: the player's *LobbyMember (or the *Room it hosts as a non-member) in a
+	// members title, else its Member, shared by all its connections and rooms.
 	Key           any
 	Name, Address string
 	// Room is the active room the player plays in (recorded as its member,
@@ -252,9 +244,8 @@ var (
 	GuestLeft = service.NewTopic[RoomGuest]("lobby.guest-left")
 )
 
-// Base implements every codec method with the Python base class's default.
-// Embed it, then call Bind with the outer codec so defaults that call other
-// hooks (LobbyRecord, LobbyPlayerUpdate) dispatch to overrides.
+// Base implements every codec method with the Python base class's default. Embed it and call
+// Bind with the outer codec so defaults that call other hooks reach its overrides.
 type Base struct {
 	Slug string
 	// BigEndianAddresses: player data addresses are host-order integers
@@ -343,10 +334,8 @@ func (b *Base) FriendLocation(*LobbyMember) ([]gs.Value, error) {
 	return nil, b.unsupported("friend joining")
 }
 
-// EndpointShape describes player data that starts with an IPv4 address and a
-// little-endian port, for logs: "address:port (kind)", where kind relates the
-// address to the connection's (peer, lan-N, emulated, loopback, unspecified
-// or other).
+// EndpointShape describes player data starting with an IPv4 address and LE port, for logs:
+// "address:port (kind)", kind being peer, lan-N, emulated, loopback, unspecified or other.
 func EndpointShape(record []byte, peerIP string, bigEndian bool) string {
 	if len(record) < 6 {
 		return "none"

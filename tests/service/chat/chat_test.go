@@ -293,25 +293,44 @@ func TestServeAppliesTheAccessPolicy(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ctx, listener) }()
+	// next bounds a wait on ch, failing early if Serve has already returned.
+	next := func(ch <-chan string, what string) string {
+		t.Helper()
+		select {
+		case ip := <-ch:
+			return ip
+		case err := <-served:
+			require.FailNow(t, "Serve returned", "waiting for %s: %v", what, err)
+		case <-time.After(3 * time.Second):
+			require.FailNow(t, "timed out", "waiting for %s", what)
+		}
+		return ""
+	}
 	// A refused address is closed without a release.
 	conn, err := net.Dial("tcp4", listener.Addr().String())
 	require.NoError(t, err)
-	require.Equal(t, "127.0.0.1", <-access.acquired)
+	t.Cleanup(func() { conn.Close() })
+	require.Equal(t, "127.0.0.1", next(access.acquired, "the refused Acquire"))
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	_, err = conn.Read(make([]byte, 1))
 	require.ErrorIs(t, err, io.EOF, "refused connection")
-	conn.Close()
 	access.allow.Store(true)
-	conn, err = net.Dial("tcp4", listener.Addr().String())
+	admitted, err := net.Dial("tcp4", listener.Addr().String())
 	require.NoError(t, err)
-	<-access.acquired
-	conn.Write(chatPacket(t, "QUIT"))
-	require.Equal(t, "127.0.0.1", <-access.released)
-	conn.Close()
+	t.Cleanup(func() { admitted.Close() })
+	next(access.acquired, "the admitted Acquire")
+	admitted.Write(chatPacket(t, "QUIT"))
+	require.Equal(t, "127.0.0.1", next(access.released, "the Release"))
 	cancel()
-	require.ErrorIs(t, <-served, context.Canceled, "serve")
+	select {
+	case err := <-served:
+		require.ErrorIs(t, err, context.Canceled, "serve")
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "Serve did not return after cancellation")
+	}
 }
 
 func TestServeReturnsAnAcceptFailureWhileAClientIsConnected(t *testing.T) {

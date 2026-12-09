@@ -40,7 +40,8 @@ once; header 8,192 bytes, body 1 to 65,536 bytes, 10 s read deadlines.
 
 ### Report validation (`ladder`)
 
-`ladder.Parse` decodes strictly (UTF-8, one value, no duplicate fields, no
+`ladder.Parse` decodes strictly (UTF-8, one value, no duplicate fields, integers
+without a fraction or exponent and within int64, no
 unpaired `\uD800`-`\uDFFF` escapes, no non-finite numbers) and normalizes. An
 account name folded by parsing may reach up to 3×128 characters when recorded,
 since folding can expand a character; typed reports keep the 128 limit:
@@ -54,8 +55,8 @@ since folding can expand a character; typed reports keep the 128 limit:
 | `players` | 1 to 16; unique slots 0-15; account or null (guest), case-folded, unique; team 2 or 3; eight counters (`kills`, `deaths`, `team_kills`, `suicides`, `shots`, `hits`, `play_ms`, `rounds_won`) each 0 to 2^31-1 |
 | `ranked` | ranked rounds need no guests and both teams present |
 
-The canonical JSON (byte-identical to Python's sorted, compact,
-ASCII-escaped dump) is stored with its SHA-256 digest, which makes retries
+The canonical JSON (byte-identical to Python's
+`json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=True)`) is stored with its SHA-256 digest, which makes retries
 idempotent. Boards (`Leaderboard`, `AccountStatistics`) count ranked rounds of
 one product and optional mode, ordered by team wins, kills, then fewest
 deaths; limit 1 to 100, offset up to 100,000.
@@ -71,7 +72,8 @@ deaths; limit 1 to 100, offset up to 100,000.
 The keyring is a JSON list of 1 to 32 objects with exactly `worker`,
 `key_file` and `products`. A relative `key_file` is relative to the keyring's
 directory; its content without surrounding whitespace is the secret (32 to 256
-printable ASCII bytes). Worker names and secrets must be unique. Secrets are
+printable ASCII bytes), and the whole file, whitespace included, is at most 256
+bytes. Worker names and secrets must be unique. Secrets are
 never formatted or logged.
 
 ## Title codec

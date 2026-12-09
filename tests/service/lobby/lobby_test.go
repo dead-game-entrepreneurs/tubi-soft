@@ -565,3 +565,98 @@ func TestHostedRoomJoinAndRemoval(t *testing.T) {
 }
 
 func registration2(ip string) []gs.Value { return lobbytest.XIIIRegistration("Example", "info", ip) }
+
+func TestGuestMovingRoomsTellsThePreviousHost(t *testing.T) {
+	h := newXIII(t)
+	host := &lobbytest.HostChannel{}
+	h.Lobby.AttachHostChannel(host)
+	first := activeRoom(t, h, "host", hostIP, lobbytest.XIIIRegistration("First", "info", hostIP))
+	second := activeRoom(t, h, "other", "192.0.2.9", lobbytest.XIIIRegistration("Second", "info", "192.0.2.9"))
+	guest := h.PlainLobbyLogin(guestIP, "guest")
+	guest.Send(0xd1, joinRequest(first, xiiiProduct)...)
+	expectLobby(guest, ok38("24", gs.L(gs.S(first.IDString()))))
+	guest.Receive()
+	guest.Send(0xd1, op("42", lobbytest.LE32(64508))...)
+	expectLobby(guest, ok38("42"))
+	guest.Receive() // GAME_STARTED
+	for range 2 {   // the second join of the same room sends no departure
+		guest.Send(0xd1, joinRequest(second, xiiiProduct)...)
+		expectLobby(guest, ok38("24", gs.L(gs.S(second.IDString()))))
+		guest.Receive()
+	}
+	calls := host.Calls()
+	require.Len(t, calls, 2, "calls %+v", calls)
+	require.True(t, calls[1].Left, "calls %+v", calls)
+	require.Same(t, first, calls[1].Room, "calls %+v", calls)
+	require.Equal(t, "guest", calls[1].Username, "calls %+v", calls)
+}
+
+func TestLobbyLoginKeepsTheConnectionsAccount(t *testing.T) {
+	h := newXIII(t)
+	guest := h.PlainLobbyLogin(guestIP, "guest")
+	h.Grant(guestIP, "other")
+	guest.Send(0xd2, strs("other", "1", "", "", "")...)
+	guest.ExpectClosed()
+	h.Locked(func() {
+		require.True(t, h.Handoffs.Valid(guestIP, "other"), "rejected login consumed the handoff")
+	})
+	// The same account may log in again.
+	again := h.PlainLobbyLogin(guestIP, "guest")
+	h.Grant(guestIP, "Guest")
+	again.Send(0xd2, strs("Guest", "1", "", "", "")...)
+	again.Expect(0x26, gs.S("210"), gs.L(gs.S("1")))
+}
+
+func TestLobbyCreatedTitlesRefuseLauncherRegistration(t *testing.T) {
+	h := lobbytest.New(t, lobbytest.MembersInfo, lobbytest.MembersOptions())
+	h.CreateAccount("host", "fixture-password")
+	launcher := h.Launcher(hostIP, "host", "fixture-password")
+	launcher.Expect(0x26, gs.B([]byte{0x66}), gs.L(gs.S("")))
+	launcher.Send(0xd5, lobbytest.MembersCreate("8")...)
+	launcher.ExpectClosed()
+	h.Locked(func() {
+		require.False(t, h.Handoffs.Valid(hostIP, "host"), "handoff granted")
+		require.Nil(t, h.Lobby.Activate(1000, "host", hostIP), "room registered")
+	})
+}
+
+// drain reads frames until none arrives for a short while.
+func drain(c *servicetest.Client) {
+	for {
+		if _, _, err := c.TryReceive(100 * time.Millisecond); err != nil {
+			return
+		}
+	}
+}
+
+func TestLateRoomReportForAClosedRoomKeepsTheCurrentRoom(t *testing.T) {
+	h := lobbytest.New(t, lobbytest.MembersInfo, lobbytest.MembersOptions())
+	host := func(ip, name string) *servicetest.Client {
+		c := h.PlainLobbyLogin(ip, name)
+		c.Send(0xd1, op("23", strs("1", "", "256")...)...)
+		c.Send(0xd1, op("12", lobbytest.MembersCreate("8")...)...)
+		drain(c)
+		return c
+	}
+	closing := host(hostIP, "ClosingHost")
+	host("192.0.2.9", "CurrentHost")
+	guest := h.PlainLobbyLogin(guestIP, "Guest")
+	guest.Send(0xd1, op("23", strs("1", "", "256")...)...)
+	guest.Send(0xd1, joinRequest(&lobby.Room{ID: 1000}, "1.0")...)
+	drain(guest)
+	drain(closing)
+	closing.Send(0xd1, op("8", gs.S("1000"))...)
+	expectLobby(closing, ok38("8", gs.L(gs.S("1000"))))
+	guest.Send(0xd1, joinRequest(&lobby.Room{ID: 1001}, "1.0")...)
+	drain(guest)
+	// A report queued for the closed room is ignored, not validated against the current one.
+	guest.Send(0xd1, op("34", gs.S("1000"))...)
+	guest.ExpectSilence(50 * time.Millisecond)
+	guest.Send(0xd1, op("45", gs.S("1001"))...)
+	expectLobby(guest, []gs.Value{gs.S("38"), gs.L(gs.S("45"), gs.L(gs.S("1001")))})
+	h.Locked(func() {
+		require.Nil(t, h.Lobby.ActiveRoom(1000), "closed room kept")
+		require.Contains(t, h.Lobby.ActiveRoom(1001).Members, lobby.Member{IP: guestIP, User: "guest"},
+			"guest left its current room")
+	})
+}

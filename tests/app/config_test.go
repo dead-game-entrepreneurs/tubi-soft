@@ -82,7 +82,7 @@ func TestPublicBetaDefaults(t *testing.T) {
 	c := mustLoad(t, base())
 	policy := app.NewAccessPolicy(c.AllowedCIDRs)
 	for _, ip := range []string{"198.51.100.22", "203.0.113.32"} {
-		assert.True(t, policy.Acquire(netip.MustParseAddr(ip)), "%s was refused", ip)
+		assert.NoError(t, policy.Acquire(netip.MustParseAddr(ip)), "%s was refused", ip)
 	}
 	want := app.Config{
 		AdvertiseIP:      netip.MustParseAddr("192.0.2.10"),

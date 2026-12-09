@@ -170,13 +170,20 @@ To restore, stop the game service, recreate the database empty and restore into
 it:
 
 ```sh
+set -e
+dump=../tubisoft-private-backups/tubisoft-YYYYMMDD.dump
 docker compose stop game-service
+docker compose exec -T postgres pg_restore --list < "$dump" > /dev/null
 docker compose exec -T postgres dropdb -U tubisoft --if-exists tubisoft
 docker compose exec -T postgres createdb -U tubisoft tubisoft
 docker compose exec -T postgres pg_restore -U tubisoft -d tubisoft --no-owner \
-  < ../tubisoft-private-backups/tubisoft-YYYYMMDD.dump
+  --exit-on-error --single-transaction < "$dump"
 docker compose up -d game-service
 ```
+
+`set -e` stops at the first failure, so the game service stays stopped if the
+archive is unreadable or the restore fails; it would otherwise migrate the empty
+database and create a new router key.
 
 Restoring replaces every newer write; take an additional backup first if the
 current database accepted accounts or results. Test restoration on an isolated
@@ -236,7 +243,8 @@ import reads the database. Do these steps in order.
    with the new `.env.example`: add `POSTGRES_PASSWORD`; rename
    `TUBISOFT_HTTP_PUBLISH_PORT` to `TUBISOFT_HTTP_PORT` (keep 18080 so the
    reverse proxy needs no change); replace `TUBISOFT_PUBLISH_IP` with
-   `TUBISOFT_BIND_IP`; remove `TUBISOFT_HOST_ALIAS` and `TUBISOFT_STATE_DIR`.
+   `TUBISOFT_BIND_IP` (left unset, the game listeners and relay pools bind every
+   IPv4 interface, where the old Compose file published on one address); remove `TUBISOFT_HOST_ALIAS` and `TUBISOFT_STATE_DIR`.
    For 187, rename `TUBISOFT_ROD_RELAY_ADVERTISE_IP` and
    `TUBISOFT_ROD_RELAY_BIND_IP` to `TUBISOFT_RELAY_ADVERTISE_IP` and
    `TUBISOFT_RELAY_BIND_IP` (now shared by every title), and note that its pool

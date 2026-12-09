@@ -558,7 +558,8 @@ func TestMatchesAccumulateAndRankByScore(t *testing.T) {
 	unranked, err := rankings(ctx, biaQuery("7", "1", []string{"Nobody", "1"}), "x")
 	require.NoError(t, err)
 	titletest.RequireValues(t, []gs.Value{gs.S("1"), gs.L(gs.S("7"), gs.S("0"), gs.L(), gs.L())}, unranked, "unranked")
-	unknown, _ := rankings(ctx, biaQuery("8", "3", nil, "ALIAS", "NOPE"), "x")
+	unknown, err := rankings(ctx, biaQuery("8", "3", nil, "ALIAS", "NOPE"), "x")
+	require.NoError(t, err, "unknown column")
 	titletest.RequireValues(t, []gs.Value{gs.S("1"), gs.L(gs.S("8"), gs.S("0"), gs.L(), gs.L())}, unknown, "unknown column")
 }
 

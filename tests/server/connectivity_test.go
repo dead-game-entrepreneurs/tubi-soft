@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,6 +67,29 @@ func udpPair(t *testing.T) int {
 	return 0
 }
 
+// relayPorts lists the relay pool extra configures, which the caller's probes
+// have already released, so control ports must avoid it.
+func relayPorts(t *testing.T, extra map[string]string) []int {
+	t.Helper()
+	var first, last int
+	for k, v := range extra {
+		n, err := strconv.Atoi(v)
+		switch {
+		case strings.HasSuffix(k, "_RELAY_FIRST_PORT"):
+			require.NoError(t, err, k)
+			first = n
+		case strings.HasSuffix(k, "_RELAY_LAST_PORT"):
+			require.NoError(t, err, k)
+			last = n
+		}
+	}
+	var ports []int
+	for p := first; first > 0 && p <= last; p++ {
+		ports = append(ports, p)
+	}
+	return ports
+}
+
 // placeholderXIII is XIII declaring the placeholder relay.Unsupported codec,
 // as a title whose relay codec is not written yet does.
 func placeholderXIII() title.Definition {
@@ -84,7 +108,7 @@ func placeholderXIII() title.Definition {
 // replace the registered XIII and 187 definitions.
 func startTitle(t *testing.T, slug string, extra map[string]string, defs ...title.Definition) (*logBuffer, error) {
 	t.Helper()
-	ports := freePorts(t, 4)
+	ports := freePorts(t, 4, relayPorts(t, extra)...)
 	prefix := "TUBISOFT_ROD_"
 	if slug == "xiii" {
 		prefix = "TUBISOFT_"
@@ -172,8 +196,10 @@ func TestDirectModeWarnsAndBindsNoPool(t *testing.T) {
 	conn.Close()
 }
 
-func TestPlaceholderCodecTitleFallsBackToDirectWithAWarning(t *testing.T) {
-	logs, err := startTitle(t, "xiii", nil, placeholderXIII())
+func TestPlaceholderCodecTitleNeedsAnExplicitDirectMode(t *testing.T) {
+	_, err := startTitle(t, "xiii", nil, placeholderXIII())
+	require.ErrorContains(t, err, "TUBISOFT_XIII_RELAY_MODE: relay codec not implemented for xiii")
+	logs, err := startTitle(t, "xiii", map[string]string{"TUBISOFT_XIII_RELAY_MODE": "direct"}, placeholderXIII())
 	require.NoError(t, err)
 	require.Contains(t, logs.String(), `msg="relay disabled; players behind NAT may be unable to host" game=xiii mode=direct relay_ports=32000-32099 reason="relay codec not implemented for xiii"`)
 }

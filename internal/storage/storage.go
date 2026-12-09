@@ -15,7 +15,7 @@ import (
 var ErrNotFound = errors.New("storage: not found")
 
 // Fold returns the case-folded account key, matching Python's str.casefold()
-// (CPython 3.14, Unicode 16) for the stored name_key column.
+// (CPython 3.13, Unicode 15.1, as deployed) for the stored name_key column.
 func Fold(name string) string { return fold(name) }
 
 // Friend is one friends-list entry.

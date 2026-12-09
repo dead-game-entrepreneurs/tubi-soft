@@ -161,6 +161,14 @@ func TestRegistrationFlagsFitTheWireField(t *testing.T) {
 	expectLobby(guest, parentRefresh())
 }
 
+func TestRegistrationStoresTheGamePortInDecimal(t *testing.T) {
+	fields := registration("Example", "info", hostIP)
+	fields[2].Items[14] = gs.S("032000")
+	spec, err := xiii.NewLobbyCodec(xiii.Info).Registration(fields, hostIP)
+	require.NoError(t, err)
+	require.Equal(t, "32000", spec.GamePort)
+}
+
 func TestGameAndHostDescriptionsRoundTrip(t *testing.T) {
 	h, err := xiii.ParseHostDescription("2?17?20?10?N?8:7777")
 	require.NoError(t, err)

@@ -302,7 +302,8 @@ func (l *Service) joinParent(s *service.Session, h gs.Header, values []gs.Value)
 	lobby := values[0].Text
 	if l.opts.Members {
 		if current := l.Member(s); current != nil && current.Lobby != lobby {
-			// Moving to the other lobby type.
+			// Moving to the other lobby type leaves its room first.
+			l.departRoom(s, "moved")
 			if err := l.lobbyDepart(s); err != nil {
 				return false, err
 			}
@@ -457,7 +458,15 @@ func (l *Service) roomUpdate(ctx context.Context, s *service.Session, h gs.Heade
 
 func (l *Service) roomNotice(ctx context.Context, s *service.Session, h gs.Header, subtype int, values []gs.Value) (bool, error) {
 	st := state(s)
-	if st.joinedRoom != nil && l.activeRoom(st.joinedRoom.ID, l.rt.Info.Product) == st.joinedRoom {
+	// activeRoom can discover a removal and record it as the closed room.
+	active := st.joinedRoom != nil && l.activeRoom(st.joinedRoom.ID, l.rt.Info.Product) == st.joinedRoom
+	if st.hasClosedRoom && stringsEqual(values, strconv.Itoa(st.closedRoomID)) &&
+		(!active || st.joinedRoom.ID != st.closedRoomID) {
+		// A report queued before the room closed, even after joining another.
+		s.Log.Debug("late room report ignored", "subtype", subtype, "room", st.closedRoomID)
+		return true, nil
+	}
+	if active {
 		room := st.joinedRoom
 		if err := l.opts.Codec.RoomNotice(room, subtype, values); err != nil {
 			return false, err
@@ -478,11 +487,6 @@ func (l *Service) roomNotice(ctx context.Context, s *service.Session, h gs.Heade
 			return true, nil
 		}
 		s.Log.Debug("room report accepted", "room", room.ID, "subtype", subtype)
-		return true, nil
-	}
-	if st.hasClosedRoom && stringsEqual(values, strconv.Itoa(st.closedRoomID)) {
-		// A report queued before the room closed.
-		s.Log.Debug("late room report ignored", "subtype", subtype, "room", st.closedRoomID)
 		return true, nil
 	}
 	return false, errors.New("room report without an active room")
@@ -533,6 +537,7 @@ func (l *Service) joinRoom(s *service.Session, h gs.Header, values []gs.Value) (
 	if st.joinedRoom != nil {
 		st.joinedRoom.RemoveMember(member)
 		if st.joinedRoom != room {
+			l.notifyMemberLeft(s, st.joinedRoom)
 			l.guestEvent(GuestLeft, s, st.joinedRoom, "moved")
 		}
 	}
@@ -733,4 +738,25 @@ func (l *Service) leave(s *service.Session, h gs.Header, group string) (bool, er
 		l.parentLeft(s, "left")
 	}
 	return true, nil
+}
+
+// departRoom drops s from its joined and hosted rooms without lobby pushes; the caller moves
+// or removes its parent-lobby member.
+func (l *Service) departRoom(s *service.Session, reason string) {
+	st := state(s)
+	if room := st.joinedRoom; room != nil {
+		room.RemoveMember(Member{IP: s.Peer, User: storage.Fold(s.User)})
+		l.notifyMemberLeft(s, room)
+		l.guestEvent(GuestLeft, s, room, reason)
+		s.Log.Info("room left", "room", room.ID, "owner", room.OwnerLabel(), "reason", reason)
+		st.closedRoomID, st.hasClosedRoom = room.ID, true
+		st.joinedRoom = nil
+		l.relayMoved(s)
+	}
+	st.hostMemberNotified = false
+	if st.hostRoom != nil {
+		removed := l.UnbindHost(st.hostRoom, s)
+		s.Log.Debug("owner left room", "room", st.hostRoom.ID, "removed", removed)
+		st.hostRoom = nil
+	}
 }

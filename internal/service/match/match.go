@@ -35,8 +35,8 @@ type Codec interface {
 // Ladder is a title's stored match ladder.
 // Changes are title-defined values handed back to MatchResultsEvent.
 type Ladder interface {
-	// Provisional validates a mid-round report and returns the rating
-	// changes so far without storing anything.
+	// Provisional returns a mid-round report's rating changes so far without storing anything.
+	// Results validates the report with MatchResultsEvent first; an error closes the owner.
 	Provisional(ctx context.Context, entries []gs.Value, mode gs.Value) (any, error)
 	// Record stores a finished match's latest report.
 	Record(ctx context.Context, entries []gs.Value, mode gs.Value) (any, error)
@@ -180,22 +180,21 @@ func (m *Service) Results(ctx context.Context, s *service.Session, h gs.Header, 
 		entries = append(entries, entry)
 	}
 	dropped := len(reported) - len(entries)
-	var changes any
-	var event []gs.Value
-	err := func() error {
-		if ladder != nil {
-			if err := s.Unlocked(ctx, func(ctx context.Context) error {
-				var err error
-				changes, err = ladder.Provisional(ctx, entries, mode)
-				return err
-			}); err != nil {
-				return err
-			}
+	// The codec validates the report first, so a ladder error is a storage failure.
+	event, err := m.opts.Codec.MatchResultsEvent(matchID, entries, mode, nil)
+	if err == nil && ladder != nil {
+		var changes any
+		if err := s.Unlocked(ctx, func(ctx context.Context) error {
+			var err error
+			changes, err = ladder.Provisional(ctx, entries, mode)
+			return err
+		}); err != nil {
+			// Python closed the connection; the superseded report is not recorded.
+			m.results.Delete(matchID)
+			return service.Close, err
 		}
-		var err error
 		event, err = m.opts.Codec.MatchResultsEvent(matchID, entries, mode, changes)
-		return err
-	}()
+	}
 	if err != nil {
 		// Unsupported or out-of-range results are acknowledged but not kept;
 		// the room stays open.

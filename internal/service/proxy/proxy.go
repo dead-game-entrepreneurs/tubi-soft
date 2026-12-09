@@ -1,11 +1,5 @@
-// Package proxy is the Proxy: ladders and persistent data. It answers the
-// service directory (0xcc) on the authenticated wait connection and owns the
-// proxy route (sender 8 to receiver 11) on the router's listener: the proxy
-// login (0x66), the redirect (0x5d) and its ticket (0x4d), heartbeats (0x3a)
-// and ranking queries (0xcc).
-//
-// Title-specific service names and result schemas belong to the title. No
-// credentials, peer addresses, tickets or query contents are persisted.
+// Package proxy is the Proxy: the service directory (0xcc) and the proxy
+// route (sender 8 to receiver 11); see docs/services/proxy.md.
 package proxy
 
 import (
@@ -27,9 +21,8 @@ type Options struct {
 	Services []string
 	// SDKVersion is the version a proxy login presents after selection.
 	SDKVersion string
-	// Rankings builds the ranking table for a query's inner fields (the
-	// query envelope is validated first). An error closes the connection;
-	// nil leaves ranking queries unsupported.
+	// Rankings builds the table for a validated query's items; an error closes
+	// the connection, nil leaves queries unsupported (docs/services/proxy.md).
 	Rankings func(ctx context.Context, fields []gs.Value, username string) ([]gs.Value, error)
 }
 

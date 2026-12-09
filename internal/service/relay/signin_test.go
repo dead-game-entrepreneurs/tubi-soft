@@ -91,17 +91,30 @@ func TestSignInLeaseEndsAtSignOutOrAfterSignInDuration(t *testing.T) {
 	require.False(t, leased, "lease survived the cap")
 }
 
-func TestOneSignInLeasePerPlayer(t *testing.T) {
+// A NAT claim proves no account (another client behind the same address can
+// name it), so the oldest held proof stays until operation 42 picks one.
+func TestHeldProofSurvivesALaterClaimUntilOperation42(t *testing.T) {
 	a := newAdmission(t)
 	a.signIn("Early", earlyIP)
 	first, ok := a.signInProof("Early", 41000)
 	require.True(t, ok)
-	second, ok := a.signInProof("Early", 41001)
+	claim, ok := a.signInProof("Early", 41001)
 	require.True(t, ok)
-	require.NotEqual(t, first.Port(), second.Port())
-	leased, _ := a.relay.Lease(int(first.Port()))
-	require.False(t, leased, "the earlier held lease was kept")
-	require.Equal(t, 1, a.relay.Leases())
+	latest, ok := a.signInProof("Early", 41002)
+	require.True(t, ok)
+	require.NotEqual(t, first.Port(), latest.Port())
+	for port, want := range map[uint16]bool{first.Port(): true, claim.Port(): false, latest.Port(): true} {
+		leased, _ := a.relay.Lease(int(port))
+		require.Equal(t, want, leased, "lease %d", port)
+	}
+
+	m := a.member("Early", earlyIP)
+	m.Info = relayPlayerInfo("203.0.113.9", int(first.Port()))
+	_, err := a.relay.Confirm(relaytest.Peer(m), m.Info)
+	require.NoError(t, err, "the original proof was lost")
+	_, confirmed := a.relay.Lease(int(first.Port()))
+	require.True(t, confirmed)
+	require.Equal(t, 1, a.relay.Leases(), "the unpicked candidate survived")
 }
 
 // A player whose parent membership ends while it stays signed in (leaving

@@ -631,45 +631,170 @@ func TestReauthenticationEndsTheFormerFriendsChannel(t *testing.T) {
 	require.Equal(t, []string{"formerfixture", "latterfixture"}, h.signOuts(), "signed out")
 }
 
-// gatedStore pauses the next Friends call, after its read, once armed.
+// gatedStore pauses the next Friends or AddFriend call, after it reaches the
+// store, once armed; removes reports each RemoveFriend call.
 type gatedStore struct {
 	storage.Store
-	armed            atomic.Bool
-	entered, release chan struct{}
+	friendsArmed, addArmed atomic.Bool
+	entered, release       chan struct{}
+	removes                chan struct{}
+}
+
+func newGatedStore() *gatedStore {
+	return &gatedStore{Store: storage.NewMemory(), entered: make(chan struct{}), release: make(chan struct{}),
+		removes: make(chan struct{}, 8)}
+}
+
+func (g *gatedStore) gate(armed *atomic.Bool) {
+	if armed.CompareAndSwap(true, false) {
+		g.entered <- struct{}{}
+		<-g.release
+	}
 }
 
 func (g *gatedStore) Friends(ctx context.Context, owner string) ([]storage.Friend, error) {
 	listed, err := g.Store.Friends(ctx, owner)
-	if g.armed.CompareAndSwap(true, false) {
-		g.entered <- struct{}{}
-		<-g.release
-	}
+	g.gate(&g.friendsArmed)
 	return listed, err
 }
 
-// TestFriendsLoginReloadsAfterAConcurrentAdd: another session of the account
+func (g *gatedStore) AddFriend(ctx context.Context, owner, friend, group string) (string, bool, error) {
+	name, ok, err := g.Store.AddFriend(ctx, owner, friend, group)
+	g.gate(&g.addArmed)
+	return name, ok, err
+}
+
+func (g *gatedStore) RemoveFriend(ctx context.Context, owner, friend string) (bool, error) {
+	g.removes <- struct{}{}
+	return g.Store.RemoveFriend(ctx, owner, friend)
+}
+
+func (g *gatedStore) waitEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case <-g.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gated call did not reach the store")
+	}
+}
+
+// TestAnAddDuringAFriendsLoginReadIsKept: another session of the account
 // adding a friend while a friends login reads keeps the friend in the list.
-func TestFriendsLoginReloadsAfterAConcurrentAdd(t *testing.T) {
-	store := &gatedStore{Store: storage.NewMemory(), entered: make(chan struct{}), release: make(chan struct{})}
+func TestAnAddDuringAFriendsLoginReadIsKept(t *testing.T) {
+	store := newGatedStore()
 	h := newHarnessWithStore(t, friends.Options{Full: true}, false, store)
 	h.CreateAccount("FriendFixture", password)
 	first := h.account(hostIP, "SharedFixture")
 	friendsLogin(first)
 
-	store.armed.Store(true)
+	store.friendsArmed.Store(true)
 	second := h.login(guestIP, "SharedFixture")
-	second.Send(0x4e, zero4(), zero4())
-	second.Expect(0x26, b(0x4e))
+	friendsLogin(second)
+	store.waitEntered(t)
+	// The add waits for the read, then updates the list it published.
+	first.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
+	first.ExpectSilence(quiet)
+	close(store.release)
+	first.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
+	first.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
+	second.ExpectSilence(quiet)
+	require.True(t, h.isFriend("SharedFixture", "FriendFixture"), "added friend lost from the list")
+}
+
+// TestFriendChangesApplyInStorageOrder: an add that is stored before a remove
+// from another session of the account cannot restore the removed friend.
+func TestFriendChangesApplyInStorageOrder(t *testing.T) {
+	store := newGatedStore()
+	h := newHarnessWithStore(t, friends.Options{Full: true}, false, store)
+	h.CreateAccount("FriendFixture", password)
+	adder := h.account(hostIP, "SharedFixture")
+	friendsLogin(adder)
+	remover := h.login(guestIP, "SharedFixture")
+	friendsLogin(remover)
+
+	store.addArmed.Store(true)
+	adder.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
+	store.waitEntered(t)
+	remover.Send(0x4c, gs.S("FriendFixture"))
 	select {
-	case <-store.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("friends login did not read the list")
+	case <-store.removes:
+		// Without ordering the remove finishes here, before the add resumes.
+		remover.Expect(0x26, b(0x4c), gs.S("FriendFixture"))
+	case <-time.After(quiet):
 	}
+	close(store.release)
+	adder.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
+	adder.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
+	select {
+	case <-store.removes:
+		remover.Expect(0x26, b(0x4c), gs.S("FriendFixture"))
+	default:
+	}
+	require.False(t, h.isFriend("SharedFixture", "FriendFixture"), "removed friend restored")
+}
+
+// TestAFriendsLoginReadWaitsForTheAccountsWrites: a newer connection's
+// login and disconnect wait for an earlier login's read, leaving no list.
+func TestAFriendsLoginReadWaitsForTheAccountsWrites(t *testing.T) {
+	store := newGatedStore()
+	h := newHarnessWithStore(t, friends.Options{Full: true}, false, store)
+	h.CreateAccount("FriendFixture", password)
+	first := h.account(hostIP, "SharedFixture")
+	friendsLogin(first)
 	first.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
 	first.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
 	first.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
-	close(store.release)
 
+	store.friendsArmed.Store(true)
+	first.Send(0x4e, zero4(), zero4())
+	first.Expect(0x26, b(0x4e))
+	store.waitEntered(t)
+	second := h.login(guestIP, "SharedFixture")
+	friendsLogin(second)
+	second.ExpectSilence(quiet)
+	close(store.release)
+	first.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
 	second.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
-	require.True(t, h.isFriend("SharedFixture", "FriendFixture"), "added friend lost from the list")
+	second.SendEmpty(0x5c)
+	// The own player info reply shows the disconnect was handled.
+	second.Send(0x13, gs.S("SharedFixture"))
+	second.Expect(0x26, b(0x13), gs.L(game.Strs("SharedFixture", "SharedFixture", "", "", "", "", "")...))
+	require.False(t, h.signedIn("SharedFixture", guestIP), "signed in after the disconnect")
+	require.False(t, h.isFriend("SharedFixture", "FriendFixture"), "friends listed without a friends channel")
+}
+
+// TestTitlesOnOneStoreShareFriendsLists: a friend added or removed on one
+// title is reflected in another title's list for the same account.
+func TestTitlesOnOneStoreShareFriendsLists(t *testing.T) {
+	store, lists := storage.NewMemory(), friends.NewLists()
+	bia := newHarnessWithStore(t, friends.Options{Full: true, Lists: lists}, false, store)
+	eib := newHarnessWithStore(t, friends.Options{Full: true, Lists: lists}, false, store)
+	bia.CreateAccount("FriendFixture", password)
+	onBIA := bia.account(hostIP, "SharedFixture")
+	onEIB := eib.login(guestIP, "SharedFixture")
+	friendsLogin(onEIB)
+	onEIB.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
+	onEIB.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
+	onEIB.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
+	require.False(t, bia.isFriend("SharedFixture", "FriendFixture"), "listed without a friends login on the title")
+	onEIB.Send(0x4c, gs.S("FriendFixture"))
+	onEIB.Expect(0x26, b(0x4c), gs.S("FriendFixture"))
+	friendsLogin(onBIA)
+
+	onEIB.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
+	onEIB.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
+	onEIB.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
+	require.True(t, bia.isFriend("SharedFixture", "FriendFixture"), "add not seen by the other title")
+	onBIA.Send(0x4c, gs.S("FriendFixture"))
+	onBIA.Expect(0x26, b(0x4c), gs.S("FriendFixture"))
+	require.False(t, eib.isFriend("SharedFixture", "FriendFixture"), "remove not seen by the other title")
+
+	// Signing out of one title keeps the other's list.
+	onBIA.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
+	onBIA.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
+	onBIA.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
+	onBIA.Close()
+	require.Eventually(t, func() bool { return !bia.signedIn("SharedFixture", hostIP) }, 5*time.Second, 10*time.Millisecond)
+	require.False(t, bia.isFriend("SharedFixture", "FriendFixture"), "listed after signing out")
+	require.True(t, eib.isFriend("SharedFixture", "FriendFixture"), "other title's list dropped")
 }

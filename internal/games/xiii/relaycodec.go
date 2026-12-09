@@ -57,7 +57,7 @@ func (RelayCodec) RelayRoom(room *lobby.Room, host netip.AddrPort) error {
 func descriptionWithPort(info []byte, port int) []byte {
 	text := strings.TrimRight(string(info), "\x00")
 	body, old, ok := strings.Cut(text, ":")
-	if !ok || strings.Contains(old, ":") || !game.IsDecimal(old) || len(old) > 5 {
+	if !ok || strings.Contains(old, ":") || !game.IsDecimal(old) {
 		return info
 	}
 	if n, err := strconv.Atoi(old); err != nil || n < 1 || n > 65535 {

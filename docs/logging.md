@@ -18,16 +18,17 @@ the country, keys and tickets are never logged at any level.
 | `error` | A service failed or stopped: a listener died, the database was unreachable, a migration or startup step failed. |
 | `warn` | Something an operator should look at: a client disconnected for not reading its replies, an IP throttled, relay capacity exhausted, conflicting worker results, a configuration problem found at runtime. |
 | `info` | One line per meaningful event (below). Never one per packet. |
-| `debug` | Packet flows: every frame header, decoded message types with value shapes, each lobby subtype, host-channel and NAT datagrams, relay forwarding, retries and timers. |
+| `debug` | Packet flows: every frame header, decoded message types with value shapes, each lobby subtype, host-channel and NAT datagrams (including rejected host messages, `host message rejected`), relay forwarding, retries and timers. |
 
 Events logged at `info`:
 
 - Startup: each title with its services and ports; each title's `connectivity` (mode, relay address and pool; `direct` is logged at `warn`); each listener.
 - Connections: opened (`conn`, `ip`, `port`, `listener`, `local_port`) and closed (`reason`, `duration_ms`).
 - Accounts: created, refused (`reason`); logins accepted or rejected (`reason`). Throttling is logged at `warn`.
+- Admission: `connection refused` at `warn` (`ip`, `listener`, `reason`: `address not allowed`, `connection limit`, `per-address connection limit` or `connection attempt rate`) on the router, launcher and chat listeners, at most once per IP per minute.
 - Sign-in: router handoffs granted and redeemed; wait-module, lobby-server and launcher logins; heartbeats only at `debug`.
 - Friends: friends sign-in and sign-out; friend added or removed; messages sent (recipients, not text); ignore list changes.
-- Lobby: parent lobby joined or left; rooms registered, created, joined, left, removed (`room`); joins refused (`reason`).
+- Lobby: parent lobby joined or left; rooms registered, created, joined, left, removed (`room`); joins and registrations refused (`reason`); host-channel logins accepted or rejected and host sessions ended (`reason`).
 - Matches: round started, results accepted or rejected, match recorded.
 - Chat: chat sign-in and sign-out; channels joined.
 - NAT and relay: lookups completed; relay leases opened, confirmed, held pending and released; relay proofs rejected (usually a harmless client race) and, in forced mode, NAT proofs declined (no address reply); adaptive rooms relayed after a direct failure.

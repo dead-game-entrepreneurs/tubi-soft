@@ -26,13 +26,15 @@ The receive loop, retry timer (1 s) and cleanup timer (30 s) take
 | FIN | session exists | pure ACK, then the session ends and its room is removed |
 | empty data segment, no ACK flag | session exists | pure ACK (`0xffff` sequence, the peer's segment as ack) |
 | a retransmitted segment (same as the last answered) | | the cached reply is resent |
-| GS `d2` `[user, decimal room ID]` (property 0) | the router has an unexpired handoff for this IP and user, and `Rooms.Activate(id, owner, ip)` returns the room | consumes the handoff, binds the session to the room; reply `26 ["210", ["1", room ID]]` with sender and receiver swapped. A refused activation (not the owner, or a forced relay without the owner's lease) gets no reply and leaves the handoff unused, so the host can retry |
+| GS `d2` `[user, decimal room ID]` (property 0) | the router has an unexpired handoff for this IP and user, the session is not bound to a different room, and `Rooms.Activate(id, owner, ip)` returns the room | consumes the handoff, binds the session to the room and ends the room's other host sessions without removing the room (`host session ended`, reason `replaced`: the host logged in again from a new UDP port on the same IP); reply `26 ["210", ["1", room ID]]` with sender and receiver swapped. A repeated login for the bound room (with a fresh handoff) is answered the same way. A refused activation (not the owner, or a forced relay without the owner's lease) or a login for a different room than the bound one (`host login rejected`, reason `room-change`: FIN, expiry and shutdown release only the bound room) gets no reply and leaves the handoff unused, so the host can retry the activation or log in for that room from another session |
 | GS `d1` | the session has a room of this product | `Codec.HostOperation(room, fields)`; nil means unsupported (logged, no reply); otherwise the fields go back as a `26` reply |
 | other GS messages | | ignored |
 
 Replies use the session's next data sequence and acknowledge the request's
-segment. A rejected login gets no reply. Sessions idle for 900 s end (removing
-their room); cleanup also expires pending lobby registrations.
+segment. A rejected login gets no reply (`host login rejected` at info, reason
+`no-handoff`, `room-change` or `not-room-owner`). A message that fails to
+decode or that the codec rejects is logged at debug (`host message rejected`).
+Sessions idle for 900 s end (removing their room); cleanup also expires pending lobby registrations.
 
 ### Notifications
 

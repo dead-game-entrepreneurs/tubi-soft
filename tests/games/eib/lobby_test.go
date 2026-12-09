@@ -1,6 +1,7 @@
 package eib_test
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -180,4 +181,41 @@ func TestTwoPlayersFinishASkirmishMatchInTheSkirmishLobby(t *testing.T) {
 	second.Close()
 	adversary.Send(0xd1, gs.S("9"), gs.L(game.Strs("2", "64")...))
 	adversary.Expect(0xd1, gs.S("53"), gs.L(gs.S("2"), gs.S("64"), record14(t, h, "2", 1), gs.L()))
+}
+
+func TestMovingToTheOtherLobbyLeavesTheRoom(t *testing.T) {
+	h, _ := newTitle(t)
+	sdk := eib.Info.SDKVersion
+	owner := member(t, h, "192.0.2.10", "OwnerFixture", "2")
+	owner.Receive() // its own member event
+	playerData(owner)
+	guest := member(t, h, "192.0.2.11", "GuestFixture", "2")
+	guest.Receive() // the owner
+	guest.Receive() // itself
+	playerData(guest)
+	owner.Receive() // the guest
+	owner.Send(0xd1, gs.S("12"), gs.L(eibCreate("2", "", "2", "")...))
+	_, fields := owner.Receive()
+	roomID := fields[1].Items[1].Items[0].Text
+	owner.Receive() // listing
+	guest.Receive() // listing
+	guest.Receive() // the owner moved into the room
+	owner.Send(0xd1, gs.S("24"), gs.L(game.Strs(roomID, "", "0", "128", sdk)...))
+	owner.Receive()
+	owner.Receive()
+	guest.Send(0xd1, gs.S("24"), gs.L(game.Strs(roomID, "", "0", "128", sdk)...))
+	guest.Expect(0xd1, gs.S("38"), gs.L(gs.S("24"), gs.L(game.Strs(roomID, "")...)))
+	guest.Receive()
+	guest.Receive()
+	owner.Receive() // the guest moved into the room
+	id, err := strconv.Atoi(roomID)
+	require.NoError(t, err)
+	guest.Send(0xd1, gs.S("23"), gs.L(game.Strs("1", "", "256")...))
+	guest.Expect(0xd1, gs.S("38"), gs.L(gs.S("23"), gs.L(game.Strs("1", "")...)))
+	h.Locked(func() {
+		room := h.Title.Lobby.ActiveRoom(id)
+		require.NotNil(t, room, "room removed")
+		require.Equal(t, 1, room.PlayerCount(), "guest still counted")
+		require.Len(t, h.Title.Lobby.InRoom(id), 1, "guest still listed in the room")
+	})
 }

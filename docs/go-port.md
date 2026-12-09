@@ -47,6 +47,14 @@ Settings removed: `TUBISOFT_HOST_ALIAS`, `TUBISOFT_PUBLISH_IP` (use
 UDP 30400-30431 to 32400-32499 and its default mode from `relay` to `adaptive`.
 All other `TUBISOFT_*` settings kept their names and values.
 
+## Account names
+
+Account keys are case-folded exactly as the Python service did under CPython
+3.13 (Unicode 15.1), so imported keys keep matching: the cased letters added
+in Unicode 16 (such as U+1C89) are not folded, and Cherokee capitals stay as
+they are, as Python's `casefold` left them. Folding maps each code point on its
+own, so text can be folded in pieces. `storage.Fold` implements it.
+
 ## Legacy crypto
 
 Retail clients need a 512-bit router key, which Go's `crypto/rsa` refuses.

@@ -366,6 +366,9 @@ a completed retail race, another round and repeated joins remain separate tests.
 - Start preparation `0x0041ef10` sends operation 15. Its callback
   `0x0041e190` then sends operation 33 (binary data, port, local address), which
   also needs a room-ID success. Empty data/zero port/empty address are valid.
+  A nonzero port is written into the session record at `+0x20` (the port
+  guests dial), not only the room's `GamePort`; a session record of the wrong
+  size refuses the update.
 - Operation 17 (`0x00371170`) includes **three** fields: room ID, numeric state
   and numeric u8. The server acknowledges it and sends operation 62 with room
   ID/match ID (reader `0x00377f40`). Match IDs are transient; no rating formula

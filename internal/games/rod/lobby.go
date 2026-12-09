@@ -1,6 +1,7 @@
 package rod
 
 import (
+	"encoding/binary"
 	"errors"
 	"net/netip"
 	"strconv"
@@ -262,7 +263,13 @@ func (c *LobbyCodec) RoomUpdate(room *lobby.Room, subtype int, values []gs.Value
 			}
 		}
 		if port != 0 {
-			room.GamePort = strconv.FormatUint(port, 10)
+			// Guests dial the session record's port, so it carries the new one.
+			if _, err := SessionPort(room.Info); err != nil {
+				return nil, err
+			}
+			info := append([]byte(nil), room.Info...)
+			binary.LittleEndian.PutUint16(info[32:], uint16(port))
+			room.Info, room.GamePort = info, strconv.FormatUint(port, 10)
 		}
 		if address.IsValid() && !(address.IsUnspecified() || address.IsMulticast() || address.IsLoopback() ||
 			documentation.Contains(address)) {

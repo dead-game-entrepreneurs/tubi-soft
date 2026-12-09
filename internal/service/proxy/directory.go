@@ -114,9 +114,8 @@ type grant struct {
 
 type loginKey struct{ peer, user, version string }
 
-// Handoffs are one title's bounded, single-use proxy tickets and login
-// authorizations; they never infer an IP's user. Handoffs has no lock of its
-// own: it is used with Runtime.Mu held.
+// Handoffs are one title's proxy tickets and login authorizations, used with
+// Runtime.Mu held (docs/services/proxy.md#tickets-and-authorizations).
 type Handoffs struct {
 	Limit    int
 	Lifetime time.Duration
@@ -149,8 +148,7 @@ func (h *Handoffs) prune() time.Time {
 }
 
 // AuthorizeLogin allows one proxy login for an account at peer with an SDK
-// version. Call it only after service selection on the authenticated wait
-// connection.
+// version, only after service selection on the authenticated wait connection.
 func (h *Handoffs) AuthorizeLogin(peer, username, version string) error {
 	now := h.prune()
 	key := loginKey{peer, storage.Fold(username), version}
@@ -203,9 +201,8 @@ func (h *Handoffs) Redeem(peer, ticket string) (string, bool) {
 
 var errQuery = errors.New("unsupported proxy query")
 
-// QueryReply validates a proxy ranking query envelope (operation 0x501, a
-// transport ID and the query list) and wraps the table rankings builds from
-// the query list's items.
+// QueryReply validates a ranking query envelope and wraps the table rankings
+// builds (docs/services/proxy.md#ranking-query-envelope).
 func QueryReply(ctx context.Context, fields []gs.Value, username string,
 	rankings func(ctx context.Context, fields []gs.Value, username string) ([]gs.Value, error)) ([]gs.Value, error) {
 	if len(fields) != 3 {

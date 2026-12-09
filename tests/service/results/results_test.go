@@ -9,7 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -234,4 +237,38 @@ func TestGrantValidation(t *testing.T) {
 	}
 	s := fmt.Sprintf("%v %+v %#v %s", a, a, a, a)
 	require.NotContains(t, s, string(fixtureKey), "secret formatted")
+}
+
+// exhaustedListener fails its first Accepts with EMFILE, as when the process
+// is out of file descriptors.
+type exhaustedListener struct {
+	net.Listener
+	failures atomic.Int32
+}
+
+func (l *exhaustedListener) Accept() (net.Conn, error) {
+	if l.failures.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept", syscall.EMFILE)}
+	}
+	return l.Listener.Accept()
+}
+
+func TestServeRetriesTemporaryAcceptErrors(t *testing.T) {
+	grant, err := results.NewGrant("fixture-worker", fixtureKey, "GHOSTRECON2PS2")
+	require.NoError(t, err)
+	h, err := results.NewHandler(failingStore{}, []results.Grant{grant}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	inner, err := results.Listen(0)
+	require.NoError(t, err)
+	listener := &exhaustedListener{Listener: inner}
+	listener.failures.Store(3)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Serve(ctx, listener) }()
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+	status, value := resultstest.RawHalfClose(t, inner.Addr().String(), []byte("GET / HTTP/1.0\r\n\r\n"))
+	expect(t, status, value, 400, `{"error":"invalid-result"}`)
 }

@@ -6,6 +6,7 @@ package match_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -58,6 +59,8 @@ type ladderCall struct {
 type ladder struct {
 	mu    sync.Mutex
 	calls []ladderCall
+	// fail is returned by later Provisional calls (a storage failure).
+	fail error
 }
 
 func (l *ladder) call(record bool, entries []gs.Value, mode gs.Value) string {
@@ -72,7 +75,19 @@ func (l *ladder) call(record bool, entries []gs.Value, mode gs.Value) string {
 }
 
 func (l *ladder) Provisional(_ context.Context, entries []gs.Value, mode gs.Value) (any, error) {
-	return l.call(false, entries, mode), nil
+	changes := l.call(false, entries, mode)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fail != nil {
+		return nil, l.fail
+	}
+	return changes, nil
+}
+
+func (l *ladder) failWith(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fail = err
 }
 
 func (l *ladder) Record(_ context.Context, entries []gs.Value, mode gs.Value) (any, error) {
@@ -277,4 +292,57 @@ func TestWithoutALadderResultsAreRelayedButNeverRecorded(t *testing.T) {
 		_, ok := m.RoomMatch(1000)
 		require.False(t, ok, "removed room's match kept")
 	})
+}
+
+func TestAnInvalidReportKeepsTheEarlierResultWithoutAskingTheLadder(t *testing.T) {
+	ladder := &ladder{}
+	h, m := harness(t, ladder)
+	host, guest := room(t, h)
+	send(host, "17", gs.S("1000"), gs.S("3"))
+	recv(host)
+	recv(host)
+	recv(guest)
+	accepted := entry("HostFixture", "3")
+	send(host, "30", gs.S("1"), gs.S("0"), accepted)
+	recv(host)
+	recv(host)
+	recv(guest)
+	// The codec refuses the report before the ladder sees it; the room stays open.
+	send(host, "30", gs.S("1"), gs.S("0"), gs.S("not an entry"))
+	expect(host, lobby.Success("30", strs("1"))...)
+	host.ExpectSilence(50 * time.Millisecond)
+	require.Len(t, ladder.Calls(), 1)
+	h.Locked(func() {
+		r, ok := m.PendingResult("1")
+		require.True(t, ok, "earlier result dropped")
+		require.True(t, gs.EqualValues(r.Entries, []gs.Value{accepted}), "kept entries %+v", r.Entries)
+	})
+}
+
+func TestALadderFailureClosesTheOwnerWithoutRecordingTheEarlierResult(t *testing.T) {
+	ladder := &ladder{}
+	h, m := harness(t, ladder)
+	host, guest := room(t, h)
+	send(host, "17", gs.S("1000"), gs.S("3"))
+	recv(host)
+	recv(host)
+	recv(guest)
+	send(host, "30", gs.S("1"), gs.S("0"), entry("HostFixture", "3"))
+	recv(host)
+	recv(host)
+	recv(guest)
+	// A storage failure while checking a newer report ends the owner's
+	// connection, as in Python, so the superseded report is never recorded.
+	ladder.failWith(errors.New("storage unavailable"))
+	send(host, "30", gs.S("1"), gs.S("0"), entry("HostFixture", "5"))
+	host.ExpectClosed()
+	h.Locked(func() {
+		_, ok := m.PendingResult("1")
+		require.False(t, ok, "superseded result kept")
+		_, ok = m.RoomMatch(1000)
+		require.False(t, ok, "match kept after its owner closed")
+	})
+	for _, call := range ladder.Calls() {
+		require.False(t, call.record, "ladder recorded %+v", call)
+	}
 }

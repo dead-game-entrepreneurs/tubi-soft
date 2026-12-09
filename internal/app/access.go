@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"sync"
 	"time"
@@ -16,6 +17,14 @@ const (
 	authLimit       = 10
 	authWindow      = 60 * time.Second
 	hashConcurrency = 2
+)
+
+// Acquire's refusal reasons, logged as the `reason` field.
+var (
+	errNotAllowed   = errors.New("address not allowed")
+	errTotalLimit   = errors.New("connection limit")
+	errAddressLimit = errors.New("per-address connection limit")
+	errAttemptRate  = errors.New("connection attempt rate")
 )
 
 // AccessPolicy bounds GS connections (AccessPolicy in the Python service's
@@ -64,24 +73,27 @@ func (p *AccessPolicy) Allowed(ip netip.Addr) bool {
 	return false
 }
 
-// Acquire admits a new connection from ip. Every true result must be paired
-// with one Release.
-func (p *AccessPolicy) Acquire(ip netip.Addr) bool {
+// Acquire admits a new connection from ip, or returns why it was refused.
+// Every nil result must be paired with one Release.
+func (p *AccessPolicy) Acquire(ip netip.Addr) error {
 	if !p.Allowed(ip) {
-		return false
+		return errNotAllowed
 	}
 	ip = ip.Unmap()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.total >= p.maxConns || p.active[ip] >= p.perIP {
-		return false
+	if p.total >= p.maxConns {
+		return errTotalLimit
+	}
+	if p.active[ip] >= p.perIP {
+		return errAddressLimit
 	}
 	if !p.take(p.attempts, ip, attemptLimit, attemptWindow) {
-		return false
+		return errAttemptRate
 	}
 	p.active[ip]++
 	p.total++
-	return true
+	return nil
 }
 
 // Release ends a connection admitted by Acquire.

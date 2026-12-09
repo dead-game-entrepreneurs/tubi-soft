@@ -375,7 +375,6 @@ func (l *Ladder) Board(ctx context.Context, ladder int) ([]BoardRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	storage.SortR6Board(rows)
 	board := make([]BoardRow, len(rows))
 	for i, r := range rows {
 		board[i] = BoardRow{Rank: i + 1, R6Row: r, CountryID: CountryID(r.Country)}
@@ -478,17 +477,44 @@ func floorDiv64(a, b int64) int64 {
 	return q
 }
 
-// count parses a non-negative ASCII decimal, saturating far above any useful
-// value (Python's int() is unbounded).
+// count parses a non-negative decimal in any Unicode digits (Python's isdecimal and int),
+// saturating at MaxInt32 before int can overflow.
 func count(v gs.Value) (int, bool) {
-	if !v.IsString() || !game.IsDecimal(v.Text) {
+	if !v.IsString() || v.Text == "" {
 		return 0, false
 	}
 	n := 0
-	for i := 0; i < len(v.Text); i++ {
-		n = min(n*10+int(v.Text[i]-'0'), math.MaxInt32)
+	for _, r := range v.Text {
+		d, ok := decimalDigit(r)
+		if !ok {
+			return 0, false
+		}
+		if n > (math.MaxInt32-d)/10 {
+			n = math.MaxInt32
+		} else {
+			n = n*10 + d
+		}
 	}
 	return n, true
+}
+
+// decimalDigit is r's value as a Unicode decimal digit (category Nd, whose
+// ranges are runs of ten starting at zero).
+func decimalDigit(r rune) (int, bool) {
+	if r >= '0' && r <= '9' {
+		return int(r - '0'), true
+	}
+	for _, g := range unicode.Nd.R16 {
+		if r >= rune(g.Lo) && r <= rune(g.Hi) {
+			return int(r-rune(g.Lo)) % 10, true
+		}
+	}
+	for _, g := range unicode.Nd.R32 {
+		if r >= rune(g.Lo) && r <= rune(g.Hi) {
+			return int(r-rune(g.Lo)) % 10, true
+		}
+	}
+	return 0, false
 }
 
 // RankingTable answers a ranking query (operation 1) from the stored ladders.

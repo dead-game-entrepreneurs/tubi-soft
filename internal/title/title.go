@@ -1,11 +1,5 @@
-// Package title composes Game Service services into one title's runtime.
-//
-// A title (internal/games/<slug>) is a Definition: its identity (game.Info)
-// and a Build function returning the services it uses and their codecs.
-// Assemble builds those services into a service.Runtime in the fixed order
-// that sets message precedence and close-hook order: proxy, router, friends,
-// lobby, match, host channel. Every title declares its Connectivity; the
-// relay is attached by internal/server once its mode is known.
+// Package title composes a title's Definition (internal/games/<slug>) into one runtime, in the
+// precedence order of docs/architecture.md#services.
 package title
 
 import (
@@ -51,9 +45,8 @@ type Services struct {
 	Lobby   *lobby.Options
 	// Match requires Lobby.
 	Match *match.Options
-	// HostChannel serves the reliable UDP host channel on the router port.
-	// Nil still answers the transport with a codec that supports no host
-	// operations, as every Python runtime bound that socket.
+	// HostChannel serves the reliable UDP host channel on the router port; nil still answers the
+	// transport but refuses host operations (docs/services/hostchannel.md#role).
 	HostChannel hostchannel.Codec
 	// NATBigEndian: the NAT service reports addresses as host-order integers.
 	NATBigEndian bool
@@ -63,10 +56,8 @@ type Services struct {
 	Connectivity Connectivity
 }
 
-// Connectivity declares how a title's players connect for gameplay: out to
-// a public dedicated server, or to a peer host through NAT, which every
-// peer-hosted title supports with a relay codec (docs/ports.md,
-// docs/services/relay.md).
+// Connectivity is how a title's players reach each other's games: dedicated servers, or a peer
+// host through a relay codec (docs/services/relay.md#connectivity-and-modes).
 type Connectivity struct {
 	// Dedicated: players connect out to dedicated servers; no relay.
 	Dedicated bool
@@ -89,14 +80,9 @@ func (c Connectivity) Validate() error {
 	return nil
 }
 
-// Mode resolves the operator's TUBISOFT_<SLUG>_RELAY_MODE ("" when unset)
-// for a validated declaration. Unset is adaptive when the title declares
-// it, else relay. Adaptive without a declared signal is an error, as is any
-// mode for a dedicated title. A title still on the placeholder
-// relay.Unsupported codec defaults to direct and refuses relay and adaptive.
-// fallback reports that direct was chosen for that placeholder rather than
-// by the operator. Dedicated titles resolve to ("", false, nil).
-func (c Connectivity) Mode(slug, requested string) (mode relay.Mode, fallback bool, err error) {
+// Mode resolves TUBISOFT_<SLUG>_RELAY_MODE ("" when unset); placeholder reports a relay.Unsupported
+// codec, which allows only an explicit direct (docs/services/relay.md#connectivity-and-modes).
+func (c Connectivity) Mode(slug, requested string) (mode relay.Mode, placeholder bool, err error) {
 	name := "TUBISOFT_" + strings.ToUpper(slug) + "_RELAY_MODE"
 	if c.Dedicated {
 		if requested != "" {
@@ -104,10 +90,11 @@ func (c Connectivity) Mode(slug, requested string) (mode relay.Mode, fallback bo
 		}
 		return "", false, nil
 	}
+	missing := relay.Implemented(c.Relay)
 	if requested == "" {
 		switch {
-		case relay.Implemented(c.Relay) != nil:
-			return relay.ModeDirect, true, nil
+		case missing != nil:
+			return "", true, fmt.Errorf("%s: %w; set direct to run without a relay for LAN testing", name, missing)
 		case c.Adaptive != nil:
 			return relay.ModeAdaptive, false, nil
 		}
@@ -119,12 +106,10 @@ func (c Connectivity) Mode(slug, requested string) (mode relay.Mode, fallback bo
 	if mode == relay.ModeAdaptive && c.Adaptive == nil {
 		return "", false, fmt.Errorf("%s: %s has no direct-connection failure signal; use relay or direct", name, slug)
 	}
-	if mode != relay.ModeDirect {
-		if err := relay.Implemented(c.Relay); err != nil {
-			return "", false, fmt.Errorf("%s: %w", name, err)
-		}
+	if mode != relay.ModeDirect && missing != nil {
+		return "", true, fmt.Errorf("%s: %w", name, missing)
 	}
-	return mode, false, nil
+	return mode, missing != nil, nil
 }
 
 // Definition registers a title in cmd/tubisoft.
@@ -146,10 +131,8 @@ type Runtime struct {
 	HostChannel *hostchannel.Service
 }
 
-// Assemble builds services into rt in precedence order. It refuses a title
-// without a valid Connectivity declaration. The relay is attached
-// separately by the caller once its configuration is known (AttachRelay),
-// since its mode is an operator setting.
+// Assemble builds services into rt in precedence order and refuses an invalid Connectivity; the
+// caller attaches the relay (AttachRelay) once the operator's mode is known.
 func Assemble(rt *service.Runtime, key *gs.PrivateKey, svcs Services) (*Runtime, error) {
 	if err := svcs.Connectivity.Validate(); err != nil {
 		return nil, fmt.Errorf("title %s: %w", rt.Info.Slug, err)

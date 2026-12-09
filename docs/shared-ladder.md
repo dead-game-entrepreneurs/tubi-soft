@@ -52,7 +52,8 @@ The keyring format is unchanged from the Python service. It is a private JSON
 list of 1 to 32 entries. Each entry has exactly `worker`, `key_file` and
 `products`, for example a worker ID and `["GHOSTRECON2PS2"]`. `key_file` points
 to a separate private file containing a unique printable random key of 32 to
-256 bytes; surrounding whitespace is ignored. Relative paths resolve against
+256 bytes; surrounding whitespace is ignored but counts toward the file's
+256-byte limit, as in the Python service. Relative paths resolve against
 the keyring's directory. Worker names and keys must be unique. Do not commit
 either file; use mode 0600, readable by UID 10001. The worker identity/product
 scope must match the incoming report.

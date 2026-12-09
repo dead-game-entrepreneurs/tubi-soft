@@ -31,11 +31,11 @@ func policy(t *testing.T, networks string) (*AccessPolicy, *clock) {
 func TestAccessConnectionAndAuthenticationLimits(t *testing.T) {
 	p, _ := policy(t, "192.0.2.0/24")
 	p.perIP = 1
-	require.False(t, p.Acquire(addr("198.51.100.2")), "address outside the allowed networks was admitted")
-	require.True(t, p.Acquire(addr("192.0.2.2")), "per-address limit")
-	require.False(t, p.Acquire(addr("192.0.2.2")), "per-address limit")
+	require.ErrorIs(t, p.Acquire(addr("198.51.100.2")), errNotAllowed, "address outside the allowed networks was admitted")
+	require.NoError(t, p.Acquire(addr("192.0.2.2")), "per-address limit")
+	require.ErrorIs(t, p.Acquire(addr("192.0.2.2")), errAddressLimit, "per-address limit")
 	p.Release(addr("192.0.2.2"))
-	require.True(t, p.Acquire(addr("192.0.2.2")), "released slot was not reusable")
+	require.NoError(t, p.Acquire(addr("192.0.2.2")), "released slot was not reusable")
 	for i := 0; i < 10; i++ {
 		require.True(t, p.AllowAuthentication(addr("192.0.2.2")), "authentication %d refused", i+1)
 	}
@@ -46,15 +46,15 @@ func TestAccessAttemptWindow(t *testing.T) {
 	p, c := policy(t, "192.0.2.0/24")
 	ip := addr("192.0.2.3")
 	for i := 0; i < 30; i++ {
-		require.True(t, p.Acquire(ip), "attempt %d refused", i+1)
+		require.NoError(t, p.Acquire(ip), "attempt %d refused", i+1)
 		p.Release(ip)
 		c.advance(100 * time.Millisecond)
 	}
-	require.False(t, p.Acquire(ip), "31st attempt within 10 seconds admitted")
+	require.ErrorIs(t, p.Acquire(ip), errAttemptRate, "31st attempt within 10 seconds admitted")
 	// The first attempt was at t=0; at t=10s it has expired.
 	c.advance(10*time.Second - 3*time.Second)
-	require.True(t, p.Acquire(ip), "window did not slide by exactly the expired attempts")
-	require.False(t, p.Acquire(ip), "window did not slide by exactly the expired attempts")
+	require.NoError(t, p.Acquire(ip), "window did not slide by exactly the expired attempts")
+	require.Error(t, p.Acquire(ip), "window did not slide by exactly the expired attempts")
 }
 
 func TestAuthenticationWindowAndTableBound(t *testing.T) {
@@ -90,7 +90,7 @@ func TestAccessConcurrentUse(t *testing.T) {
 			defer wg.Done()
 			ip := netip.AddrFrom4([4]byte{10, 2, 0, byte(g)})
 			for i := 0; i < 20; i++ {
-				if p.Acquire(ip) {
+				if p.Acquire(ip) == nil {
 					p.AllowAuthentication(ip)
 					p.Release(ip)
 				}

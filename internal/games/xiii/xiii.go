@@ -99,7 +99,8 @@ func (c *LobbyCodec) Registration(fields []gs.Value, peerIP string) (lobby.RoomS
 	if _, err := game.Unsigned(v[12], 32); err != nil {
 		return lobby.RoomSpec{}, errors.New("invalid registration flags")
 	}
-	if port, err := strconv.Atoi(v[14].Text); err != nil || port < 1 || port > 65535 {
+	port, err := strconv.Atoi(v[14].Text)
+	if err != nil || port < 1 || port > 65535 {
 		return lobby.RoomSpec{}, errors.New("invalid registration game port")
 	}
 	for _, i := range []int{7, 8, 15} {
@@ -110,7 +111,7 @@ func (c *LobbyCodec) Registration(fields []gs.Value, peerIP string) (lobby.RoomS
 	return lobby.RoomSpec{
 		Name: v[2].Text, Product: v[3].Text, GroupType: v[4].Text, ParentID: v[1].Text, Flags: v[12].Text,
 		MaxPlayers: v[5].Text, MaxSpectators: v[6].Text, Info: v[7].Bytes, AdditionalInfo: v[15].Bytes,
-		GamePort: v[14].Text, GameVersion: v[10].Text, SDKVersion: v[11].Text,
+		GamePort: strconv.Itoa(port), GameVersion: v[10].Text, SDKVersion: v[11].Text,
 		LocalIP: UsableIPv4(v[13].Text, peerIP),
 	}, nil
 }

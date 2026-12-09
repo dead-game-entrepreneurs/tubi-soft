@@ -67,9 +67,8 @@ func (h *harness) register(owner, info string) *lobby.Room {
 func (h *harness) grant(user string, until time.Time) { h.handoffs.Grant("192.0.2.2", user, until) }
 
 func TestDataSequencePassesWindowSizeAndWrapsAtTwiceTheWindow(t *testing.T) {
-	// Client 0x01d52ee0 shifts the SYN-ACK's window left once for its receive
-	// ring. Live ACKs ceased when the old implementation sent sequence zero
-	// after nine instead of continuing at ten.
+	// A window of ten means a 20-slot ring: 9 continues at 10 and 19 wraps to 0. See
+	// docs/games/xiii/network-protocol.md#audit-during-the-first-working-match.
 	h := newHarness(t)
 	s := newSession(0x1234, 0, h.now)
 	s.nextSegment = 9
@@ -137,9 +136,7 @@ func TestHostNotificationRetriesStopOnAckWithoutReplacingCachedRequestReply(t *t
 	require.Len(t, h.sent, 2, "acknowledged notification retried")
 }
 
-// The lobby's PlayerPort call moved into MemberInfo: invalid guest data is
-// an error (closing the guest's connection) and nothing is sent; the
-// owner's data is skipped before it is parsed.
+// Invalid guest data is an error and sends nothing; the owner's data is skipped unparsed.
 func TestMemberInfoRejectsInvalidGuestDataAndMemberLeftNotifies(t *testing.T) {
 	h := newHarness(t)
 	room := h.register("host", "info")
@@ -290,6 +287,50 @@ func TestRoomRemovalAndIdleExpiryEndHostSessions(t *testing.T) {
 	require.Nil(t, h.rooms.ActiveRoom(room.ID), "idle session's room kept")
 }
 
+func TestBoundSessionKeepsItsRoomAndRepeatsItsOwnLogin(t *testing.T) {
+	h := newHarness(t)
+	room := h.register("user", "description:7777")
+	other := h.register("other", "description:7777")
+	h.grant("user", h.now.Add(time.Minute))
+	h.probe.receive(syn(0), hostPeer)
+	h.probe.receive(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))}), hostPeer)
+	s := h.probe.sessions[hostPeer]
+	require.Same(t, room, s.room)
+	// Another pending room on the same transport is refused and stays pending.
+	h.grant("other", h.now.Add(time.Minute))
+	count := len(h.sent)
+	h.probe.receive(request(1, 0xd2, []gs.Value{gs.S("other"), gs.S(strconv.Itoa(other.ID))}), hostPeer)
+	require.Len(t, h.sent, count, "room change answered")
+	require.False(t, other.Active, "room change activated the other room")
+	require.True(t, h.handoffs.Valid("192.0.2.2", "other"), "room change consumed the handoff")
+	require.Same(t, room, s.room)
+	// The same room's login is answered again.
+	h.grant("user", h.now.Add(time.Minute))
+	h.probe.receive(request(2, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))}), hostPeer)
+	require.Len(t, h.sent, count+1, "repeated login not answered")
+	require.Same(t, room, s.room)
+}
+
+func TestHostLoginFromANewPortReplacesTheOldSession(t *testing.T) {
+	h := newHarness(t)
+	room := h.register("user", "description:7777")
+	h.grant("user", h.now.Add(time.Minute))
+	h.probe.receive(syn(0), hostPeer)
+	h.probe.receive(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))}), hostPeer)
+	moved := netip.AddrPortFrom(hostPeer.Addr(), hostPeer.Port()+1)
+	h.grant("user", h.now.Add(time.Minute))
+	h.probe.receive(syn(0), moved)
+	h.probe.receive(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))}), moved)
+	require.Len(t, h.probe.sessions, 1, "old session kept")
+	require.Same(t, room, h.probe.sessions[moved].room)
+	// The old transport can no longer end the room.
+	h.probe.receive(hdr(srp.Header{Flags: srp.IDENT | srp.FIN, Segment: 1, Ack: 1}), hostPeer)
+	h.now = h.now.Add(ActiveIdle / 2)
+	h.probe.expireSessions()
+	require.Same(t, room, h.rooms.ActiveRoom(room.ID), "room removed by the old session")
+	require.Len(t, h.probe.sessions, 1, "new session ended")
+}
+
 func TestServeAnswersOverUDPAndEndsSessionsOnShutdown(t *testing.T) {
 	now := time.Now()
 	info := hostchanneltest.XIIIInfo
@@ -326,7 +367,8 @@ func TestServeAnswersOverUDPAndEndsSessionsOnShutdown(t *testing.T) {
 	}
 	h, _ := srp.ParseHeader(exchange(syn(0)))
 	require.Equal(t, uint16(srp.IDENT|srp.SYN|srp.ACK), h.Flags, "SYN-ACK %+v", h)
-	_, fields := response(t, exchange(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))})))
+	gh, fields := response(t, exchange(request(0, 0xd2, []gs.Value{gs.S("user"), gs.S(strconv.Itoa(room.ID))})))
+	require.Equal(t, 0x26, gh.MessageType, "login reply %+v", gh)
 	require.True(t, fields[0].Is("210"), "login reply %v", fields)
 	rt.Mu.Lock()
 	notified := probe.NotifyHost(room, [][]gs.Value{{gs.S("51"), gs.L(gs.S("guest"))}})
@@ -336,7 +378,9 @@ func TestServeAnswersOverUDPAndEndsSessionsOnShutdown(t *testing.T) {
 	buf := make([]byte, 2048)
 	n, err := client.Read(buf)
 	require.NoError(t, err, "notification not received")
-	require.GreaterOrEqual(t, n, srp.HeaderSize, "notification not received")
+	gh, fields = response(t, buf[:n])
+	require.Equal(t, 0xd1, gh.MessageType, "notification %+v %v", gh, fields)
+	require.True(t, gs.EqualValues(fields, []gs.Value{gs.S("51"), gs.L(gs.S("guest"))}), "notification %v", fields)
 
 	cancel()
 	select {
