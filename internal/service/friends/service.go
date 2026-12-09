@@ -559,7 +559,8 @@ func (f *Service) message(ctx context.Context, s *service.Session, m *service.Me
 	undelivered, missed := "", false
 	withheld := 0
 	for _, r := range recipients {
-		ch, ok := f.channel(storage.Fold(r.Text))
+		key := storage.Fold(r.Text)
+		ch, ok := f.channel(key)
 		if !ok {
 			if undelivered == "" {
 				undelivered = r.Text
@@ -578,6 +579,15 @@ func (f *Service) message(ctx context.Context, s *service.Session, m *service.Me
 		if ignoring[storage.Fold(s.User)] {
 			// Dropped without telling the sender.
 			withheld++
+			continue
+		}
+		// The lookup released Runtime.Mu: the recipient may have signed out or
+		// reauthenticated meanwhile.
+		if now, ok := f.channel(key); !ok || now.s != ch.s {
+			if undelivered == "" {
+				undelivered = r.Text
+			}
+			missed = true
 			continue
 		}
 		ch.push(0x65, game.Strs(s.User, text, f.messageTime()))

@@ -631,13 +631,13 @@ func TestReauthenticationEndsTheFormerFriendsChannel(t *testing.T) {
 	require.Equal(t, []string{"formerfixture", "latterfixture"}, h.signOuts(), "signed out")
 }
 
-// gatedStore pauses the next Friends or AddFriend call, after it reaches the
-// store, once armed; removes reports each RemoveFriend call.
+// gatedStore pauses the next Friends, AddFriend or Ignoring call, after it
+// reaches the store, once armed; removes reports each RemoveFriend call.
 type gatedStore struct {
 	storage.Store
-	friendsArmed, addArmed atomic.Bool
-	entered, release       chan struct{}
-	removes                chan struct{}
+	friendsArmed, addArmed, ignoringArmed atomic.Bool
+	entered, release                      chan struct{}
+	removes                               chan struct{}
 }
 
 func newGatedStore() *gatedStore {
@@ -664,6 +664,12 @@ func (g *gatedStore) AddFriend(ctx context.Context, owner, friend, group string)
 	return name, ok, err
 }
 
+func (g *gatedStore) Ignoring(ctx context.Context, owner string, names []string) (map[string]bool, error) {
+	ignoring, err := g.Store.Ignoring(ctx, owner, names)
+	g.gate(&g.ignoringArmed)
+	return ignoring, err
+}
+
 func (g *gatedStore) RemoveFriend(ctx context.Context, owner, friend string) (bool, error) {
 	g.removes <- struct{}{}
 	return g.Store.RemoveFriend(ctx, owner, friend)
@@ -676,6 +682,27 @@ func (g *gatedStore) waitEntered(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the gated call did not reach the store")
 	}
+}
+
+// TestARecipientReauthenticatingDuringTheIgnoreLookupGetsNothing: a message is
+// not pushed to a channel whose connection changed account while unlocked.
+func TestARecipientReauthenticatingDuringTheIgnoreLookupGetsNothing(t *testing.T) {
+	store := newGatedStore()
+	h := newHarnessWithStore(t, friends.Options{Full: true}, false, store)
+	h.CreateAccount("LatterFixture", password)
+	recipient := h.account(hostIP, "FormerFixture")
+	sender := h.account(guestIP, "SenderFixture")
+	friendsLogin(recipient)
+	friendsLogin(sender)
+
+	store.ignoringArmed.Store(true)
+	sender.Send(0x58, strs("FormerFixture"), gs.S("text"))
+	store.waitEntered(t)
+	recipient.Send(0x4d, gs.S("LatterFixture"))
+	recipient.Expect(0x26, b(0x4d))
+	close(store.release)
+	sender.Expect(0x27, b(0x58), gs.L(zero4(), gs.S("FormerFixture")))
+	recipient.ExpectSilence(quiet)
 }
 
 // TestAnAddDuringAFriendsLoginReadIsKept: another session of the account
