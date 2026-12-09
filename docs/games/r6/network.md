@@ -739,11 +739,13 @@ Queries:
   finished match gets zeros, as before.
 - Type 3 `[start, count]` returns rows from a 0-based position.
 - Type 1 `[alias, count]` returns a window around the player.
-- The ladder number, start and count accept any Unicode decimal digits (as
-  Python's `isdecimal` and `int` did) and saturate at MaxInt32. A page holds
+- The ladder number must be ASCII digits within 32 bits. Start and count
+  accept any Unicode decimal digits (as Python's `isdecimal` and `int` did)
+  and saturate at MaxInt32. A page holds
   at most 100 rows, fewer when that many full rows would not fit the GS
   encoder's item limit beside the reply envelope.
-- A requested column that is unknown or repeated gets the empty form.
+- A requested column that is unknown or repeated gets the empty form, except
+  in a type-2 (named players) query, which rejects it.
 - Rows are ordered by rating, then kills. `GLOBAL_RANK` is the position.
 - `RATIO` is kills ÷ deaths and `TEAMRATIO` is team wins ÷ team rounds,
   each ×100 and rounded down (1.5 is sent as 150). Every cell except
@@ -847,6 +849,11 @@ whose direct attempt fails is relayed from then on. `relay` forces the relay
 for everyone (set it if adaptive mode does not recover in testing); `direct`
 is only the operator's LAN override. Status: loopback-verified; retail play
 in either mode is **Pending**.
+
+Internet play is limited for players behind destination-dependent (symmetric)
+NAT: the relay forwards only from the endpoint the NAT proof observed, so a game
+socket that maps to a different external port toward the relay cannot be
+relayed in either mode ([relay limits](../../services/relay.md#limits)).
 
 ### Fields the codec rewrites
 

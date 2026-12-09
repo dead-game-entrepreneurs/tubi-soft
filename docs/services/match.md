@@ -49,7 +49,7 @@ No environment settings.
 | Hook | Used for |
 | --- | --- |
 | `MatchStartedEvent(room, matchID)` | push when a round starts |
-| `MatchResultsEvent(matchID, entries, mode, changes)` | validation (called first with nil `changes`), the push for accepted results (`changes` from `Provisional`, or nil without a ladder) and for the recorded finish (`changes` from `Record`); an error rejects the results. A ladder's `Provisional` must check no more strictly than its codec |
+| `MatchResultsEvent(matchID, entries, mode, changes)` | validation (called first with nil `changes`), the push for accepted results (`changes` from `Provisional`, or nil without a ladder) and for the recorded finish (`changes` from `Record`); an error rejects the results, except for the finish event: `Record` has already stored the result, so an error only stops the push. A ladder's `Provisional` must check no more strictly than its codec |
 
 `match.Ladder` (`game.Ladder` satisfies it): `Provisional(ctx, entries, mode)`
 validates a mid-round report and returns rating changes without storing;

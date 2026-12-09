@@ -507,6 +507,11 @@ does not recover in testing. `direct` is the LAN override. Status:
 loopback-verified, retail **Pending** for both modes. See
 [the relay service](../../services/relay.md).
 
+Internet play is limited for players behind destination-dependent (symmetric)
+NAT: the relay forwards only from the endpoint the NAT proof observed, so a game
+socket that maps to a different external port toward the relay cannot be
+relayed in either mode ([relay limits](../../services/relay.md#limits)).
+
 ### The sign-in NAT proof
 
 `UGameServiceSubsystem::Tick` runs NAT discovery once per sign-in, before the

@@ -61,6 +61,8 @@ type ladder struct {
 	calls []ladderCall
 	// fail is returned by later Provisional calls (a storage failure).
 	fail error
+	// during runs inside the next Provisional call, with Runtime.Mu released.
+	during func()
 }
 
 func (l *ladder) call(record bool, entries []gs.Value, mode gs.Value) string {
@@ -76,6 +78,13 @@ func (l *ladder) call(record bool, entries []gs.Value, mode gs.Value) string {
 
 func (l *ladder) Provisional(_ context.Context, entries []gs.Value, mode gs.Value) (any, error) {
 	changes := l.call(false, entries, mode)
+	l.mu.Lock()
+	during := l.during
+	l.during = nil
+	l.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.fail != nil {
@@ -316,6 +325,26 @@ func TestAnInvalidReportKeepsTheEarlierResultWithoutAskingTheLadder(t *testing.T
 		r, ok := m.PendingResult("1")
 		require.True(t, ok, "earlier result dropped")
 		require.True(t, gs.EqualValues(r.Entries, []gs.Value{accepted}), "kept entries %+v", r.Entries)
+	})
+}
+
+func TestAReportWhoseMatchEndsDuringTheLadderCheckIsNotKept(t *testing.T) {
+	ladder := &ladder{}
+	h, m := harness(t, ladder)
+	host, guest := room(t, h)
+	send(host, "17", gs.S("1000"), gs.S("3"))
+	recv(host)
+	recv(host)
+	recv(guest)
+	// Another connection of the owner finishes the match while the ladder runs.
+	ladder.during = func() { h.Locked(func() { m.Forget(1000) }) }
+	send(host, "30", gs.S("1"), gs.S("0"), entry("HostFixture", "3"))
+	expect(host, lobby.Success("30", strs("1"))...)
+	host.ExpectSilence(50 * time.Millisecond)
+	guest.ExpectSilence(50 * time.Millisecond)
+	h.Locked(func() {
+		_, ok := m.PendingResult("1")
+		require.False(t, ok, "result kept for a finished match")
 	})
 }
 

@@ -264,6 +264,11 @@ Registration builder `0x01d64da0` obtains nested field 13 through `0x01d677f0` â
 
 **Assessment: adaptive relay by default** (`title.Connectivity{Relay: xiii.RelayCodec{}, Adaptive: &xiii.Adaptive}`; mode `adaptive` unless `TUBISOFT_XIII_RELAY_MODE` is set). XIII is host-client: guests dial the host's game UDP socket, which fails behind most home NATs and every carrier-grade NAT unless both sides go through the [relay](../../services/relay.md). Set `relay` to force the relay for everyone if adaptive mode does not recover in testing; `direct` is the LAN override.
 
+Internet play is limited for players behind destination-dependent (symmetric)
+NAT: the relay forwards only from the endpoint the NAT proof observed, so a game
+socket that maps to a different external port toward the relay cannot be
+relayed in either mode ([relay limits](../../services/relay.md#limits)).
+
 **Adaptive signal: the guest stays in the room** (`StayedInRoom`, 60 s). No XIII lobby operation reports a working game connection: no operation 34 has been observed or traced, and the Unreal connection (`HELLO`/`CHALLENGE`/`WELCOME`) runs between the peers' game sockets. A guest whose connection fails shows "Connection failed" and leaves its room (operation 8, as after a host loss about six seconds later, above), so a guest still in the room after 60 s counts as connected and one that leaves first is a failure that relays its host. That a failing guest always leaves within 60 s is **Pending** a retail trace; a client that waited longer on the error screen would be recorded as a success.
 
 **After a failure.** Each player's NAT proof (the host's after its launcher login, a guest's before it joins) leases a pool port in reserve while NAT reports the observed endpoint; the host's registration of that port (index 14 and the description's `:port`) and a guest's four-byte room-42 port confirm the leases. The failure re-advertises the open room (`GamePort`, both addresses and the description's `:port` name the host's lease), so the next guest's GAME_STARTED names the relay, and the host's events 50 and 66 for that guest carry the relay address and the guest's lease port. The relay forwards to the endpoints the NAT proofs observed. Guests that joined while the room was direct are left direct.

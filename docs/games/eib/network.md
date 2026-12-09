@@ -353,6 +353,11 @@ unchanged because this disc has the same layouts:
   parent membership), and in adaptive mode keeps it in reserve, so a host
   whose direct attempt fails is relayed without a new probe.
 
+Internet play is limited for players behind destination-dependent (symmetric)
+NAT: the relay forwards only from the endpoint the NAT proof observed, so a game
+socket that maps to a different external port toward the relay cannot be
+relayed in either mode ([relay limits](../../services/relay.md#limits)).
+
 **Tests:** `tests/games/eib/relay_socket_test.go` runs a Skirmish room
 (lobby 2) through the forced relay over loopback (session info and member
 events at the relay, UDP held until the host's permit and then forwarded

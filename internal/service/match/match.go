@@ -193,6 +193,15 @@ func (m *Service) Results(ctx context.Context, s *service.Session, h gs.Header, 
 			m.results.Delete(matchID)
 			return service.Close, err
 		}
+		// The lock was released: a finish or a new round may have replaced the match.
+		if again, ok := m.rooms[current.ID]; !ok || again != matchID || m.lobby.HostRoom(s) != current {
+			if err := s.Reply(h, 0xd1, ack...); err != nil {
+				return service.Close, err
+			}
+			s.Log.Info("results rejected", "match", matchID, "room", current.ID, "reason", "not-active-match")
+			return service.Keep, nil
+		}
+		members = m.lobby.InRoom(current.ID)
 		event, err = m.opts.Codec.MatchResultsEvent(matchID, entries, mode, changes)
 	}
 	if err != nil {

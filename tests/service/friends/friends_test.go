@@ -743,19 +743,20 @@ func TestFriendChangesApplyInStorageOrder(t *testing.T) {
 	adder.Send(0x4b, gs.S("FriendFixture"), gs.S("group"), zero4())
 	store.waitEntered(t)
 	remover.Send(0x4c, gs.S("FriendFixture"))
+	removed := false
 	select {
 	case <-store.removes:
 		// Without ordering the remove finishes here, before the add resumes.
 		remover.Expect(0x26, b(0x4c), gs.S("FriendFixture"))
+		removed = true
 	case <-time.After(quiet):
 	}
 	close(store.release)
 	adder.Expect(0x26, b(0x4b), gs.S("FriendFixture"))
 	adder.Expect(0x4a, record("FriendFixture", 1, "group", "")...)
-	select {
-	case <-store.removes:
+	if !removed {
+		// The serialized remove replies after it updates the cache.
 		remover.Expect(0x26, b(0x4c), gs.S("FriendFixture"))
-	default:
 	}
 	require.False(t, h.isFriend("SharedFixture", "FriendFixture"), "removed friend restored")
 }

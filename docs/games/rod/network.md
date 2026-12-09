@@ -263,6 +263,11 @@ required. The shared behavior is described in
 [the relay service](../../services/relay.md); the rest of this section
 describes the forced relay (`relay`).
 
+Internet play is limited for players behind destination-dependent (symmetric)
+NAT: the relay forwards only from the endpoint the NAT proof observed, so a game
+socket that maps to a different external port toward the relay cannot be
+relayed in either mode ([relay limits](../../services/relay.md#limits)).
+
 The normal GS NAT token exchange proves each real game socket's address/port.
 The relay returns a pending virtual endpoint only for an existing signed-in
 187 parent member with the matching product, SDK, name and observed source IP.
