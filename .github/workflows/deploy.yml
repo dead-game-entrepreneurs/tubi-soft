@@ -27,11 +27,29 @@ jobs:
     env:
       DEPLOY_REVISION: ${{ github.event.workflow_run.head_sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Concurrency serializes deployments but not commit order: a push whose CI finishes after a
+      # newer push's would otherwise replace it. Deploy only the current tip of main; the newer
+      # push deploys itself when its own CI passes.
+      - name: Skip a revision that is no longer the tip of main
+        id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" = "$DEPLOY_REVISION" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping $DEPLOY_REVISION: main is now at $tip"
+          fi
+      - if: steps.fresh.outputs.current == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
       - name: Configure restricted deployment key
+        if: steps.fresh.outputs.current == 'true'
         env:
           DEPLOY_KEY: ${{ secrets.TUBISOFT_DEPLOY_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.TUBISOFT_KNOWN_HOSTS }}
@@ -43,6 +61,7 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/tubisoft-deploy"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
       - name: Deploy to RackNerd
+        if: steps.fresh.outputs.current == 'true'
         env:
           DEPLOY_HOST: ${{ secrets.TUBISOFT_RACK_HOST }}
           DEPLOY_USER: ${{ secrets.TUBISOFT_RACK_USER }}

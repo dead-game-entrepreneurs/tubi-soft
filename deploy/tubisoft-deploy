@@ -41,8 +41,11 @@ compose() {
 
 compose "$release" config --quiet
 docker build -t "tubisoft-game-service:$revision" "$release"
-# Migrations run at startup and cannot be undone by an older image: dump first.
-"$base/bin/backup"
+# Migrations run at startup and cannot be undone by an older image: dump first (there is no
+# database to dump before a host's first deployment).
+if [[ $(docker inspect -f '{{.State.Running}}' tubisoft-postgres-1 2>/dev/null) == true ]]; then
+  "$base/bin/backup"
+fi
 if running=$(docker inspect --format '{{.Image}}' tubisoft-game-service-1 2>/dev/null); then
   docker tag "$running" tubisoft-game-service:rollback
 fi

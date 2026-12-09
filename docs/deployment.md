@@ -339,8 +339,27 @@ key that may run only [`deploy/tubisoft-deploy`](../deploy/tubisoft-deploy):
    and the host's `shared/compose.go-local.yaml`;
 6. if the service does not become healthy within 120 s, retag `:rollback` and
    bring the previous release back up (after a migration this fails; restore the
-   dump from step 4 as under [Backup and restore](#backup-and-restore)); on
-   success, point `current` at the release.
+   dump from step 4 as below); on success, point `current` at the release.
+
+To restore the pre-deploy dump on the host, use `bin/tubisoft`, which carries the
+project name, environment file and overlay (bare `docker compose` does not), and
+the newest `backups/<timestamp>/tubisoft.dump` that `bin/backup` wrote in step 4:
+
+```sh
+set -e
+cd ~/tubisoft-game-service
+dump=$(ls -d backups/2*Z | tail -1)/tubisoft.dump
+bin/tubisoft stop game-service
+bin/tubisoft exec -T postgres pg_restore --list < "$dump" > /dev/null
+bin/tubisoft exec -T postgres dropdb -U tubisoft --if-exists tubisoft
+bin/tubisoft exec -T postgres createdb -U tubisoft tubisoft
+bin/tubisoft exec -T postgres pg_restore -U tubisoft -d tubisoft --no-owner \
+  --exit-on-error --single-transaction < "$dump"
+bin/tubisoft up -d game-service
+```
+
+with `current` and the `:local` image pointing at the release that matches the
+dump (the previous release's image is `tubisoft-game-service:rollback`).
 
 A deploy that changes the image restarts the game service, which disconnects
 everyone signed in; XIII hosts and 187 players should restart the game before
@@ -351,13 +370,28 @@ The host layout is `~/tubisoft-game-service/{releases/<revision>, current, share
 shared/compose.go-local.yaml, bin/tubisoft, bin/backup, backups/}`, where
 `bin/tubisoft` runs `docker compose --project-name tubisoft --env-file shared/.env
 -f current/compose.yaml -f shared/compose.go-local.yaml` and `bin/backup` keeps
-fourteen daily `pg_dump` archives (cron). To set it up on a new host: install
-`deploy/tubisoft-deploy` as root-owned `/usr/local/sbin/tubisoft-deploy`, add a
-dedicated ed25519 key to the deploy user's `authorized_keys` as
-`restrict,command="/usr/local/sbin/tubisoft-deploy" <key>`, and set the
-`production` environment secrets `TUBISOFT_DEPLOY_KEY` (the private key),
-`TUBISOFT_KNOWN_HOSTS` (the host's verified `known_hosts` lines),
-`TUBISOFT_RACK_HOST` and `TUBISOFT_RACK_USER`. A manual deploy is the same
+fourteen daily `pg_dump` archives (cron). To set it up on a new host, as the
+deploy user (who must be in the `docker` group):
+
+1. Create the layout: `mkdir -m 700 -p ~/tubisoft-game-service/{releases,shared,bin,backups}`.
+2. Write `shared/.env` (mode 0600, as under [Configuration](#configuration)) and
+   `shared/compose.go-local.yaml` (at least `services: {}`; racknerd keeps a
+   larger log rotation for debug logging there).
+3. Install `bin/tubisoft` and `bin/backup` as described above (the deploy
+   script calls `bin/backup` before every deployment), and the daily cron for
+   `bin/backup`.
+4. Deploy the first revision once by hand with the manual command below, so that
+   `current` exists and PostgreSQL is initialized (or imported, as under
+   [Moving from the Python service](#moving-from-the-python-service)).
+5. Install `deploy/tubisoft-deploy` as root-owned `/usr/local/sbin/tubisoft-deploy`,
+   add a dedicated ed25519 key to the deploy user's `authorized_keys` as
+   `restrict,command="/usr/local/sbin/tubisoft-deploy" <key>`, and set the
+   `production` environment secrets `TUBISOFT_DEPLOY_KEY` (the private key),
+   `TUBISOFT_KNOWN_HOSTS` (the host's verified `known_hosts` lines),
+   `TUBISOFT_RACK_HOST` and `TUBISOFT_RACK_USER`.
+
+The workflow also skips a revision that is no longer the tip of `main` when its
+turn comes, so a push whose CI finishes late cannot replace a newer deployment. A manual deploy is the same
 command over a normal SSH session:
 `git archive <revision> | ssh host 'SSH_ORIGINAL_COMMAND="deploy <revision>" /usr/local/sbin/tubisoft-deploy'`.
 
