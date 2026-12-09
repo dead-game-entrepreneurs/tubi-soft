@@ -203,6 +203,10 @@ with six players therefore sends `5`, `6`, `0`. An earlier version of the
 profile read these as players, spectators and flags, so the list showed a
 maximum of 5.
 
+Tubisoft accepts a player limit of 1 to 64; the retail maximum is untraced.
+The GS item limit (2,048) fits a full 64-player operation 30 report (26 items
+per entry) and its results event.
+
 Reader `0x0041ba60` expects `["38", ["12", [room-id, text, parent-id]]]`;
 `0x004284f0` files the new room under that parent. A failure (`39`) carries
 the error text at the same index. Owner operations 15, 17, 30, 31 and 33 each

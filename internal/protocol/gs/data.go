@@ -8,11 +8,12 @@ import (
 	"strings"
 )
 
-// Bounds for the GS data-list subset. They are local resource limits.
+// Bounds for the GS data-list subset. They are local resource limits;
+// MaxItems fits a full 64-player R6 results report (about 1,670 items).
 const (
 	MaxPayload = 65535
 	MaxDepth   = 16
-	MaxItems   = 1024
+	MaxItems   = 2048
 )
 
 type Kind uint8

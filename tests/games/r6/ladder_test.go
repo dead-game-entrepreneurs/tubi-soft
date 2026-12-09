@@ -413,7 +413,7 @@ func TestFullBoardPagesFitTheProxyEncoder(t *testing.T) {
 		titletest.RequireValue(t, gs.S("100"), inner[1], "%s total", name)
 		require.Len(t, inner[2].Items, len(r6.Columns), "%s columns", name)
 		require.NotEmpty(t, inner[3].Items, name)
-		require.Less(t, len(inner[3].Items), 100, "%s rows", name)
+		require.LessOrEqual(t, len(inner[3].Items), 100, "%s rows", name)
 	}
 	// Duplicate requested columns fall back to the empty table.
 	dup := setLadder(rankingQuery(8, "3", "ALIAS", "ALIAS"), "3")
@@ -431,4 +431,24 @@ func TestSelfQueriesValidateAliasesWithoutColumns(t *testing.T) {
 	}
 	ok := setSelection(setLadder(rankingQuery(5, "2"), "3"), "LadderOne")
 	require.Len(t, table(t, h, ok)[1].Items[3].Items, 1, "valid self query")
+}
+
+// TestAFullRoomsResultsFitTheGSLimits: a report from the largest room R6
+// registration accepts (64 players) decodes, and its results event encodes.
+func TestAFullRoomsResultsFitTheGSLimits(t *testing.T) {
+	entries := make([]gs.Value, 64)
+	for i := range entries {
+		entries[i] = entry(fmt.Sprintf("Player%02d", i), 2+i%2, entryOpts{kills: 3, deaths: 2})
+	}
+	report := []gs.Value{gs.S("30"), gs.L(append([]gs.Value{gs.S("1"), gs.S("0")}, entries...)...)}
+	encoded, err := gs.Encode(report)
+	require.NoError(t, err, "report encodes")
+	decoded, err := gs.Decode(encoded)
+	require.NoError(t, err, "report decodes")
+	require.Len(t, decoded[1].Items, 66)
+
+	event, err := matchCodec(newTitle(t)).MatchResultsEvent("1", entries, gs.S("3"), nil)
+	require.NoError(t, err)
+	_, err = gs.Encode(event)
+	require.NoError(t, err, "results event encodes")
 }
