@@ -124,6 +124,13 @@ needed. No `ladderquery` string was found and no ranking proxy is enabled.
 Rankings, result scoring and friend-location joining are outside this adapter;
 their absence from the traced startup is not proof of every possible menu path.
 
+**Friend requests.** Adding a friend sends `4b`; about ten seconds later the game sends the
+friend request as a friends peer message, `5b [friend, [u32 length, data]]` (built at
+`0x0036b594`; the reply handler `0x0036c55c` expects `26 [5b, name]`, and the receiver reads
+`5a [sender, [length, data]]` at `0x0036bfec`). The service relays it
+([friends](../../services/friends.md)). In a retail run before that, the unhandled `5b` closed
+the sender's friends connection and dropped the player.
+
 ## Discovery and room records
 
 `0x0036fd90` reads the common 14-field parent folder; `0x0036fab0` reads the
@@ -160,6 +167,7 @@ refresh room records; it retains members rather than adding peers again.
 | 24, wrong password | Failure `[11, room ID, text]` | Reader failure offset; callback `0x0041df90` maps reason 11 to state 9 |
 | 24, full room | Failure `[7, room ID, text]`; lobby connection remains usable | Callback `0x0041df90` maps reason 7 to unavailable/full state 8 |
 | 50, member | Name, numeric flag, group ID, public/local addresses, binary player data, numeric u16; empty player data only in the initial self event | `0x0037ec00` → `0x003b5280` |
+| 10, kick | Owner only: room ID, player name, text (empty); success `[room ID, player]`, failure `[code, room ID, player]` | Sender `0x00371520` via `0x0041ecd0` (host flag set, not self, player in the room), reply reader `0x00376330` (dispatch `0x00367df4`). Sent when a guest drops out of the session; before the service handled it, the unsupported request closed the owner's lobby connection and removed the room |
 | 51, departure | Name and group ID; server ID comes from connection context | `0x003b55a0` clears negative room membership or removes positive lobby membership |
 | 66, player update | Name and binary player data | `0x003b5770` updates an existing record |
 | 55, room removal | Room ID | `0x003b5070` removes the cached room and resets the joined client's state |
@@ -330,10 +338,37 @@ broadcast. Unconfirmed mappings still require the exact token-proved endpoint.
 Real addresses remain the internal ownership/admission identity. Settings
 updates cannot replace the owner's advertised relay endpoint.
 
-The single-address relay targets two-player rooms. Endpoint announcements
-between multiple other guests can still compare equal relay IPs and force port
-3658. Larger relay rooms are unsupported pending distinct relay addresses or
-another solution to that native topology update.
+**Rooms of three or more players on one relay address.** The host links its
+players with a topology loop (`0x004632d0`, over the session's player count at
+`+0x35`): for each player it sends `0x83`/`0x84` neighbor messages and calls
+`0x00463560` to introduce the pair. That function reads both players' NAT words
+(`0x0041f1c0`: member record `+0x44`/`+0x48`, from the player data). If they are
+equal it sends the first player a reliable `0x87` message `[introduced player
+u32, address, port u32]` with the second's local GS address (record `+0x2c`,
+event 50's field 4, through `0x0041f270`, its only caller) and port 3658
+(`0xe4a`); if they differ and the second's address is private, it sends the
+NAT word and port instead. Through one relay address every guest's NAT word is
+the relay's, so every pair of guests would be introduced at relay:3658.
+
+The relay therefore gives the room owner's view of each other member's event
+50 a **marker** local address (other players see the relay address in both
+fields, as before), `198.18.<relay port high>.<low>` (`rod.Marker`; 198.18.0.0/15 is the
+benchmarking range), keeping the relay address in field 3; nothing else reads
+field 4 (the peer opener `0x0041ea10` uses the NAT word, or field 3 without a
+NAT flag). The host's `0x87` then names the marker, and the relay rewrites it
+(`RelayCodec.RewritePacket`, see [packet rewriting](../../services/relay.md#packet-rewriting)).
+187's peer datagrams are a 12-byte header (`GARANTEE` and a u32 sequence for
+reliable ones, `ACKNOWLE` for acknowledgements) and a body XORed with the
+23-byte key at `0x00524510` (a 22-character string and its NUL), restarting at
+the body's first byte. A reliable body is one message: `[flag][u32][u32][type]
+[target][u16 length][data]`; the introduction body is 25 bytes, type `0x87`,
+length 12. The relay decodes it, replaces a marker (in either byte order) by
+the relay address and the marked port, or the address of a member's relay port
+(the private branch, which names the host's real address) by the relay
+address, re-encodes it and forwards the copy; anything else is untouched.
+**Retail status:** the decoding was verified on a two-player retail capture
+(version string, player names and PS2 addresses decode); a three-player room
+through the relay is not yet verified.
 
 The default pool is UDP 32400–32499 ([ports](../../ports.md)), with at most
 128 configured ports. Each

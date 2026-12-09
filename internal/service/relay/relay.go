@@ -95,6 +95,8 @@ const (
 type View struct {
 	// Self: the viewer is that member.
 	Self bool
+	// Owner: the viewer owns the room the member is in (187's host introduces its players).
+	Owner bool
 	// Real is the member's own public address; invalid when unknown.
 	Real netip.Addr
 	// Relay is the member's relay endpoint: the relay address and the
@@ -103,7 +105,7 @@ type View struct {
 }
 
 // Codec is the title's endpoint codec: everything the relay reads from or
-// writes into GS records. Native game datagrams never pass through it.
+// writes into GS records. Native game datagrams pass through it only as a PacketRewriter.
 type Codec interface {
 	// PlayerEndpoint decodes published player data; an error other than
 	// ErrNoEndpoint rejects it.
@@ -132,6 +134,14 @@ const (
 	// (docs/services/relay.md#nat-reply-form).
 	NATOwnAddress
 )
+
+// PacketRewriter is implemented by a Codec whose game names peer endpoints inside its own
+// datagrams (187's 0x87 introduction). RewritePacket returns a rewritten copy of packet, or nil to
+// forward it unchanged; member reports whether a relay port belongs to a player in the sender's
+// room. See docs/services/relay.md#packet-rewriting.
+type PacketRewriter interface {
+	RewritePacket(packet []byte, relay netip.Addr, member func(port int) bool) []byte
+}
 
 // NATViewer is implemented by a Codec whose client must not be told the
 // relay address as its own; a Codec without it gets NATRelay.
@@ -279,6 +289,8 @@ type Relay struct {
 	now func() time.Time
 	// ownAddress: NAT replies name the client's own address (NATOwnAddress).
 	ownAddress bool
+	// rewriter edits forwarded datagrams (nil for most titles).
+	rewriter PacketRewriter
 
 	// Guarded by rt.Mu.
 	writers    map[int]packetWriter
@@ -321,6 +333,9 @@ func New(rt *service.Runtime, cfg *Config, members Lobby, codec Codec) *Relay {
 	}
 	if v, ok := codec.(NATViewer); ok {
 		r.ownAddress = v.NATView() == NATOwnAddress
+	}
+	if rw, ok := codec.(PacketRewriter); ok {
+		r.rewriter = rw
 	}
 	if cfg.Adaptive != nil {
 		r.policy = newDirectFirst(*cfg.Adaptive, func() time.Time { return r.now() }, log)
@@ -1110,6 +1125,9 @@ func (r *Relay) view(channel Channel, event []gs.Value, viewer string) []gs.Valu
 	if l != nil && storage.Fold(l.peer.Name) == storage.Fold(name) {
 		v.Relay = netip.AddrPortFrom(r.cfg.Address, uint16(l.port))
 		v.Real, _ = parseIPv4(l.peer.Address)
+		if p, live := r.peers()[l.peer.Key]; live && p.Room != nil && p.Room.Owner == storage.Fold(viewer) {
+			v.Owner = true
+		}
 	}
 	return r.codec.ViewMemberEvent(channel, event, v)
 }
@@ -1141,7 +1159,9 @@ func (r *Relay) adaptiveView(channel Channel, event []gs.Value, name string, inf
 		return event
 	}
 	real, _ := parseIPv4(l.peer.Address)
-	return r.codec.ViewMemberEvent(channel, event, View{Real: real, Relay: netip.AddrPortFrom(r.cfg.Address, uint16(l.port))})
+	owner := member.Room != nil && member.Room.Owner == storage.Fold(viewer)
+	return r.codec.ViewMemberEvent(channel, event, View{Real: real, Relay: netip.AddrPortFrom(r.cfg.Address, uint16(l.port)),
+		Owner: owner})
 }
 
 // memberLease is the confirmed lease of the member an event names: the one its player data names,
@@ -1235,6 +1255,21 @@ func (r *Relay) forward(port int, packet []byte, peer netip.AddrPort) {
 		return
 	}
 	source.tokens--
+	if r.rewriter != nil {
+		member := func(port int) bool {
+			l := r.leases[port]
+			if l == nil || !l.confirmed {
+				return false
+			}
+			p, live := peers[l.peer.Key]
+			return live && r.sameRoom(from, p)
+		}
+		if out := r.rewriter.RewritePacket(packet, r.cfg.Address, member); out != nil {
+			r.log.Debug("relay packet rewritten", "from", source.peer.Name, "from_port", source.port,
+				"to", destination.peer.Name, "to_port", destination.port, "bytes", len(out))
+			packet = out
+		}
+	}
 	// Filtering NATs (and PCSX2's sockets backend) admit this relay source only after an outbound
 	// peer packet; the NAT probe went to the discovery server. Hold a burst until the reverse path opens.
 	forward := path{source.port, destination.port}

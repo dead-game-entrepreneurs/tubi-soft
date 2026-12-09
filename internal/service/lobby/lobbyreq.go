@@ -232,8 +232,42 @@ func (l *Service) lobbyRequest(ctx context.Context, s *service.Session, h gs.Hea
 	if subtype == 8 && len(values) == 1 && values[0].IsString() {
 		return keep(l.leave(s, h, values[0].Text))
 	}
+	if subtype == 10 && len(values) == 3 && values[0].IsString() && values[1].IsString() && values[2].IsString() {
+		return keep(l.kick(s, h, values[0].Text, values[1].Text))
+	}
 	s.Log.Debug("unsupported lobby request", "subtype", subtype, "nested_types", kinds(values))
 	return service.Pass, nil
+}
+
+// kick is operation 10 [room ID, player, text]: the owner removes a player from its room (187's
+// 0x0041ecd0 sends it when a guest drops out of the session). The player leaves as on its own
+// operation 8, without a reply of its own. Success is [room ID, player] (reader 0x00376330); a
+// request from a session that does not own that room fails with [1, room ID, player]. A player
+// already gone counts as kicked. See docs/services/lobby.md.
+func (l *Service) kick(s *service.Session, h gs.Header, roomID, name string) (bool, error) {
+	st := state(s)
+	room := st.hostRoom
+	if room == nil || room.IDString() != roomID || storage.Fold(name) == storage.Fold(s.User) {
+		s.Log.Info("kick refused", "room", roomID, "player", name)
+		return true, s.Reply(h, 0xd1, gs.S("39"), gs.L(gs.S("10"), gs.L(gs.S("1"), gs.S(roomID), gs.S(name))))
+	}
+	var target *service.Session
+	for _, other := range l.sessions {
+		if other != s && state(other).joinedRoom == room && storage.Fold(other.User) == storage.Fold(name) {
+			target = other
+			break
+		}
+	}
+	if target != nil {
+		l.departRoom(target, "kicked")
+		if l.opts.Members {
+			if err := l.lobbySetGroup(target, ""); err != nil {
+				return false, err
+			}
+		}
+	}
+	s.Log.Info("player kicked", "room", room.ID, "player", name, "present", target != nil)
+	return true, s.Reply(h, 0xd1, Success("10", gs.L(gs.S(roomID), gs.S(name)))...)
 }
 
 func closedString(st *sessionState) string {

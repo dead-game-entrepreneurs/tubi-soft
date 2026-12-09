@@ -27,3 +27,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(inspect(artifact), [(0, "private/runtime artifact filename")])
             fixture.write_text("Use documentation address 192.0.2.10 and loopback 127.0.0.1.")
             self.assertEqual(inspect(fixture), [])
+            fixture.write_text("A relay port marker is 198.18.126.146.")
+            self.assertEqual(inspect(fixture), [])
+            fixture.write_text("A routable address is " + "198." + "20.0.1.")
+            self.assertEqual(inspect(fixture), [(1, "non-example network address")])

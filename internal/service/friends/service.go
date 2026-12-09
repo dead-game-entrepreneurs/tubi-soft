@@ -92,6 +92,7 @@ func New(rt *service.Runtime, opts Options, members Lobby) *Service {
 	rt.Handle(0x4e, f.friendsLogin)
 	rt.Handle(0x4b, f.addFriend)
 	rt.Handle(0x58, f.message)
+	rt.Handle(0x5b, f.peerMessage)
 	rt.Handle(0x4f, f.ignore)
 	rt.Handle(0x50, f.ignore)
 	rt.Handle(0x4c, f.removeFriend)
@@ -606,6 +607,54 @@ func (f *Service) message(ctx context.Context, s *service.Session, m *service.Me
 	}
 	s.Log.Info("message sent", "recipients", len(recipients), "to", to, "delivered", !missed,
 		"undelivered", undelivered, "withheld", withheld)
+	return service.Keep, nil
+}
+
+// MaxPeerData bounds a peer message's binary data (EiB sends 16 or 24 bytes, 187 about 12).
+const MaxPeerData = 256
+
+// peerMessage is 0x5b [recipient, [bin4 length, bin data]]: a friend-level message the game
+// interprets itself (187's friend request; EiB's invitation and chat request). The recipient
+// gets 0x5a [sender, [bin4 length, bin data]] (187's reader at 0x0036bfec); the sender gets
+// 26 [bin 5b, recipient] or 27 [bin 5b, [bin4 0, recipient]] (187's reply handler 0x0036c55c).
+// See docs/services/friends.md.
+func (f *Service) peerMessage(ctx context.Context, s *service.Session, m *service.Message) (service.Outcome, error) {
+	fields, ok, err := f.fullFields(s, m)
+	if !ok || len(fields) != 2 || !fields[0].IsString() || !fields[1].IsList() || len(fields[1].Items) != 2 ||
+		!isBinary4(fields[1].Items[0]) || !fields[1].Items[1].IsBinary() || len(fields[1].Items[1].Bytes) > MaxPeerData {
+		return service.Pass, err
+	}
+	recipient, payload := fields[0].Text, fields[1]
+	key := storage.Fold(recipient)
+	delivered, withheld := false, false
+	if ch, ok := f.channel(key); ok && key != "" {
+		var ignoring map[string]bool
+		if err := s.Storage(ctx, func(ctx context.Context) error {
+			var err error
+			ignoring, err = f.rt.Store.Ignoring(ctx, recipient, []string{s.User})
+			return err
+		}); err != nil {
+			return service.Close, err
+		}
+		// The lookup released Runtime.Mu: the recipient may have signed out or reauthenticated.
+		if now, ok := f.channel(key); ok && now.s == ch.s {
+			if withheld = ignoring[storage.Fold(s.User)]; !withheld {
+				ch.push(0x5a, []gs.Value{gs.S(s.User), payload})
+			}
+			// An ignored sender is told it was delivered, as for 0x58.
+			delivered = true
+		}
+	}
+	if delivered {
+		err = s.Reply(m.Header, opSuccess, op(0x5b), gs.S(recipient))
+	} else {
+		err = s.Reply(m.Header, opFailure, op(0x5b), gs.L(zero4(), gs.S(recipient)))
+	}
+	if err != nil {
+		return service.Close, err
+	}
+	s.Log.Info("peer message sent", "to", recipient, "bytes", len(payload.Items[1].Bytes), "delivered", delivered,
+		"withheld", withheld)
 	return service.Keep, nil
 }
 

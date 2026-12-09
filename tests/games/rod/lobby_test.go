@@ -330,6 +330,45 @@ func TestFullRoomRejectsExtraJoinPreservesOwnerSlotAndAllowsRetry(t *testing.T) 
 	expectSelfAndRoom(t, loser, "2")
 }
 
+// TestOwnerKickRemovesTheGuestAndKeepsTheRoom: operation 10 [room, player, text] is the owner's
+// kick (0x0041ecd0, sent when a guest drops out of the session); the reply is [room, player]
+// (0x00376330). An unsupported 10 used to close the owner's connection and remove the room.
+func TestOwnerKickRemovesTheGuestAndKeepsTheRoom(t *testing.T) {
+	h := newRod(t)
+	host := lobbyLogin(t, h, "KickHost")
+	guest := lobbyLogin(t, h, "KickGuest")
+	values := createFields("", sessionInfo(7777, 2, 1))
+	values[4] = gs.S("2")
+	rid := createRoom(t, host, values)
+	accepted := ok("24", gs.L(game.Strs(rid, "")...))
+	host.Send(0xd1, join(rid, "")...)
+	titletest.RequireValues(t, accepted, operationReply(t, host.Client), "owner join")
+	expectSelfAndRoom(t, host, "1")
+	guest.Send(0xd1, join(rid, "")...)
+	titletest.RequireValues(t, accepted, operationReply(t, guest.Client), "guest join")
+	expectSelfAndRoom(t, guest, "2")
+	// Only the owner may kick, and not itself.
+	guest.Send(0xd1, gs.S("10"), gs.L(game.Strs(rid, "KickHost", "")...))
+	titletest.RequireValues(t, failed("10", game.Strs("1", rid, "KickHost")...), operationReply(t, guest.Client), "guest kick")
+	host.Send(0xd1, gs.S("10"), gs.L(game.Strs(rid, "kickhost", "")...))
+	titletest.RequireValues(t, failed("10", game.Strs("1", rid, "kickhost")...), operationReply(t, host.Client), "self kick")
+	host.Send(0xd1, gs.S("10"), gs.L(game.Strs(rid, "kickguest", "")...))
+	titletest.RequireValues(t, ok("10", gs.L(game.Strs(rid, "kickguest")...)), operationReply(t, host.Client), "kick")
+	// The guest is told it left (187 clears its negative group on its own 51) and the slot is free.
+	for {
+		e := event(t, guest.Client)
+		if e[0].Is("51") && e[1].Items[0].Is("KickGuest") {
+			break
+		}
+	}
+	heartbeat(t, host.Client)
+	// A player already gone counts as kicked.
+	host.Send(0xd1, gs.S("10"), gs.L(game.Strs(rid, "KickGuest", "")...))
+	titletest.RequireValues(t, ok("10", gs.L(game.Strs(rid, "KickGuest")...)), operationReply(t, host.Client), "repeat kick")
+	guest.Send(0xd1, join(rid, "")...)
+	titletest.RequireValues(t, accepted, operationReply(t, guest.Client), "rejoin")
+}
+
 func TestRefusedSwitchToFullRoomPreservesCurrentHostedRoom(t *testing.T) {
 	h := newRod(t)
 	target := lobbyLogin(t, h, "SwitchTarget")

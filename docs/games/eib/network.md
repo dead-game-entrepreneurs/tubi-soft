@@ -481,8 +481,9 @@ Unreal traffic between peers. No server work is expected.
     sends a 16-byte peer message (0x5b, sender `0x004c25d0`: name, length,
     data) with the room and lobby server; the receiver's
     FriendsRcv_PeerMsg (`0x00502060`, lobby-callback slot +0xdc) treats 16
-    bytes as an invitation and 24 as a chat request. Tubisoft does not
-    relay 0x5b yet, and matchmaking invitations need the IRC server.
+    bytes as an invitation and 24 as a chat request. Tubisoft now relays
+    0x5b as 0x5a (see [friends](../../services/friends.md)); matchmaking
+    invitations need the IRC server.
 11. **My Rank (one PC).** The leaderboard's My Rank is RequestAroundMe
     (`0x004fb570`), passed the current game mode: -1 builds the versus
     query (0, 0), 0 the overall skirmish board (1, 0), 1-40 a mission's

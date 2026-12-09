@@ -62,6 +62,7 @@ row handles the request:
 | 16 | 70 in a joined room (game transition) | `Codec.GameTransition`; no reply |
 | 17 | 42 in a joined room, one binary of at most 16,384 bytes (room player data) | see *Room player data* below |
 | 18 | 8 with one string (leave) | see *Leaving* below |
+| 19 | 10 with three strings (kick) `[room, player, text]` | the owner of that room removes a player: the player leaves as on its own 8 (membership, host-channel and relay updates, `GuestLeft` reason `kicked`; with `Members` it returns to the parent lobby and, with `SelfRoomMemberEvent`, gets its own 51) and gets no reply of its own; the owner gets `["38", ["10", [room, player]]]`, also when the player is already gone. Anyone else, another room or the owner itself gets `["39", ["10", ["1", room, player]]]`. 187 sends it when a guest drops out of the session (`0x0041ecd0`; reply reader `0x00376330`) |
 | - | anything else | not taken: the connection closes |
 
 Rows 10 and 11 come before 15 and 16, so a title that lists 34 or 70 in

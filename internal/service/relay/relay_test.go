@@ -244,6 +244,10 @@ func TestSharedNATDistinctPortsAndPerViewerMemberAddresses(t *testing.T) {
 	viewed := a.relay.MemberEvent(event, a.guest.Name)
 	require.True(t, gs.EqualValues(viewed[1].Items[3:5], []gs.Value{gs.S("203.0.113.9"), gs.S("203.0.113.9")}),
 		"other view %v", viewed[1].Items[3:5])
+	// The room owner sees a guest's local address as the marker of its relay port (187's introduction).
+	byOwner := a.relay.MemberEvent(memberEvent(a.guest), a.host.Name)
+	require.True(t, gs.EqualValues(byOwner[1].Items[3:5], []gs.Value{gs.S("203.0.113.9"), gs.S(rod.Marker(uint16(gp)).String())}),
+		"owner view %v", byOwner[1].Items[3:5])
 	self := a.relay.MemberEvent(event, "HOST")
 	require.Equal(t, hp, playerPort(t, self[1].Items[5].Bytes), "self view port")
 	require.Equal(t, []byte{10, 2, 0, 192}, self[1].Items[5].Bytes[4:8], "self view address")

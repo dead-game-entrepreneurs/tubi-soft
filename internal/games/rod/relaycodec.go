@@ -15,7 +15,10 @@ import (
 // and lobby member event 50; no host channel. See docs/games/rod/network.md#forced-udp-relay.
 type RelayCodec struct{}
 
-var _ relay.Codec = RelayCodec{}
+var (
+	_ relay.Codec          = RelayCodec{}
+	_ relay.PacketRewriter = RelayCodec{}
+)
 
 // PlayerEndpoint decodes the player data's NAT flag, host-order IPv4 word
 // at +4 and port at +8 (DecodePlayerInfo).
@@ -71,6 +74,11 @@ func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view rela
 	} else {
 		address := view.Relay.Addr().String()
 		fields[3], fields[4] = gs.S(address), gs.S(address)
+		if view.Owner && view.Relay.Port() != 0 {
+			// Only the host introduces players (0x00463560 reads the local address via 0x0041f270):
+			// a marker naming the member's relay port lets RewritePacket address it.
+			fields[4] = gs.S(Marker(view.Relay.Port()).String())
+		}
 	}
 	if endpoint.Port() != 0 {
 		if info, err := c.WithPlayerEndpoint(fields[5].Bytes, endpoint); err == nil {
@@ -80,6 +88,70 @@ func (c RelayCodec) ViewMemberEvent(_ relay.Channel, event []gs.Value, view rela
 		}
 	}
 	return []gs.Value{event[0], gs.L(fields...)}
+}
+
+// Marker is the local address other players see for the member whose relay port is port:
+// 198.18.<port high>.<port low>, in the benchmarking range 198.18.0.0/15 that no host uses.
+func Marker(port uint16) netip.Addr {
+	return netip.AddrFrom4([4]byte{198, 18, byte(port >> 8), byte(port)})
+}
+
+// PacketKey is the XOR key of 187's peer datagrams (the 22-byte string and its NUL at 0x00524510),
+// applied from the first byte after the 12-byte GARANTEE header.
+var PacketKey = []byte{0xbb, 0x7a, 0x3e, 0x6b, 0x20, 0x65, 0x73, 0xdd, 0xef, 0x23, 0x54, 0x22, 0xaa, 0x72, 0xbf, 0x22,
+	0x12, 0x20, 0x22, 0x5a, 0x05, 0x5a, 0x00}
+
+// Introduction layout: a reliable datagram ("GARANTEE", u32 sequence) whose body is one message,
+// [flag][u32][u32][type 0x87][target][u16 12][introduced player u32][address][port u32].
+const (
+	introHeader = 12
+	introBody   = 25
+	introType   = 0x87
+)
+
+// RewritePacket rewrites the host's 0x87 introduction (0x00463560). With one relay address every
+// pair of guests has equal NAT words, so the host tells one to reach the other at its local address
+// on 3658; that address is the other's Marker, which becomes the relay address and its relay port.
+// An introduction naming a member's relay port at another address (the host's real address, in the
+// private-address branch) gets the relay address. Anything else is forwarded unchanged.
+// See docs/games/rod/network.md#forced-udp-relay.
+func (RelayCodec) RewritePacket(packet []byte, relayAddr netip.Addr, member func(port int) bool) []byte {
+	if len(packet) != introHeader+introBody || string(packet[:8]) != "GARANTEE" || !relayAddr.Is4() {
+		return nil
+	}
+	body := make([]byte, introBody)
+	for i := range body {
+		body[i] = packet[introHeader+i] ^ PacketKey[i%len(PacketKey)]
+	}
+	if body[9] != introType || binary.LittleEndian.Uint16(body[11:]) != 12 {
+		return nil
+	}
+	address, portField := body[17:21], body[21:25]
+	relayIP := relayAddr.As4()
+	hostOrder := [4]byte{relayIP[3], relayIP[2], relayIP[1], relayIP[0]}
+	port := binary.LittleEndian.Uint32(portField)
+	var target int
+	var write [4]byte
+	switch {
+	case address[0] == 198 && address[1] == 18:
+		target, write = int(address[2])<<8|int(address[3]), relayIP
+	case address[3] == 198 && address[2] == 18:
+		target, write = int(address[1])<<8|int(address[0]), hostOrder
+	case port <= 0xffff && [4]byte(address) != relayIP && [4]byte(address) != hostOrder:
+		target, write = int(port), hostOrder
+	default:
+		return nil
+	}
+	if !member(target) {
+		return nil
+	}
+	copy(address, write[:])
+	binary.LittleEndian.PutUint32(portField, uint32(target))
+	out := append([]byte(nil), packet...)
+	for i := range body {
+		out[introHeader+i] = body[i] ^ PacketKey[i%len(PacketKey)]
+	}
+	return out
 }
 
 // Adaptive counts a guest still in the room after 30 s as connected: 187 sends no game-connected

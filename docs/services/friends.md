@@ -36,6 +36,7 @@ closes it.
 | `4b` add friend | Full, logged in, `[name, group, bin4]` | `26 [bin 4b, name]` then a `4a` record; or `27 [bin 4b, [bin4 0]]` | stored and added to the watcher's list |
 | `4c` remove friend | Full, logged in, `[name]` | `26 [bin 4c, name]` or `27 [bin 4c, [bin4 0]]` | |
 | `58` message | Full, logged in, `[[1-20 recipient names], text]` | `26 [bin 58, first recipient]` when every recipient has a channel; else `27 [bin 58, [bin4 0, first undelivered]]`; an empty name counts as undelivered, but a non-empty missing name is reported first | pushes `65 [sender, text (at most 255 bytes), time]` to each recipient with a friends channel that does not ignore the sender (ignored ones are dropped silently) |
+| `5b` peer message | Full, logged in, `[name, [bin4 length, bin data up to 256 bytes]]` | `26 [bin 5b, name]` when the recipient has a channel; else `27 [bin 5b, [bin4 0, name]]` | the recipient gets `5a [sender, [bin4 length, bin data]]`, unless it ignores the sender (then the sender is still told it was delivered). The game interprets the data: 187's friend request (sender `0x0036b594`, reply handler `0x0036c55c`, reader `0x0036bfec`), EiB's invitation and chat request. The data is not logged. |
 | `4f` / `50` ignore add / remove | Full, logged in, `[name]` | `26 [op, [name]]` or `27 [op, [bin4 0, [name]]]` | stored |
 | `62` profile update (encrypted) | six strings | `ProfileCountryUpdate`: stores field 5 as the country, `26 [bin 62]`. Otherwise with Full: `27 [bin 62]` (password change declined). Otherwise passes (closes). | |
 

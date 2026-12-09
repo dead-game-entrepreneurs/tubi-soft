@@ -99,6 +99,20 @@ rewrite would name the client's real address with a port its NAT never
 mapped, where `NATRelay` would name a reachable relay endpoint. That is why
 the default stays `NATRelay`.
 
+### Packet rewriting
+
+The relay forwards datagrams opaquely, except for a codec that implements
+`relay.PacketRewriter`: after admission and the rate limit, `RewritePacket(packet,
+relay address, member)` may return a rewritten copy, where `member(port)` reports
+whether a relay port belongs to a confirmed live player in the sender's room
+(so a datagram can only be pointed at a room member's lease). A rewrite is
+logged at debug (`relay packet rewritten`). 187 uses it for its host's `0x87`
+peer introduction, the one place the game names a peer endpoint inside its own
+datagrams: with a single relay address every pair of guests has equal NAT
+words, so the host introduces them by their local addresses on port 3658, and
+the relay turns that into the relay address and the right lease port
+([187](../games/rod/network.md#forced-udp-relay)). No other title implements it.
+
 ## Adaptive policy
 
 Adaptive mode is an operator opt-in (`TUBISOFT_<SLUG>_RELAY_MODE=adaptive`);
@@ -265,6 +279,7 @@ relay IP alias.
 | `RelayRoom(room, host)` | rewrites title room records (session data, extra data) so guests dial `host`; idempotent; an error rejects the room |
 | `MemberEvent(channel, event)` | reads an event naming a member's endpoint: name and player data; `ok=false` leaves it alone |
 | `ViewMemberEvent(channel, event, view)` | copy of a recognized event as one viewer sees it (`View.Self`, `View.Real`, `View.Relay`) |
+| `RewritePacket(packet, relay, member)` (optional, `PacketRewriter`) | rewritten copy of a forwarded datagram, or nil (see [Packet rewriting](#packet-rewriting)) |
 
 Lobby codecs read the host address guests dial with `Room.HostAddress()` and
 `Room.HostLocalAddress()` (the relay's when `Room.Relayed()`), not `PeerIP`.

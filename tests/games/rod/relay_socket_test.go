@@ -339,11 +339,56 @@ func TestAuthenticatedNATProofsRoomAdvertisementAndTwoWayUDP(t *testing.T) {
 			require.Equal(t, relayEndpoint(sender.relayPort), from, "delivered source")
 		}
 	}
+	// The host's 0x87 introduction naming a member's marker reaches the guest naming the relay.
+	marker := rod.Marker(uint16(guest.relayPort)).As4()
+	sendUDP(t, host.game, introduction(marker, 3658), relayEndpoint(guest.relayPort))
+	delivered, _ := mustRecvUDP(t, guest.game)
+	require.Equal(t, introduction(netip.MustParseAddr(relayAddress).As4(), uint32(guest.relayPort)), delivered,
+		"rewritten introduction")
 	heartbeat(t, guest.wait)
 	guest.Send(0xd1, gs.S("8"), gs.L(gs.S(rid)))
 	event(t, guest.Client)
 	sendUDP(t, guest.game, []byte("after leave"), relayEndpoint(host.relayPort))
 	expectNoUDP(t, host.game)
+}
+
+// introduction encodes a reliable 0x87 datagram as 187's host sends it (0x00463560): introduced
+// player 2, address bytes as given, port.
+func introduction(address [4]byte, port uint32) []byte {
+	body := []byte{1, 0x10, 0x20, 0x30, 0x40, 0x10, 0x20, 0x30, 0x40, 0x87, 1, 12, 0, 2, 0, 0, 0}
+	body = append(body, address[:]...)
+	body = binary.LittleEndian.AppendUint32(body, port)
+	packet := append([]byte("GARANTEE"), 7, 0, 0, 0)
+	for i, b := range body {
+		packet = append(packet, b^rod.PacketKey[i%len(rod.PacketKey)])
+	}
+	return packet
+}
+
+func TestIntroductionRewrite(t *testing.T) {
+	relayIP := netip.MustParseAddr(relayAddress)
+	members := map[int]bool{32401: true, 32402: true}
+	member := func(port int) bool { return members[port] }
+	rewrite := func(packet []byte) []byte { return rod.RelayCodec{}.RewritePacket(packet, relayIP, member) }
+	ip := relayIP.As4()
+	hostOrder := [4]byte{ip[3], ip[2], ip[1], ip[0]}
+	marker := rod.Marker(32402).As4()
+	require.Equal(t, "198.18.126.146", rod.Marker(32402).String())
+	// A marker in network order (the local-address branch), and in host order.
+	require.Equal(t, introduction(ip, 32402), rewrite(introduction(marker, 3658)))
+	require.Equal(t, introduction(hostOrder, 32402),
+		rewrite(introduction([4]byte{marker[3], marker[2], marker[1], marker[0]}, 3658)))
+	// A member's relay port at its real address (the private-address branch) gets the relay address.
+	require.Equal(t, introduction(hostOrder, 32401), rewrite(introduction([4]byte{0x8d, 2, 168, 192}, 32401)))
+	// Unchanged: already the relay, a marker or port of no member, other datagrams.
+	require.Nil(t, rewrite(introduction(hostOrder, 32401)))
+	require.Nil(t, rewrite(introduction(rod.Marker(32499).As4(), 3658)))
+	require.Nil(t, rewrite(introduction([4]byte{192, 0, 2, 100}, 3658)))
+	other := introduction(marker, 3658)
+	other[12+9] ^= 0x87 ^ 0x83
+	require.Nil(t, rewrite(other), "another message type")
+	require.Nil(t, rewrite(append(introduction(marker, 3658), 0)), "another length")
+	require.Nil(t, rewrite([]byte("opaque-game-fixture")))
 }
 
 // directPlayer joins the parent lobby, proves its game socket through NAT
@@ -427,11 +472,11 @@ func TestAdaptiveRelaysTheHostAfterADirectFailure(t *testing.T) {
 	late.Send(0xd1, join(rid, "")...)
 	until(t, late.Client, "late join", func(e []gs.Value) bool { return e[0].Is("38") && e[1].Items[0].Is("24") })
 	seen = until(t, host.Client, "late guest seen by the host", memberEventOf(late.name))
-	titletest.RequireValues(t, game.Strs(relayAddress, relayAddress), seen[1].Items[3:5], "relayed guest")
 	parsed, err := rod.DecodePlayerInfo(seen[1].Items[5].Bytes)
 	require.NoError(t, err)
 	require.Equal(t, relayAddress, parsed.Address.String())
 	lateRelay := parsed.Port
+	titletest.RequireValues(t, game.Strs(relayAddress, rod.Marker(uint16(lateRelay)).String()), seen[1].Items[3:5], "relayed guest")
 	require.Contains(t, r.ports, lateRelay)
 	require.NotEqual(t, hostRelay, lateRelay)
 

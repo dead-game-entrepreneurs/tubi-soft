@@ -457,6 +457,34 @@ func TestMessagesReportTheFirstUndeliveredRecipient(t *testing.T) {
 	sender.ExpectClosed()
 }
 
+// TestPeerMessagesReachTheRecipientAsType5a: 187's friend request and EiB's invitation are 0x5b
+// [recipient, [bin4 length, data]]; the recipient gets 0x5a with the sender's name.
+func TestPeerMessagesReachTheRecipientAsType5a(t *testing.T) {
+	h := newHarness(t, friends.Options{Full: true}, false)
+	sender := h.account(hostIP, "SenderFixture")
+	reader := h.account(guestIP, "ReaderFixture")
+	friendsLogin(sender)
+	friendsLogin(reader)
+	data := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	payload := gs.L(gs.B(binary.LittleEndian.AppendUint32(nil, uint32(len(data)))), gs.B(data))
+	sender.Send(0x5b, gs.S("readerfixture"), payload)
+	sender.Expect(0x26, b(0x5b), gs.S("readerfixture"))
+	reader.Expect(0x5a, gs.S("SenderFixture"), payload)
+	// No friends channel: the sender is told.
+	sender.Send(0x5b, gs.S("AbsentOne"), payload)
+	sender.Expect(0x27, b(0x5b), gs.L(zero4(), gs.S("AbsentOne")))
+	// An ignored sender is told it was delivered; nothing reaches the recipient.
+	reader.Send(0x4f, gs.S("SenderFixture"))
+	reader.Receive()
+	sender.Send(0x5b, gs.S("ReaderFixture"), payload)
+	sender.Expect(0x26, b(0x5b), gs.S("ReaderFixture"))
+	reader.Send(0x13, gs.S("ReaderFixture"))
+	reader.Expect(0x26, b(0x13), strs("ReaderFixture", "ReaderFixture", "", "", "", "", ""))
+	// Oversized data is unhandled.
+	sender.Send(0x5b, gs.S("ReaderFixture"), gs.L(zero4(), gs.B(make([]byte, friends.MaxPeerData+1))))
+	sender.ExpectClosed()
+}
+
 // TestTitlesWithoutLobbyMembers covers Full=false: friends login and the
 // ignore list are acknowledged, own player info is served without the
 // country, and every other friends message is unhandled.
@@ -484,6 +512,7 @@ func TestTitlesWithoutLobbyMembers(t *testing.T) {
 		func(c *servicetest.Client) { c.Send(0x4f, gs.S("OtherFixture")) },
 		func(c *servicetest.Client) { c.Send(0x50, gs.S("OtherFixture")) },
 		func(c *servicetest.Client) { c.Send(0x58, strs("OtherFixture"), gs.S("text")) },
+		func(c *servicetest.Client) { c.Send(0x5b, gs.S("OtherFixture"), gs.L(zero4(), gs.B(nil))) },
 		func(c *servicetest.Client) {
 			c.Handshake()
 			c.SendEncrypted(0x62, game.Strs("", "a", "b", "c", "d", "CA")...)
