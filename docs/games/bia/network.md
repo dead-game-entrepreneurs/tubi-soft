@@ -186,9 +186,8 @@ fix.
 **Through the relay.** The member data names the member's relay endpoint, so
 the ping reaches the relay before either player is in a room. The relay
 forwarded only within a room, and a retail run (A123 and a second PC, forced
-relay) dropped both lobby pings as `not-same-room`: the lobby stayed on
-"accessing network" until the ping timed out, then continued, and the match
-itself relayed normally. The codec is now a `LobbyPinger`
+relay) dropped both lobby pings as `not-same-room`, so the members showed no
+ping to each other. The match itself relayed normally. The codec is now a `LobbyPinger`
 ([relay](../../services/relay.md#title-codec)), so the relay forwards between
 members of one parent lobby who are outside any room. In a later run the
 joining member pinged the existing one before its own operation 42 confirmed
@@ -624,7 +623,8 @@ NAT or the relay.
 | Forced relay, four players sharing one public address: distinct leases, every pair forwarded, full pool declined | loopback-verified |
 | Sign-in NAT proof held until operation 42; lease released at sign-out; own-address NAT reply | loopback-verified (`TestRelayAcceptsTheSignInNATProof`, `TestSignInLeaseIsReleasedWhenThePlayerSignsOut`, `TestRelayedPlayersOwnAddressDiffersFromTheMembersItSees`) |
 | Codec offsets and views | unit tests (`tests/games/bia/relay_test.go`) |
-| Working-direct and blocked-direct play, either mode, at retail | **Pending** |
+| Forced relay at retail, direct UDP between the players blocked: sign-in, lobby pings, joining a room and a match | retail-verified (run 15) |
+| Working-direct play and the adaptive mode at retail | **Pending** |
 
 ## Retail runs
 
@@ -699,3 +699,11 @@ NAT or the relay.
 14. **Joining a friend in the lobby, with GS 8 (no log saved).** PC2 left
     the lobby and showed as "Online", then joined the lobby from the friends
     list and showed as "Lobby".
+15. **Forced relay, direct UDP blocked.** A PC and a tablet played with a
+    firewall rule dropping UDP between them, so every game packet went
+    through the relay. The first attempt could not sign in: the NAT lookup
+    ends with the game version, which the relay declined (see Lobby
+    pings). With that fixed, lobby pings went through the relay, a room was
+    joined and a match played. Entering the lobby took about 30 s each
+    time, which is the game's own wait (see Thirty seconds to enter a
+    lobby).

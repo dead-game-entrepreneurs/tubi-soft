@@ -29,7 +29,7 @@ var (
 	_ relay.LobbyPinger = RelayCodec{}
 )
 
-// LobbyPings: members PERMIT PING each other in the parent lobby, and the lobby screen waits on it.
+// LobbyPings: members PERMIT PING each other in the parent lobby to show each other's ping.
 // See docs/games/bia/network.md#lobby-pings-retail-runs-2-3-and-13.
 func (RelayCodec) LobbyPings() bool { return true }
 
