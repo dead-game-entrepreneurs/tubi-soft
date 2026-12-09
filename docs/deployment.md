@@ -333,7 +333,11 @@ key that may run only [`deploy/tubisoft-deploy`](../deploy/tubisoft-deploy):
 2. refuse archive paths that are absolute or contain `..`, and unpack the
    revision into `releases/<revision>`;
 3. validate the Compose configuration and build `tubisoft-game-service:<revision>`;
-4. take a `pg_dump` with `bin/backup` (migrations cannot be undone by an older image);
+4. start PostgreSQL if it is stopped and take this deployment's own `pg_dump` into
+   `backups/pre-deploy-<timestamp>-<revision>/tubisoft.dump`, printing its path
+   (migrations cannot be undone by an older image; the ten newest are kept). Only
+   a host's first deployment, with no `current` release and no PostgreSQL volume,
+   skips it;
 5. tag the running image `:rollback`, make the new one `:local`, and
    `docker compose up -d --no-build --wait` with the release's `compose.yaml`
    and the host's `shared/compose.go-local.yaml`;
@@ -341,14 +345,16 @@ key that may run only [`deploy/tubisoft-deploy`](../deploy/tubisoft-deploy):
    bring the previous release back up (after a migration this fails; restore the
    dump from step 4 as below); on success, point `current` at the release.
 
-To restore the pre-deploy dump on the host, use `bin/tubisoft`, which carries the
+To restore after a failed migration, use `bin/tubisoft`, which carries the
 project name, environment file and overlay (bare `docker compose` does not), and
-the newest `backups/<timestamp>/tubisoft.dump` that `bin/backup` wrote in step 4:
+the pre-deploy dump that the failed deployment printed (and named in its
+rollback message). The daily `bin/backup` archives (`backups/<timestamp>/`) may
+have been taken after the migration, so do not pick the newest of those:
 
 ```sh
 set -e
 cd ~/tubisoft-game-service
-dump=$(ls -d backups/2*Z | tail -1)/tubisoft.dump
+dump=backups/pre-deploy-<timestamp>-<revision>/tubisoft.dump  # from the deploy's output
 bin/tubisoft stop game-service
 bin/tubisoft exec -T postgres pg_restore --list < "$dump" > /dev/null
 bin/tubisoft exec -T postgres dropdb -U tubisoft --if-exists tubisoft
@@ -377,14 +383,13 @@ deploy user (who must be in the `docker` group):
 2. Write `shared/.env` (mode 0600, as under [Configuration](#configuration)) and
    `shared/compose.go-local.yaml` (at least `services: {}`; racknerd keeps a
    larger log rotation for debug logging there).
-3. Install `bin/tubisoft` and `bin/backup` as described above (the deploy
-   script calls `bin/backup` before every deployment), and the daily cron for
-   `bin/backup`.
-4. Deploy the first revision once by hand with the manual command below, so that
+3. Install `bin/tubisoft` and `bin/backup` as described above, and the daily cron
+   for `bin/backup`.
+4. Install `deploy/tubisoft-deploy` as root-owned `/usr/local/sbin/tubisoft-deploy`.
+5. Deploy the first revision once by hand with the manual command below, so that
    `current` exists and PostgreSQL is initialized (or imported, as under
    [Moving from the Python service](#moving-from-the-python-service)).
-5. Install `deploy/tubisoft-deploy` as root-owned `/usr/local/sbin/tubisoft-deploy`,
-   add a dedicated ed25519 key to the deploy user's `authorized_keys` as
+6. Add a dedicated ed25519 key to the deploy user's `authorized_keys` as
    `restrict,command="/usr/local/sbin/tubisoft-deploy" <key>`, and set the
    `production` environment secrets `TUBISOFT_DEPLOY_KEY` (the private key),
    `TUBISOFT_KNOWN_HOSTS` (the host's verified `known_hosts` lines),

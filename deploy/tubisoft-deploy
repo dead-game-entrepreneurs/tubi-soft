@@ -16,7 +16,8 @@ exec 9>"$base/shared/deployment.lock"
 flock 9
 archive=$(mktemp "$base/.archive.XXXXXX")
 stage=$(mktemp -d "$base/.release.XXXXXX")
-trap 'rm -f "$archive"; rm -rf "$stage"' EXIT
+partial=
+trap 'rm -f "$archive"; rm -rf "$stage" ${partial:+"$partial"}' EXIT
 cat > "$archive"
 if tar -tf "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
   echo 'Unsafe archive path' >&2
@@ -41,10 +42,23 @@ compose() {
 
 compose "$release" config --quiet
 docker build -t "tubisoft-game-service:$revision" "$release"
-# Migrations run at startup and cannot be undone by an older image: dump first (there is no
-# database to dump before a host's first deployment).
-if [[ $(docker inspect -f '{{.State.Running}}' tubisoft-postgres-1 2>/dev/null) == true ]]; then
-  "$base/bin/backup"
+# Migrations run at startup and cannot be undone by an older image, so take a dump of this
+# deployment's own before starting the new service. Only a first deployment (no release yet and no
+# database volume) has nothing to dump; a stopped PostgreSQL is started and dumped like a running one.
+predeploy=
+if [[ -L $base/current ]] || docker volume inspect tubisoft_tubisoft-postgres >/dev/null 2>&1; then
+  compose "$release" up -d --no-build --wait --wait-timeout 120 postgres
+  install -d -m 0700 "$base/backups"
+  predeploy="$base/backups/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ)-${revision:0:12}"
+  partial="$predeploy.partial"
+  install -d -m 0700 "$partial"
+  compose "$release" exec -T postgres pg_dump -U tubisoft -d tubisoft -Fc > "$partial/tubisoft.dump"
+  compose "$release" exec -T postgres pg_restore --list < "$partial/tubisoft.dump" > /dev/null
+  mv -- "$partial" "$predeploy"
+  partial=
+  echo "Pre-deploy backup: $predeploy/tubisoft.dump"
+  # Keep the ten newest pre-deploy dumps (bin/backup's daily archives are separate).
+  ls -d "$base"/backups/pre-deploy-*Z-* 2>/dev/null | grep -v '\.partial$' | sort | head -n -10 | xargs -r rm -rf --
 fi
 if running=$(docker inspect --format '{{.Image}}' tubisoft-game-service-1 2>/dev/null); then
   docker tag "$running" tubisoft-game-service:rollback
@@ -55,7 +69,7 @@ if ! compose "$release" up -d --no-build --wait --wait-timeout 120; then
   if docker image inspect tubisoft-game-service:rollback >/dev/null 2>&1; then
     docker tag tubisoft-game-service:rollback tubisoft-game-service:local
     compose "$previous" up -d --no-build --wait --wait-timeout 120 ||
-      echo 'Rollback did not become healthy; if a migration ran, restore the latest backups/ dump' >&2
+      echo "Rollback did not become healthy; if a migration ran, restore ${predeploy:-the pre-deploy dump}/tubisoft.dump" >&2
   fi
   exit 1
 fi
