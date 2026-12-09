@@ -1,80 +1,128 @@
+# Tubisoft + PostgreSQL. Every game is enabled unless TUBISOFT_GAMES narrows it.
+#
+#   docker compose up -d --build
+#   docker compose run --rm import   # once, when moving from the Python service
+#
+# The game service uses host networking: NAT discovery and room records need
+# each player's real UDP/TCP source address, which Docker's port publishing
+# can rewrite. Bind the listeners to one host address with TUBISOFT_BIND_IP on
+# a machine whose other addresses belong to other services. PostgreSQL is
+# published only on loopback for the game service to reach.
+#
+# Peer-hosted titles relay all gameplay for players behind NAT or CGNAT by
+# default (forced relay; adaptive is opt-in), each through its own UDP pool
+# (docs/ports.md): xiii 32000-32099, r6 32200-32299, bia 32300-32399,
+# rod 32400-32499, eib 32500-32599. Host
+# networking publishes nothing, but the host firewall (and any router in
+# front) must admit inbound UDP to the pools of the enabled titles, as for
+# their 30000-30099 control ports. TUBISOFT_<SLUG>_RELAY_MODE=direct turns a
+# title's relay off for LAN testing only.
+# GR2 lists dedicated servers from a worker health directory: set
+# TUBISOFT_GR2_WORKER_DIR to it (docs/games/gr2/workers.md). Without it GR2
+# signs in but lists no servers.
+# DNS and DNAS for the games are not part of this stack.
 name: tubisoft
+
 services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tubisoft
+      POSTGRES_DB: tubisoft
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${TUBISOFT_PG_PORT:-55440}:5432"
+    volumes:
+      - tubisoft-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tubisoft -d tubisoft"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
   game-service:
-    image: tubisoft-game-service:beta
+    image: tubisoft-game-service:local
     build: .
     restart: unless-stopped
-    init: true
+    network_mode: host
+    depends_on:
+      postgres:
+        condition: service_healthy
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 128
     mem_limit: 256m
-    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
     environment:
+      # The password travels separately so URL syntax characters in it work.
+      TUBISOFT_DATABASE_URL: postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD}
       TUBISOFT_ADVERTISE_IP: ${TUBISOFT_ADVERTISE_IP:?Set the server IPv4 address}
       TUBISOFT_ALLOWED_CIDRS: ${TUBISOFT_ALLOWED_CIDRS:-0.0.0.0/0}
-      TUBISOFT_BIND_IP: 0.0.0.0
-      TUBISOFT_STATE_DIR: /state
-      TUBISOFT_GAMES: ${TUBISOFT_GAMES:-xiii}
+      TUBISOFT_BIND_IP: ${TUBISOFT_BIND_IP:-0.0.0.0}
+      TUBISOFT_RELAY_ADVERTISE_IP: ${TUBISOFT_RELAY_ADVERTISE_IP:-${TUBISOFT_ADVERTISE_IP}}
+      TUBISOFT_RELAY_BIND_IP: ${TUBISOFT_RELAY_BIND_IP:-${TUBISOFT_BIND_IP:-0.0.0.0}}
+      TUBISOFT_HTTP_BIND: ${TUBISOFT_HTTP_BIND:-127.0.0.1}
+      TUBISOFT_HTTP_PORT: ${TUBISOFT_HTTP_PORT:-18080}
+      TUBISOFT_LOG_LEVEL: ${TUBISOFT_LOG_LEVEL:-info}
+      TUBISOFT_GAMES: ${TUBISOFT_GAMES:-}
       TUBISOFT_ROUTER_PORT: ${TUBISOFT_ROUTER_PORT:-30000}
       TUBISOFT_LAUNCHER_PORT: ${TUBISOFT_LAUNCHER_PORT:-30001}
       TUBISOFT_NAT_PORT: ${TUBISOFT_NAT_PORT:-30002}
-      TUBISOFT_HOST_ALIAS: ${TUBISOFT_HOST_ALIAS:-off}
-      # Rainbow Six 3 (enabled when TUBISOFT_GAMES includes r6).
+      TUBISOFT_XIII_RELAY_MODE: ${TUBISOFT_XIII_RELAY_MODE:-}
+      TUBISOFT_XIII_RELAY_FIRST_PORT: ${TUBISOFT_XIII_RELAY_FIRST_PORT:-32000}
+      TUBISOFT_XIII_RELAY_LAST_PORT: ${TUBISOFT_XIII_RELAY_LAST_PORT:-32099}
+      TUBISOFT_GR2_ROUTER_PORT: ${TUBISOFT_GR2_ROUTER_PORT:-30010}
+      TUBISOFT_GR2_LAUNCHER_PORT: ${TUBISOFT_GR2_LAUNCHER_PORT:-30011}
+      TUBISOFT_GR2_NAT_PORT: ${TUBISOFT_GR2_NAT_PORT:-30012}
+      TUBISOFT_GR2_WORKER_STATE: ${TUBISOFT_GR2_WORKER_DIR:+/run/gr2-worker/current.json}
+      TUBISOFT_NATIVE_RANKINGS: ${TUBISOFT_NATIVE_RANKINGS:-0}
       TUBISOFT_R6_ROUTER_PORT: ${TUBISOFT_R6_ROUTER_PORT:-30020}
       TUBISOFT_R6_LAUNCHER_PORT: ${TUBISOFT_R6_LAUNCHER_PORT:-30021}
       TUBISOFT_R6_NAT_PORT: ${TUBISOFT_R6_NAT_PORT:-30022}
+      TUBISOFT_R6_RELAY_MODE: ${TUBISOFT_R6_RELAY_MODE:-}
+      TUBISOFT_R6_RELAY_FIRST_PORT: ${TUBISOFT_R6_RELAY_FIRST_PORT:-32200}
+      TUBISOFT_R6_RELAY_LAST_PORT: ${TUBISOFT_R6_RELAY_LAST_PORT:-32299}
       TUBISOFT_R6_NEWS_1: ${TUBISOFT_R6_NEWS_1:-}
       TUBISOFT_R6_NEWS_2: ${TUBISOFT_R6_NEWS_2:-}
-      # Brothers in Arms: Road to Hill 30 (enabled when TUBISOFT_GAMES includes bia).
       TUBISOFT_BIA_ROUTER_PORT: ${TUBISOFT_BIA_ROUTER_PORT:-30030}
       TUBISOFT_BIA_LAUNCHER_PORT: ${TUBISOFT_BIA_LAUNCHER_PORT:-30031}
       TUBISOFT_BIA_NAT_PORT: ${TUBISOFT_BIA_NAT_PORT:-30032}
+      TUBISOFT_BIA_RELAY_MODE: ${TUBISOFT_BIA_RELAY_MODE:-}
+      TUBISOFT_BIA_RELAY_FIRST_PORT: ${TUBISOFT_BIA_RELAY_FIRST_PORT:-32300}
+      TUBISOFT_BIA_RELAY_LAST_PORT: ${TUBISOFT_BIA_RELAY_LAST_PORT:-32399}
       TUBISOFT_BIA_NEWS_1: ${TUBISOFT_BIA_NEWS_1:-}
       TUBISOFT_BIA_NEWS_2: ${TUBISOFT_BIA_NEWS_2:-}
-      # 187 Ride or Die (enabled when TUBISOFT_GAMES includes rod).
       TUBISOFT_ROD_ROUTER_PORT: ${TUBISOFT_ROD_ROUTER_PORT:-30040}
       TUBISOFT_ROD_LAUNCHER_PORT: ${TUBISOFT_ROD_LAUNCHER_PORT:-30041}
       TUBISOFT_ROD_NAT_PORT: ${TUBISOFT_ROD_NAT_PORT:-30042}
+      TUBISOFT_ROD_RELAY_MODE: ${TUBISOFT_ROD_RELAY_MODE:-}
+      TUBISOFT_ROD_RELAY_FIRST_PORT: ${TUBISOFT_ROD_RELAY_FIRST_PORT:-32400}
+      TUBISOFT_ROD_RELAY_LAST_PORT: ${TUBISOFT_ROD_RELAY_LAST_PORT:-32499}
       TUBISOFT_ROD_NEWS_1: ${TUBISOFT_ROD_NEWS_1:-}
       TUBISOFT_ROD_NEWS_2: ${TUBISOFT_ROD_NEWS_2:-}
-      # Brothers in Arms: Earned in Blood (enabled when TUBISOFT_GAMES includes eib).
       TUBISOFT_EIB_ROUTER_PORT: ${TUBISOFT_EIB_ROUTER_PORT:-30050}
       TUBISOFT_EIB_LAUNCHER_PORT: ${TUBISOFT_EIB_LAUNCHER_PORT:-30051}
       TUBISOFT_EIB_NAT_PORT: ${TUBISOFT_EIB_NAT_PORT:-30052}
       TUBISOFT_EIB_CHAT_PORT: ${TUBISOFT_EIB_CHAT_PORT:-30053}
+      TUBISOFT_EIB_RELAY_MODE: ${TUBISOFT_EIB_RELAY_MODE:-}
+      TUBISOFT_EIB_RELAY_FIRST_PORT: ${TUBISOFT_EIB_RELAY_FIRST_PORT:-32500}
+      TUBISOFT_EIB_RELAY_LAST_PORT: ${TUBISOFT_EIB_RELAY_LAST_PORT:-32599}
       TUBISOFT_EIB_NEWS_1: ${TUBISOFT_EIB_NEWS_1:-}
       TUBISOFT_EIB_NEWS_2: ${TUBISOFT_EIB_NEWS_2:-}
-    ports:
-      - "${TUBISOFT_HTTP_BIND:-127.0.0.1}:${TUBISOFT_HTTP_PUBLISH_PORT:-18080}:8080/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_ROUTER_PORT:-30000}:${TUBISOFT_ROUTER_PORT:-30000}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_ROUTER_PORT:-30000}:${TUBISOFT_ROUTER_PORT:-30000}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_LAUNCHER_PORT:-30001}:${TUBISOFT_LAUNCHER_PORT:-30001}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_NAT_PORT:-30002}:${TUBISOFT_NAT_PORT:-30002}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_R6_ROUTER_PORT:-30020}:${TUBISOFT_R6_ROUTER_PORT:-30020}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_R6_ROUTER_PORT:-30020}:${TUBISOFT_R6_ROUTER_PORT:-30020}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_R6_LAUNCHER_PORT:-30021}:${TUBISOFT_R6_LAUNCHER_PORT:-30021}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_R6_NAT_PORT:-30022}:${TUBISOFT_R6_NAT_PORT:-30022}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_BIA_ROUTER_PORT:-30030}:${TUBISOFT_BIA_ROUTER_PORT:-30030}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_BIA_ROUTER_PORT:-30030}:${TUBISOFT_BIA_ROUTER_PORT:-30030}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_BIA_LAUNCHER_PORT:-30031}:${TUBISOFT_BIA_LAUNCHER_PORT:-30031}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_BIA_NAT_PORT:-30032}:${TUBISOFT_BIA_NAT_PORT:-30032}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_ROD_ROUTER_PORT:-30040}:${TUBISOFT_ROD_ROUTER_PORT:-30040}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_ROD_ROUTER_PORT:-30040}:${TUBISOFT_ROD_ROUTER_PORT:-30040}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_ROD_LAUNCHER_PORT:-30041}:${TUBISOFT_ROD_LAUNCHER_PORT:-30041}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_ROD_NAT_PORT:-30042}:${TUBISOFT_ROD_NAT_PORT:-30042}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_ROUTER_PORT:-30050}:${TUBISOFT_EIB_ROUTER_PORT:-30050}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_ROUTER_PORT:-30050}:${TUBISOFT_EIB_ROUTER_PORT:-30050}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_LAUNCHER_PORT:-30051}:${TUBISOFT_EIB_LAUNCHER_PORT:-30051}/tcp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_NAT_PORT:-30052}:${TUBISOFT_EIB_NAT_PORT:-30052}/udp"
-      - "${TUBISOFT_PUBLISH_IP:-0.0.0.0}:${TUBISOFT_EIB_CHAT_PORT:-30053}:${TUBISOFT_EIB_CHAT_PORT:-30053}/tcp"
     volumes:
-      - tubisoft-state:/state
+      # An empty volume when no worker directory is set.
+      - "${TUBISOFT_GR2_WORKER_DIR:-tubisoft-gr2-worker}:/run/gr2-worker:ro,z"
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=2).read().strip()==b'ok'"]
+      test: ["CMD", "/tubisoft", "-healthcheck"]
       interval: 30s
-      timeout: 3s
+      timeout: 4s
       start_period: 15s
       retries: 3
     logging:
@@ -82,5 +130,34 @@ services:
       options:
         max-size: 10m
         max-file: "3"
+
+  # One-time import of the Python service's SQLite accounts and router key
+  # (docs/deployment.md#moving-from-the-python-service). Stop the Python
+  # service first. SQLite may create its -shm sidecar, so the old volume is
+  # mounted writable.
+  import:
+    image: tubisoft-game-service:local
+    build: .
+    network_mode: host
+    profiles: [import]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/tubisoft-import-sqlite", "-sqlite", "/state/accounts.sqlite3", "-router-key", "/state/router-private.pem"]
+    environment:
+      TUBISOFT_DATABASE_URL: postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - tubisoft-state:/state
+
 volumes:
+  tubisoft-postgres:
+  tubisoft-gr2-worker:
+  # The Python service's volume; only the import uses it. Set
+  # TUBISOFT_IMPORT_VOLUME if that stack ran under another project name.
   tubisoft-state:
+    external: true
+    name: ${TUBISOFT_IMPORT_VOLUME:-tubisoft_tubisoft-state}

@@ -12,9 +12,9 @@ from pathlib import Path
 import re
 import subprocess
 
-PUBLIC_DIRS = ("src", "tests", "tools", "ghidra", "deploy", "docs", ".github")
-PUBLIC_FILES = ("README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "pyproject.toml", "compose.yaml",
-                "Dockerfile", ".dockerignore", ".gitignore", ".env.example")
+PUBLIC_DIRS = ("cmd", "internal", "tests", "scripts", "tools", "ghidra", "deploy", "docs", ".github")
+PUBLIC_FILES = ("README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "compose.yaml",
+                "Dockerfile", ".dockerignore", ".gitignore", ".env.example", "go.mod", "go.sum")
 PATTERNS = {
     "private-key material": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
     "GitHub token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b"),
@@ -24,7 +24,11 @@ PATTERNS = {
 }
 DOCUMENTATION_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in
                              ("0.0.0.0/32", "127.0.0.0/8", "192.0.2.0/24", "198.51.100.0/24",
-                              "203.0.113.0/24", "255.255.255.255/32"))
+                              "203.0.113.0/24", "255.255.255.255/32",
+                              # Multicast: rejected-address test cases, never infrastructure.
+                              "224.0.0.0/4",
+                              # Benchmarking (RFC 2544), never a host: 187's relay port markers.
+                              "198.18.0.0/15"))
 FORBIDDEN_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".iso", ".ovl", ".umd", ".ps2", ".pcap", ".pcapng", ".log", ".raw", ".pyc", ".bin", ".irx", ".img", ".p2s", ".elf", ".soz", ".unpacked", ".lin", ".data")
 
 

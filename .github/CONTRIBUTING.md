@@ -1,7 +1,10 @@
 # Contributing
 
-Submit changes through a pull request targeting `main`. The GitHub Actions `test`
-check must pass against the latest base branch before merging. Contributor changes
+Submit changes through a pull request targeting `main`. The GitHub Actions `go`
+and `audit-and-image` checks must pass against the latest base branch before
+merging. Run the same checks locally with `scripts/go vet ./...`,
+`scripts/test-postgres -race ./...` and `python tools/publication_audit.py`;
+format Go code with `scripts/go fmt ./...`. Contributor changes
 require the repository owner's approval; new commits dismiss previous approvals.
 Resolve review conversations before merging.
 

@@ -34,4 +34,4 @@ Normal ready prompts were verified against the disc's scripts. Successful repeat
 
 ## Reporting issues
 
-Report the game serial/CRC, PCSX2 version, whether the PCs share a LAN or public NAT, the action taken, and the exact on-screen message. Give the operator a test time so they can correlate pseudonymous logs. Do not post passwords, usernames used elsewhere, keys, databases, memory cards, or unredacted captures.
+Report the game serial/CRC, PCSX2 version, whether the PCs share a LAN or public NAT, the action taken, and the exact on-screen message. Give the operator a test time and your account name so they can find your session in the logs. Do not post passwords, usernames used elsewhere, keys, databases, memory cards, or unredacted captures.

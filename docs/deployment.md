@@ -1,29 +1,103 @@
 # Open beta deployment
 
-Tubisoft is a standalone Python service with a private SQLite/key volume. The open beta accepts account creation and game connections from any IPv4 address. Existing protocol limitations are documented in the README; connection, resource, and authentication-attempt limits remain enabled.
+Tubisoft is a Go service with a PostgreSQL database, run by Docker Compose. The
+game service uses host networking; PostgreSQL runs in its own container with a
+private volume. The open beta accepts account creation and game connections from
+any IPv4 address. Existing protocol limitations are documented in the README;
+connection, resource and authentication-attempt limits remain enabled.
 
-## Configuration and ports
+## Configuration
 
-Copy `.env.example` to the ignored `.env`, set its permissions to 0600, and replace its example values. `TUBISOFT_ADVERTISE_IP` must be the IPv4 address reachable by the games, not a wildcard/container address. `TUBISOFT_ALLOWED_CIDRS` defaults to `0.0.0.0/0` for open access. Operators of private installations can optionally set a comma-separated list of IPv4 CIDRs; both router TCP connections and NAT discovery use that setting. Moving the files to another machine requires its own environment and fresh runtime secrets.
+Copy `.env.example` to the ignored `.env`, set its permissions to 0600, and replace
+its example values:
 
-| Listener | Role | Sharing plan |
+- `TUBISOFT_ADVERTISE_IP` must be the IPv4 address the games reach, not a wildcard.
+- `POSTGRES_PASSWORD` is the database password. Compose passes it as
+  `PGPASSWORD` beside a `TUBISOFT_DATABASE_URL` without a password, so any
+  character works in it; the database is reached on
+  `127.0.0.1:${TUBISOFT_PG_PORT}` (default 55440). Startup gives up after one
+  minute if the database or its migration lock is not ready; a URL that does
+  not parse exits with `database configuration invalid`.
+- `TUBISOFT_ALLOWED_CIDRS` defaults to `0.0.0.0/0` for open access. A private
+  installation can set a comma-separated list of IPv4 CIDRs; router TCP
+  connections and NAT discovery both use it.
+- `TUBISOFT_GAMES` is unset by default, which enables every game. Set a
+  comma-separated list of slugs to run fewer. See [ports](ports.md).
+- `TUBISOFT_LOG_LEVEL` is `debug`, `info` (default), `warn` or `error`. `info`
+  logs one line per meaningful event (connections, logins, lobby and match
+  events); `debug` adds packet flows. See [logging](logging.md).
+
+Configuration is validated before anything binds: a missing advertise address or
+database URL, an unknown game slug or overlapping ports stop startup with a
+`tubisoft: configuration:` message. Moving the files to another machine requires
+its own environment and a fresh `POSTGRES_PASSWORD`.
+
+## Listeners and ports
+
+`game-service` runs with `network_mode: host`. NAT discovery, room records and
+sign-in handoffs need each player's real UDP/TCP source address, which Docker's
+port publishing can rewrite. With host networking no game ports are published;
+the service binds them itself.
+
+| Listener | Role | Binds |
 | --- | --- | --- |
-| TCP 80 | Retail bootstrap | Existing HTTP proxy forwards only `/gsinit.php` to loopback 18080. |
-| TCP/UDP 30000 | Router, lobby, host reliable UDP | Tubisoft listener; open access. |
-| TCP 30001 | Launcher/registration | Tubisoft listener; open access. |
-| UDP 30002 | NAT discovery/probe | Tubisoft listener; open access. |
-| UDP 53 and TCP 443 | Existing DNS and DNAS | Reuse the platform setup; Tubisoft does not bind either. |
-| Host game UDP, commonly 7777 | Direct peer gameplay | Runs on the player PC/PS2, not the VPS. Guest ports may be dynamic. |
+| TCP 80 | Retail bootstrap (`gsconnect.ubisoft.com/gsinit.php`) | The existing HTTP server; it forwards only `/gsinit.php` to the bootstrap listener. |
+| TCP 18080 | Bootstrap listener and `/healthz` | `TUBISOFT_HTTP_BIND:TUBISOFT_HTTP_PORT`, default `127.0.0.1:18080`. |
+| TCP/UDP 30000 | XIII router, lobby, host reliable UDP | `TUBISOFT_BIND_IP` |
+| TCP 30001 | XIII launcher/registration | `TUBISOFT_BIND_IP` |
+| UDP 30002 | XIII NAT discovery | `TUBISOFT_BIND_IP` |
+| 30010-30053 | Other titles' router/launcher/NAT (and EiB chat TCP 30053), only when enabled | `TUBISOFT_BIND_IP`; see [the ports table](ports.md) |
+| UDP 32000-32599 | Gameplay relay pools of the enabled peer-hosted titles (100 ports each; xiii 32000, r6 32200, bia 32300, rod 32400, eib 32500), on by default | `TUBISOFT_RELAY_BIND_IP` (default `TUBISOFT_BIND_IP`); see [ports](ports.md) and [the relay](services/relay.md) |
+| TCP 8081 | Optional results API | Always `127.0.0.1`; see [shared ladder](shared-ladder.md) |
+| TCP 55440 | PostgreSQL | Published on `127.0.0.1` only, for the game service and admin commands |
+| UDP 53 and TCP 443 | Existing DNS and DNAS | Reuse the platform setup; Tubisoft binds neither. |
+| Host game UDP, commonly 7777 | Direct peer gameplay | Runs on the player PC/PS2, not the server. Guest ports may be dynamic. |
 
-Compose publishes the game ports on every host address by default. On a host with several IPv4 addresses, set `TUBISOFT_PUBLISH_IP` to the address Tubisoft owns so another service can use the same port numbers on a different address. Bootstrap keeps its own `TUBISOFT_HTTP_BIND` setting.
+The bootstrap defaults to `127.0.0.1:18080`, the same address the Python
+service's published port used, so [deploy/nginx-bootstrap.conf](../deploy/nginx-bootstrap.conf),
+[deploy/nginx-tubisoft.conf](../deploy/nginx-tubisoft.conf) and the optional
+[PHP bridge](../deploy/gsinit.php) keep working unchanged. (The binary's own
+default is 8080; Compose sets 18080.) A standalone host without an HTTP server
+could set `TUBISOFT_HTTP_BIND=0.0.0.0` and `TUBISOFT_HTTP_PORT=80`, but the
+container runs as UID 10001 with every capability dropped, so binding port 80
+needs privilege `compose.yaml` does not grant. That setup is untested; a small
+nginx in front is the tested path.
 
-The Compose image runs as UID/GID 10001 with a read-only root, no added capabilities, a temporary `/tmp`, bounded logs, and persistent `/state`. The service creates `/state/accounts.sqlite3` and `/state/router-private.pem` with private file permissions. Log addresses are replaced by per-process peer IDs; IDs intentionally change on restart. Do not publish raw infrastructure/proxy logs.
+Game listeners bind `TUBISOFT_BIND_IP`, default `0.0.0.0`. On a host with several
+IPv4 addresses whose other addresses belong to other services using the same
+port numbers, set it to the address Tubisoft owns. It replaces the Python
+deployment's `TUBISOFT_PUBLISH_IP`, which chose the address Docker published on.
 
-`TUBISOFT_GAMES` defaults to `xiii`; enabling other profiles uses the same SQLite/key volume and separate per-game ports. No account migration or duplication is needed. GR2 is opt-in and uses separate ports 30010 TCP/UDP, 30011 TCP and 30012 UDP. Rainbow Six 3 (`r6`) is also opt-in, with ports 30020 TCP/UDP, 30021 TCP and 30022 UDP; see [its notes](rainbow-six-3-network.md). Brothers in Arms (`bia`) uses 30030 TCP/UDP, 30031 TCP and 30032 UDP; see [its notes](brothers-in-arms-network.md). Use the [multi-game guide](multi-game-architecture.md) and [worker integration](gr2-workers.md) for experiments. A fresh worker heartbeat enables its dedicated room; an unavailable worker is omitted. The default deployment exposes only XIII.
+The container runs as UID/GID 10001 with a read-only root, no capabilities,
+`no-new-privileges`, a process and memory limit, and bounded JSON logs. Logs
+contain client IP addresses and account names, so a player's report can be
+traced from connection to disconnect; keep them as private as the database and
+do not publish them. Passwords, message text, keys and tickets are never logged.
+`TUBISOFT_LOG_LEVEL=debug` shows packet flows. Event names and fields are in
+[logging](logging.md).
 
-There are connection/concurrency and authentication-attempt limits; password hashing is offloaded with a bounded worker semaphore. These do not replace firewall restrictions. UDP host state and the NAT helper are bounded but do not implement every original SDK reliability/error branch.
+Connection, concurrency and authentication-attempt limits apply per address, and
+password hashing runs through a bounded semaphore. These do not replace firewall
+rules. UDP host state and the NAT helper are bounded but do not implement every
+original SDK reliability or error branch.
 
-Docker's published bridge-network ports can bypass ordinary UFW input rules; see [Docker's firewall documentation](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw). For an optional private deployment, enforce any network allowlist both in the application and at the provider firewall or appropriate Docker-aware forwarding rules. Do not assume an absent UFW allow rule makes a published port private, and do not disable Docker's own firewall management to work around this.
+### Firewall
+
+With host networking the game ports are ordinary host sockets, so the host
+firewall (UFW, firewalld, nftables) and the provider firewall apply to them as
+to any other service. Open each enabled title's TCP and UDP ports explicitly,
+including the UDP relay pool of each enabled peer-hosted title (for example
+32400-32499 for 187): the relay is on, and forced, by default so players
+behind NAT and carrier-grade NAT can host (`adaptive` is an opt-in). `TUBISOFT_<SLUG>_RELAY_MODE=direct` disables a
+title's relay for LAN testing only and logs a warning at startup.
+This differs from the Python deployment, where Docker's published bridge ports
+could bypass ordinary UFW input rules.
+
+PostgreSQL is still a Docker-published port, but only on `127.0.0.1`, so it is
+not reachable from other machines regardless of the firewall. Keep it on
+loopback; do not change the binding to a public address. For an optional private
+deployment, enforce any network allowlist both in the application
+(`TUBISOFT_ALLOWED_CIDRS`) and at the firewall.
 
 ## Start and inspect
 
@@ -36,44 +110,245 @@ curl --noproxy '*' 'http://127.0.0.1:18080/healthz'
 curl --noproxy '*' 'http://127.0.0.1:18080/gsinit.php?dp=XIIIPS2US'
 ```
 
-Use the existing HTTP server and [bootstrap location](../deploy/nginx-bootstrap.conf) rather than replacing its configuration. Test the existing TSFP site and DNAS afterward. Keep the existing TSFP DNS responder and add only the Ubisoft bootstrap hostname to its redirect configuration. The operator must verify those integration changes against the actual host before enabling them.
+On first start the service applies database migrations and generates the 512-bit
+router key, stored in the `router_keys` table and reused afterward. The startup
+log has a `listener bound` line for each listener and a `title enabled` line for
+each enabled game with its product, services and ports.
 
-If the existing HTTP vhost redirects to HTTPS at server scope, use the separate [Ubisoft HTTP vhost](../deploy/nginx-tubisoft.conf) for `gsconnect.ubisoft.com`; adding a location underneath a server-level redirect is insufficient. The game uses plain HTTP here. Both templates disable client-side keep-alive for this response because XIII reads to EOF. Nginx's [keepalive_timeout documentation](https://nginx.org/en/docs/http/ngx_http_core_module.html#keepalive_timeout) explains the zero setting; closing only the upstream proxy connection does not establish EOF for the client. Leave the existing HTTPS/DNAS stream routing intact.
+Use the existing HTTP server and [bootstrap location](../deploy/nginx-bootstrap.conf)
+rather than replacing its configuration. Test the existing TSFP site and DNAS
+afterward. Keep the existing TSFP DNS responder and add only the Ubisoft bootstrap
+hostname to its redirect configuration. The operator must verify those
+integration changes against the actual host before enabling them.
 
-A second emulator must resolve `gsconnect.ubisoft.com` to this service and complete the existing DNAS path. PCSX2 DHCP DNS settings require automatic DNS in the saved PS2 profile; see [the tester guide](local-test.md).
+If the existing HTTP vhost redirects to HTTPS at server scope, use the separate
+[Ubisoft HTTP vhost](../deploy/nginx-tubisoft.conf) for `gsconnect.ubisoft.com`;
+adding a location underneath a server-level redirect is insufficient. The game
+uses plain HTTP here. Both templates disable client-side keep-alive for this
+response because XIII reads to EOF. Nginx's
+[keepalive_timeout documentation](https://nginx.org/en/docs/http/ngx_http_core_module.html#keepalive_timeout)
+explains the zero setting; closing only the upstream proxy connection does not
+establish EOF for the client. Leave the existing HTTPS/DNAS stream routing intact.
+
+A second emulator must resolve `gsconnect.ubisoft.com` to this service and
+complete the existing DNAS path. PCSX2 DHCP DNS settings require automatic DNS in
+the saved PS2 profile; see [the tester guide](local-test.md).
+
+## Persistence
+
+PostgreSQL holds accounts, friends, ignores, countries, title ladders, shared
+match results and the router key, in the `tubisoft-postgres` volume. Rooms,
+membership and handoffs are intentionally transient. Passwords use a per-account
+random salt and scrypt with N=16384, r=8, p=1 and 32-byte output, unchanged from
+the Python service. The account table stores case-folded and display names, the
+salt and hash, creation time and last successful login time. It stores no email
+or client address.
+
+Never run `docker compose down -v` unless you intend to delete the database and
+the router key.
 
 ## Backup and restore
 
-Account creation and successful login update SQLite; rooms, membership, and handoffs are intentionally transient. Passwords use per-account random salt and scrypt with N=16384, r=8, p=1, 32-byte output. The schema stores case-folded/display names, password salt/hash, creation time, and last successful login time. It stores no email or client address. Legacy schema-zero databases are migrated in place without changing names, salts, or password hashes; unknown future versions are refused.
-
-Create a consistent snapshot while the service runs, including committed WAL state:
+Back up with `pg_dump` in custom format. It is consistent while the service runs:
 
 ```sh
-docker compose exec game-service tubisoft-admin backup \
-  --database /state/accounts.sqlite3 --output /state/backups/accounts-YYYYMMDD.sqlite3
-mkdir -m 700 -p ../tubisoft-private-backups
-docker compose cp game-service:/state/backups/accounts-YYYYMMDD.sqlite3 ../tubisoft-private-backups/
-chmod 600 ../tubisoft-private-backups/accounts-YYYYMMDD.sqlite3
+umask 077
+mkdir -p ../tubisoft-private-backups
+docker compose exec -T postgres pg_dump -U tubisoft -d tubisoft -Fc \
+  > ../tubisoft-private-backups/tubisoft-YYYYMMDD.dump
+docker compose exec -T postgres pg_restore --list \
+  < ../tubisoft-private-backups/tubisoft-YYYYMMDD.dump > /dev/null
 ```
 
-Create `private-backups` outside the checkout with mode 0700 and the copied snapshot with mode 0600. Store a copy off-host. The command refuses to overwrite an existing destination. Test restoration on an isolated container before relying on the backup. Preserve the router key in private backups as well; it is never part of a release archive.
+The second command checks that the archive is readable. Keep the backup
+directory outside the checkout with mode 0700 and store a copy off-host. The dump
+contains password hashes and the router key; it never belongs in a release
+archive. `pg_dump` replaces the Python service's `tubisoft-admin backup`, which
+was not ported.
 
-To restore or import a legacy database: stop Tubisoft, preserve the current volume and a fresh snapshot, restore the database into the volume as UID/GID 10001 with mode 0600, remove stale WAL/SHM sidecars only while stopped, then start the service and verify login. Do not place a live SQLite file in a release checkout or copy the old lab accounts into the public repository. Do not remove the volume with `down -v` during upgrades.
+To restore, stop the game service, recreate the database empty and restore into
+it:
+
+```sh
+set -e
+dump=../tubisoft-private-backups/tubisoft-YYYYMMDD.dump
+docker compose stop game-service
+docker compose exec -T postgres pg_restore --list < "$dump" > /dev/null
+docker compose exec -T postgres dropdb -U tubisoft --if-exists tubisoft
+docker compose exec -T postgres createdb -U tubisoft tubisoft
+docker compose exec -T postgres pg_restore -U tubisoft -d tubisoft --no-owner \
+  --exit-on-error --single-transaction < "$dump"
+docker compose up -d game-service
+```
+
+`set -e` stops at the first failure, so the game service stays stopped if the
+archive is unreadable or the restore fails; it would otherwise migrate the empty
+database and create a new router key.
+
+Restoring replaces every newer write; take an additional backup first if the
+current database accepted accounts or results. Test restoration on an isolated
+stack before relying on a backup.
+
+`tubisoft-admin ladder -product X [-mode Y]` is still available for private
+inspection of the shared result board:
+
+```sh
+docker compose exec game-service /tubisoft-admin ladder -product GHOSTRECON2PS2
+```
+
+## Moving from the Python service
+
+The Python service kept `accounts.sqlite3` and `router-private.pem` in the
+`tubisoft_tubisoft-state` volume. `tubisoft-import-sqlite` copies them into
+PostgreSQL once. Plan a short outage: the old service must be stopped while the
+import reads the database. Do these steps in order.
+
+1. **Record what is running.** Note the deployed Git revision and image ID, keep
+   the old `.env` privately, and tag the old image for rollback. The Python
+   image is `tubisoft-game-service:beta`; the Go image is
+   `tubisoft-game-service:local`, so building does not overwrite it.
+
+   ```sh
+   docker image tag tubisoft-game-service:beta tubisoft-game-service:python-rollback
+   ```
+
+2. **Take a SQLite snapshot while the old service still runs.** From the old
+   checkout, before updating it:
+
+   ```sh
+   mkdir -m 700 -p ../tubisoft-private-backups
+   docker compose exec game-service tubisoft-admin backup \
+     --database /state/accounts.sqlite3 --output /state/backups/accounts-YYYYMMDD.sqlite3
+   docker compose cp game-service:/state/backups/accounts-YYYYMMDD.sqlite3 ../tubisoft-private-backups/
+   ```
+
+3. **Stop the Python container.** SQLite keeps recent commits in its WAL file;
+   stopping the writer makes the database file and its sidecars consistent and
+   keeps new accounts from arriving during the import.
+
+   ```sh
+   docker compose stop game-service
+   ```
+
+4. **Archive the whole old volume** while it is stopped, and keep it untouched
+   afterward; it is the rollback target.
+
+   ```sh
+   docker run --rm -v tubisoft_tubisoft-state:/state:ro \
+     -v "$(realpath ../tubisoft-private-backups)":/backup alpine \
+     tar -C /state -czf /backup/tubisoft-state-YYYYMMDD.tar.gz .
+   ```
+
+5. **Update the checkout and `.env`.** Check out the Go revision. Compare `.env`
+   with the new `.env.example`: add `POSTGRES_PASSWORD`; rename
+   `TUBISOFT_HTTP_PUBLISH_PORT` to `TUBISOFT_HTTP_PORT` (keep 18080 so the
+   reverse proxy needs no change); replace `TUBISOFT_PUBLISH_IP` with
+   `TUBISOFT_BIND_IP` (left unset, the game listeners and relay pools bind every
+   IPv4 interface, where the old Compose file published on one address); remove `TUBISOFT_HOST_ALIAS` and `TUBISOFT_STATE_DIR`.
+   For 187, rename `TUBISOFT_ROD_RELAY_ADVERTISE_IP` and
+   `TUBISOFT_ROD_RELAY_BIND_IP` to `TUBISOFT_RELAY_ADVERTISE_IP` and
+   `TUBISOFT_RELAY_BIND_IP` (now shared by every title), and note that its pool
+   moved from UDP 30400-30431 to 32400-32499; its default mode is still the
+   forced `relay`, now the default for every peer-hosted title
+   ([go-port](go-port.md)).
+   Open the enabled game ports in the host firewall (see [Firewall](#firewall)).
+
+6. **Build the image and start only PostgreSQL**, so no game service creates
+   accounts or a router key first:
+
+   ```sh
+   docker compose build
+   docker compose up -d postgres
+   ```
+
+7. **Run the import:**
+
+   ```sh
+   docker compose run --rm import
+   ```
+
+   The `import` service (a Compose profile, so `up` never starts it) mounts
+   the old volume (`tubisoft_tubisoft-state`; if the Python stack ran under
+   another Compose project name, prefix the command with
+   `TUBISOFT_IMPORT_VOLUME=<project>_tubisoft-state`) and runs
+   `/tubisoft-import-sqlite -sqlite /state/accounts.sqlite3 -router-key
+   /state/router-private.pem`. The importer opens SQLite read-only (SQLite may
+   still create its `-shm` sidecar, so the volume is mounted writable) and checks
+   its integrity and account schema. It migrates PostgreSQL and **refuses if the
+   database already has any account**. It then copies, in one transaction,
+   accounts (stored `name_key` values and scrypt hashes verbatim), friends,
+   ignores, countries, the R6, Brothers in Arms and Earned in Blood ladders
+   (`r6_ladder`, `bia_ladder`, `eib_ladder`, `eib_skirmish`), the shared match
+   results (`ladder_events`, `ladder_results`) and the router key, and checks
+   each table's row count against the source. A failure leaves PostgreSQL
+   unchanged. It prints only a count per table (`absent` for tables the Python
+   service had not created yet) and `imported` for the router key; no names or
+   secrets.
+
+8. **Start the game service and verify.**
+
+   ```sh
+   docker compose up -d game-service
+   docker compose logs --tail 50 game-service
+   curl --noproxy '*' 'http://127.0.0.1:18080/healthz'
+   curl --noproxy '*' 'http://127.0.0.1:18080/gsinit.php?dp=XIIIPS2US'
+   ```
+
+   Then sign in from a retail client with an account created before the move.
+   That proves the password hashes and name keys came across. The service now
+   uses the imported router key, the same one the Python service used. If the
+   game service was started before the import by mistake, it generated its own
+   key; the import replaces it in the database, so restart `game-service`
+   afterward.
+
+9. **Back up the new database** with `pg_dump` as above, and keep the old volume
+   and archive until the Go service has run for a while.
+
+**Rollback.** Stop the Go service (`docker compose stop game-service`), check out
+the old revision, restore the old `.env` kept in step 1 (the old Compose file
+reads `TUBISOFT_PUBLISH_IP` and `TUBISOFT_HTTP_PUBLISH_PORT`, not the new
+names), and start the old image against the untouched old volume, for
+example with the old checkout's `docker compose up -d --no-build game-service`
+(retag `tubisoft-game-service:python-rollback` as `tubisoft-game-service:beta`
+if needed). PostgreSQL can be left running or stopped; the old Compose file does
+not use it. The old service sees the volume as it was at step 3: accounts,
+friends and ladder results created after the cutover are lost. Re-importing
+later requires an empty PostgreSQL database.
 
 ## Updating and rollback
 
-The repository includes CI for tests, publication audit, and image build. It intentionally has no automatic VPS deployment or shared TSFP infrastructure mutations. Deploy an audited commit, back up state first, and retain the previous image/configuration. A rollback must retain the account/key volume and use a compatible schema; do not overwrite newer account state with an old release's files.
+The repository includes CI for tests, publication audit, image build and a
+Compose startup check. It intentionally has no automatic VPS deployment or
+shared TSFP infrastructure mutations. Deploy an audited commit, take a `pg_dump`
+first, and keep the previous image and configuration.
 
-For a shared VPS, first inspect current listeners, container names, memory/disk headroom, firewall, HTTP proxy, and DNS backend. Reserve Tubisoft's ports and a separate volume/project. Do not restart TSFP, replace DNS/DNAS, alter existing databases, or copy its credentials into Tubisoft. Separate-network peer gameplay is still a beta acceptance test even if all VPS service ports respond.
+Migrations run at startup, each in its own transaction under an advisory lock.
+An older binary refuses a database migrated by a newer one, so rolling back
+across a schema change means restoring the pre-upgrade dump into a fresh
+database together with the old image. A release without a schema change can be
+rolled back by restoring the image and configuration alone.
+
+For a shared VPS, first inspect current listeners, container names,
+memory/disk headroom, firewall, HTTP proxy and DNS backend. Reserve Tubisoft's
+ports and a separate Compose project. Do not restart TSFP, replace DNS/DNAS,
+alter existing databases or copy its credentials into Tubisoft. Separate-network
+peer gameplay is still a beta acceptance test even if all service ports respond.
 
 ## Publication boundary
 
-Only source, synthetic tests, deployment templates, tooling, and sanitized research notes belong in Git. `work`, account databases/backups, `.env`, keys/certificates, captures/logs, disc/overlay contents, memory cards, and generated disassembly/decompilation stay private. `.dockerignore` also prevents those files entering the build context. Run `python tools/publication_audit.py --git` in the clean publication checkout before each push. Review the staged file list and the commit's author identity too.
+Only source, synthetic tests, deployment templates, tooling and sanitized
+research notes belong in Git. `work`, database dumps and SQLite snapshots,
+`.env`, keys/certificates, captures/logs, disc/overlay contents, memory cards and
+generated disassembly/decompilation stay private. `.dockerignore` admits only the Go
+module files, `cmd/`, `internal/` (without test fixtures) and the license files
+to the build context. Run `python tools/publication_audit.py --git`
+in the clean publication checkout before each push. Review the staged file list
+and the commit's author identity too.
 
 ## Optional match results
 
 See [shared-ladder.md](shared-ladder.md) before enabling private worker ingestion
-or experimental populated ranking replies. The result tables share the account
-database and its backup; no new public port or tester restriction is needed.
-The current Compose file leaves ingestion disabled, and current open GR2 worker
+or experimental populated ranking replies. The result tables live in the same
+PostgreSQL database and its backup; no new public port or tester restriction is
+needed. `compose.yaml` leaves ingestion disabled, and current open GR2 worker
 principals remain guests until a verified account handoff is implemented.

@@ -1,10 +1,9 @@
-**
-!src/
-!src/**
-!pyproject.toml
-!README.md
+*
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
 !LICENSE
 !THIRD_PARTY_NOTICES.md
-src/**/__pycache__/
-src/**/*.pyc
-src/**/*.egg-info/

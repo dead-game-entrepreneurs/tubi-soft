@@ -6,8 +6,10 @@
 *.rep/
 __pycache__/
 *.py[cod]
-*.egg-info/
 /.venv/
+/.cache/
+/tubisoft
+coverage.out
 /build/
 /dist/
 /state/
