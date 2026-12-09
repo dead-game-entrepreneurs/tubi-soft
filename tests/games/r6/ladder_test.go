@@ -413,7 +413,7 @@ func TestFullBoardPagesFitTheProxyEncoder(t *testing.T) {
 		titletest.RequireValue(t, gs.S("100"), inner[1], "%s total", name)
 		require.Len(t, inner[2].Items, len(r6.Columns), "%s columns", name)
 		require.NotEmpty(t, inner[3].Items, name)
-		require.LessOrEqual(t, len(inner[3].Items), 100, "%s rows", name)
+		require.Len(t, inner[3].Items, 100, "%s rows", name)
 	}
 	// Duplicate requested columns fall back to the empty table.
 	dup := setLadder(rankingQuery(8, "3", "ALIAS", "ALIAS"), "3")

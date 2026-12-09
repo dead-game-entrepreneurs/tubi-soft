@@ -718,6 +718,14 @@ func (r *Relay) observe(request nat.Request, observed netip.AddrPort) (netip.Add
 			r.retire(port, "replaced")
 		}
 	}
+	// A live player keeps one pending lease: a proof from a new endpoint replaces it.
+	if peer.Key != nil {
+		for _, port := range append([]int(nil), r.order...) {
+			if l := r.leases[port]; l != nil && l.peer.Key == peer.Key && !l.confirmed {
+				r.retire(port, "replaced")
+			}
+		}
+	}
 	l := &lease{peer: lobby.Peer{Key: peer.Key, Name: peer.Name, Address: peer.Address}, endpoint: observed,
 		port: available, created: now, tokens: PacketsPerSecond, budgetAt: now}
 	r.leases[available] = l

@@ -8,6 +8,7 @@ package relay_test
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"testing"
@@ -373,17 +374,26 @@ func TestPoolBoundWrongProductUnknownMemberAndSameAddress(t *testing.T) {
 	same := a.member("Local", "203.0.113.9")
 	_, ok = a.proof(same, 41000)
 	require.False(t, ok, "relay-address member mapped")
-	for port := 41000; port < 41004; port++ {
-		_, ok := a.proof(a.host, port)
-		require.True(t, ok, "pool port for %d", port)
-	}
-	_, ok = a.proof(a.host, 41005)
-	require.False(t, ok, "mapped beyond the pool")
+	// A live player keeps one pending lease: a new endpoint replaces it.
+	first, ok := a.proof(a.host, 41000)
+	require.True(t, ok, "first proof")
+	second, ok := a.proof(a.host, 41001)
+	require.True(t, ok, "second proof")
+	require.NotEqual(t, first.Port(), second.Port())
+	leased, _ := a.relay.Lease(int(first.Port()))
+	require.False(t, leased, "earlier pending lease kept")
+	require.Equal(t, 1, a.relay.Leases(), "pending leases for one player")
 	// A repeated proof from the same endpoint reuses its lease.
-	first, _ := a.proof(a.host, 41000)
-	again, ok := a.proof(a.host, 41000)
+	again, ok := a.proof(a.host, 41001)
 	require.True(t, ok, "repeated proof")
-	require.Equal(t, first, again, "repeated proof")
+	require.Equal(t, second, again, "repeated proof")
+	// Distinct players fill the pool (the replaced port is still in its reuse delay).
+	for i := range 2 {
+		_, ok := a.proof(a.member(fmt.Sprintf("Filler%d", i), fmt.Sprintf("198.51.100.%d", 10+i)), 41000)
+		require.True(t, ok, "pool port for filler %d", i)
+	}
+	_, ok = a.proof(a.guest, 41000)
+	require.False(t, ok, "mapped beyond the pool")
 }
 
 func TestConfirmAndRoomFailClosedThroughTheLobbyInterface(t *testing.T) {
