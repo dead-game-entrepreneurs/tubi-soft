@@ -354,25 +354,33 @@ rollback message). The daily `bin/backup` archives (`backups/<timestamp>/`) may
 have been taken after the migration, so do not pick the newest of those:
 
 ```sh
-set -e
-cd ~/tubisoft-game-service
-exec 9>shared/deployment.lock && flock 9   # no deployment can start meanwhile
 dump=backups/pre-deploy-<timestamp>-<revision>/tubisoft.dump  # from the deploy's output
+cd ~/tubisoft-game-service && bash -euo pipefail -s "$dump" <<'RESTORE'
+# A child shell: the lock and any error end with it.
+dump=$1
+exec 9>shared/deployment.lock && flock 9   # no deployment can start meanwhile
 readlink current                           # the release the dump belongs to
 bin/tubisoft stop game-service
+# Recreate PostgreSQL from the current release (a failed rollback may have left the
+# candidate's container) and check it holds the expected volume before dropping anything.
+bin/tubisoft up -d --no-build --wait postgres
+test "$(docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' tubisoft-postgres-1)" = "tubisoft_tubisoft-postgres "
 bin/tubisoft exec -T postgres pg_restore --list < "$dump" > /dev/null
-bin/tubisoft exec -T postgres dropdb -U tubisoft --if-exists tubisoft
-bin/tubisoft exec -T postgres createdb -U tubisoft tubisoft
+# exec reads stdin, which here is this script: give each exec its own input.
+bin/tubisoft exec -T postgres dropdb -U tubisoft --if-exists tubisoft < /dev/null
+bin/tubisoft exec -T postgres createdb -U tubisoft tubisoft < /dev/null
 bin/tubisoft exec -T postgres pg_restore -U tubisoft -d tubisoft --no-owner \
   --exit-on-error --single-transaction < "$dump"
-bin/tubisoft up -d game-service
+bin/tubisoft up -d --no-build game-service
 rm -f shared/recovery-required             # allow deployments again
+RESTORE
 ```
 
 with `current` and the `:local` image pointing at the release that matches the
 dump (the previous release's image is `tubisoft-game-service:rollback`). The
-restore holds the deployment lock, so no deployment can change the image or
-release while it runs. A failed deployment whose rollback did not come up healthy
+restore holds the deployment lock for exactly as long as the child shell runs,
+so no deployment can change the image or release meanwhile, and the lock is
+released when it finishes or fails. A failed deployment whose rollback did not come up healthy
 writes `shared/recovery-required`, naming its dump; until that file is removed
 the deploy script refuses every revision, and pre-deploy dumps are pruned
 (keeping the ten newest) only after a successful deployment.
