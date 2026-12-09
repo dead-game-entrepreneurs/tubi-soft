@@ -986,8 +986,9 @@ fields 3 and 4 and in their records, and differ only by port. The member
 list is keyed by name (`0x00403070`), so those records do not collide there.
 A comparison of member addresses would see one shared address, though. An
 example is a same-LAN branch like Brothers in Arms' `0x0052b2c0`, which
-checks a member's address against the player's own NAT result (here also the
-relay address). No such branch has been traced in R6.
+checks a member's address against the player's own NAT result (in forced
+mode the player's own address, so it differs from the relay address). R6's
+traced comparison is the host's own game data address (see NAT reply form).
 
 ### Test status
 
