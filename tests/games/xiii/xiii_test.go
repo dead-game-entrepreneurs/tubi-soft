@@ -358,7 +358,9 @@ func TestAccountLoginAndWaitModuleHandoff(t *testing.T) {
 	c.Handshake()
 	c.SendEncrypted(1, strs("1.0", "Fixture", "fixture-only", "", "", "", "")...)
 	c.Expect(0x26, gs.B([]byte{1}))
-	c.ExpectClosed()
+	// The server keeps an answered account request's connection open; the game closes it.
+	c.ExpectSilence(100 * time.Millisecond)
+	c.Close()
 
 	c = h.Connect(hostIP, servicetest.WaitPort)
 	c.Handshake()

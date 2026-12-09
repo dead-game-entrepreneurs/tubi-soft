@@ -7,6 +7,7 @@ package router
 import (
 	"encoding/binary"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -48,7 +49,10 @@ func TestAccountLoginAndWaitModuleHandoff(t *testing.T) {
 	c.Handshake()
 	c.SendEncrypted(1, game.Strs("1.0", "Fixture", "fixture-only", "", "", "", "")...)
 	c.Expect(0x26, gs.B([]byte{1}))
-	c.ExpectClosed()
+	// The connection stays open after the reply; the game closes it (R6 drops a reply whose
+	// connection closed before its next tick).
+	c.ExpectSilence(100 * time.Millisecond)
+	c.Close()
 
 	c = h.Connect(hostIP, servicetest.WaitPort)
 	c.Handshake()

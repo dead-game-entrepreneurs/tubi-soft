@@ -26,7 +26,7 @@ no service takes it, the connection closes.
 | Type | Kind | Taken when | Reply | Closes when |
 | --- | --- | --- | --- | --- |
 | `db` key exchange | plain | always (the router is the only owner) | step `1`: same type `["1", ["1", len, router public key]]`; step `2`: same type `["2", ["1", len, server key encrypted to the game's key]]`, then the session's ciphers are installed | body is not `["1"\|"2", [_, _, binary]]`, step 2 before step 1, the client key is not 16 bytes, or any RSA error |
-| `01` new user | encrypted | exactly 7 strings | created: `26 [bin 01]`; refused: `27 [Options.AccountFailure(1, reason)]`, or no reply when that is nil | always after the reply (Python closed after every account request); also when throttled |
+| `01` new user | encrypted | exactly 7 strings | created: `26 [bin 01]`; refused: `27 [Options.AccountFailure(1, reason)]`, or no reply when that is nil | not after a reply: the game closes the connection (R6 reads a queued reply on its next tick only while connected, so a close right behind the reply can lose it on a slow client; see [R6 account creation](../games/r6/network.md#account-creation)), else the idle timeout does; closes when throttled or when a refusal has no reply (the Python service closed after every account request) |
 | `66` local login | encrypted | 3 strings and a binary | accepted: `26 [bin 66]`; sets `Session.Account` and refreshes the authenticated pair | refused (after an optional `27 [AccountFailure(0x66, "unknown-account" or "password")]`); throttled |
 | `66` launcher login | encrypted | 3 strings, **only on the launcher listener** | accepted: `26 [bin 66, [""]]`; sets `Session.Account` | refused or throttled (no reply) |
 | `5d` wait-module address | plain | `Session.Account` is set (a router or launcher login on this connection) | `26 [bin 5d, [WaitHost, bin(port u16 LE, 0, 0)]]`; grants a 120 s handoff for this IP and account after pruning expired ones | never |
@@ -58,7 +58,7 @@ titles. `HandoffDuration` is 120 s.
 
 | Field | Effect |
 | --- | --- |
-| `AccountFailure func(messageType int, reason string) []gs.Value` | body of the `27` failure for a refused `01` (reason `duplicate` or a `storage.CreationProblem` such as `username`/`password`) or `66` (`unknown-account`, `password`). Nil, or a nil result, sends nothing and the connection just closes. |
+| `AccountFailure func(messageType int, reason string) []gs.Value` | body of the `27` failure for a refused `01` (reason `duplicate` or a `storage.CreationProblem` such as `username`/`password`) or `66` (`unknown-account`, `password`). Nil, or a nil result, sends nothing and the connection closes. |
 | `Notices func(fields []gs.Value) ([]gs.Value, error)` | answers `de` with the two news items. Nil leaves login notices unsupported (`de` closes). |
 
 The news text comes from `game.Info.News`, overridden per title by
