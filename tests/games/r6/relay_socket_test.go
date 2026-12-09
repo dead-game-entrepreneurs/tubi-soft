@@ -294,9 +294,8 @@ func (r *relayHarness) relayed(name string, atSignIn bool) *relayPlayer {
 	}
 	control, gameSocket := loopbackUDP(t), loopbackUDP(t)
 	word, mapped := natLookup(t, r.nat, control, gameSocket, name)
-	// Forced: NAT reports the player's own address with its lease port (NATOwnAddress; a relay
-	// address would match the host's and send the guest to relay:3658). Adaptive: the observed
-	// endpoint, with a lease kept in reserve.
+	// Forced: the player's own address with its lease port (NATOwnAddress). Adaptive: the
+	// observed endpoint, with a lease kept in reserve.
 	address := loopbackIP
 	if r.relay.Mode() == relay.ModeAdaptive {
 		require.Equal(t, udpPort(gameSocket), mapped, "observed port")
@@ -349,9 +348,8 @@ func requireRelayedListing(t *testing.T, record gs.Value, roomID string, host *r
 	require.Equal(t, gameData(relayAddress, host.relayPort), fields[10].Bytes, "game data")
 }
 
-// requireOwnerListing checks the owner's own child record: its real address and its relay port in
-// its game data, so the host's match server (0x00210130) does not skip relayed members as being at
-// its own address.
+// requireOwnerListing checks the owner's own child record: its real address, and its relay port
+// in its game data (docs/games/r6/network.md#nat-reply-form).
 func requireOwnerListing(t *testing.T, record gs.Value, roomID string, host *relayPlayer) {
 	t.Helper()
 	fields := record.Items

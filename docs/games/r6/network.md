@@ -957,15 +957,17 @@ parent-lobby moves while the player stays signed in.
 
 ### NAT reply form
 
-R6 keeps the default `NATRelay` reply (relay address and lease port) in
-forced mode, not Brothers in Arms' own-address form. No own-address
-comparison has been traced in R6 (`0x00403070` keys members by name; see
-Rooms of more than two players), and every copy of the NAT result that has
-been seen (the 24-byte record and the 84-byte game data) is rewritten by the
-relay; a copy that escaped rewriting would still name a working relay
-endpoint, where the own-address form would name the player's real address
-with a port its NAT never mapped. Adaptive mode always reports the observed
-endpoint.
+In forced mode R6 uses the own-address reply (`NATOwnAddress`): the player's
+own address with its lease port. With the relay address there, a retail
+guest connected to relay:3658 instead of the host's relay port, as XIII does
+when the host's address equals its own NAT address. The relay stores and
+announces the canonical relay record for other players, so every copy others
+see still names the relay. R6 is also an `OwnerViewer`: the host's match
+server (`0x0020fe40`) sends `NAT ENABLE` only to members whose address
+differs from its own game data's (`+0x1f0`, compared at `0x00210130`), so
+the owner's own room record carries its real address and its relay port;
+see Connectivity for the retail trace. Adaptive mode always reports the
+observed endpoint.
 
 ### Adaptive route (opt-in)
 

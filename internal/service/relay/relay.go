@@ -144,8 +144,7 @@ type PacketRewriter interface {
 }
 
 // OwnerViewer is implemented by a Codec whose room owner must see its own room at its real
-// address: R6's host skips NAT ENABLE for every member at its own game data's address
-// (0x00210130), and through one relay address every member is there.
+// address (docs/services/relay.md#title-codec).
 type OwnerViewer interface {
 	OwnerSeesRealAddress() bool
 }
@@ -1061,9 +1060,8 @@ func (r *Relay) Room(room *lobby.Room) error {
 	return nil
 }
 
-// OwnerRoom is room as its owner sees it: room itself unless the codec is an OwnerViewer and the
-// room is relayed; then a copy at the owner's real address with its relay port, which guests never
-// see. Called with Runtime.Mu held.
+// OwnerRoom is a relayed room as its OwnerViewer owner sees it (real address, relay port), else
+// room. Called with Runtime.Mu held.
 func (r *Relay) OwnerRoom(room *lobby.Room) *lobby.Room {
 	v, ok := r.codec.(OwnerViewer)
 	if !ok || !v.OwnerSeesRealAddress() || !room.Relayed() {

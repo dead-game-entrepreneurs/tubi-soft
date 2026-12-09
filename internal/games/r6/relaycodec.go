@@ -30,16 +30,12 @@ var (
 	_ relay.OwnerViewer = RelayCodec{}
 )
 
-// OwnerSeesRealAddress gives the host its own room at its real address: the host's match server
-// (0x0020fe40) sends NAT ENABLE only to members whose address differs from its game data's
-// (+0x1f0, compared at 0x00210130), and every relayed member is at the relay address. A retail
-// host whose game data named the relay never opened a guest's path. See
-// docs/games/r6/network.md#connectivity.
+// OwnerSeesRealAddress: the host skips NAT ENABLE for members at its own game data's address.
+// See docs/games/r6/network.md#nat-reply-form.
 func (RelayCodec) OwnerSeesRealAddress() bool { return true }
 
-// NATView reports the player's own address with its lease port. A retail guest whose NAT reply
-// named the relay address connected to relay:3658 instead of the host's relay port, as XIII does
-// when the host's address equals its own NAT address. See docs/games/r6/network.md#connectivity.
+// NATView reports the player's own address with its lease port (a relay address sent guests to
+// relay:3658). See docs/games/r6/network.md#nat-reply-form.
 func (RelayCodec) NATView() relay.NATView { return relay.NATOwnAddress }
 
 // readEndpoint reads the NAT word as the client stores it (octets in order)
