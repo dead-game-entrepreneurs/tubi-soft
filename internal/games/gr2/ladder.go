@@ -9,11 +9,11 @@ import (
 	"strconv"
 	"unicode/utf8"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/proxy"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/ladder"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/proxy"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // Columns are the native table's column names and types, in order.

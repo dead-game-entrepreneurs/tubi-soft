@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/rod"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // Env is an environment lookup over values.

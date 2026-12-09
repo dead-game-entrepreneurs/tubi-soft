@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/srp"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/srp"
 )
 
 func hdr(h srp.Header) []byte { return h.Append(nil) }

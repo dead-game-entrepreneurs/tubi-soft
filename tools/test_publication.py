@@ -25,6 +25,14 @@ class PublicationTests(unittest.TestCase):
                 artifact = root / filename
                 artifact.write_bytes(b"fixture")
                 self.assertEqual(inspect(artifact), [(0, "private/runtime artifact filename")])
+            images = root / "docs" / "images"
+            images.mkdir(parents=True)
+            (images / "header.jpg").write_bytes(b"\xff\xd8\xff\xe0" + bytes(range(256)))
+            self.assertEqual(inspect(images / "header.jpg"), [])
+            (images / "header.png").write_bytes(b"\xff\xd8\xff\xe0" + bytes(range(256)))
+            self.assertEqual(inspect(images / "header.png"), [(0, "image content does not match its extension")])
+            (root / "header.jpg").write_bytes(b"\xff\xd8\xff\xe0" + bytes(range(256)))
+            self.assertEqual(inspect(root / "header.jpg"), [(0, "unreadable or non-text artifact")])
             fixture.write_text("Use documentation address 192.0.2.10 and loopback 127.0.0.1.")
             self.assertEqual(inspect(fixture), [])
             fixture.write_text("A relay port marker is 198.18.126.146.")

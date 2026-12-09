@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
 )
 
 // Body is a title's gsinit.php body, keyed in game.Info.BootstrapKeys order;

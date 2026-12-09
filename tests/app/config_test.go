@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/app"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/app"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
 )
 
 // definitions mirrors the titles' default ports (docs/ports.md) and

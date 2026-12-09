@@ -6,9 +6,9 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/relay"
 )
 
 // PlayerInfoBytes is the operation-42 player record (0x00528cb0, player

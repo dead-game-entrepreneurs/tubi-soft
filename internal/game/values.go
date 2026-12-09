@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
 )
 
 // IsDecimal reports a non-empty ASCII decimal string (Python's

@@ -18,10 +18,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/results"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/resultstest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/ladder"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/results"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/resultstest"
 )
 
 // Ported from the ResultsAPITests in tests/test_ladder.py, plus the

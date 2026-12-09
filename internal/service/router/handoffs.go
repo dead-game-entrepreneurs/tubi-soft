@@ -3,7 +3,7 @@ package router
 import (
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // HandoffDuration is how long a sign-in handoff stays redeemable.

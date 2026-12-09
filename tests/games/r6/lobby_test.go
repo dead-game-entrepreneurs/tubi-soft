@@ -13,12 +13,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/r6"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/r6"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/xiii"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/titletest"
 )
 
 // clientIP is every test client's address, as 127.0.0.1 was in Python.

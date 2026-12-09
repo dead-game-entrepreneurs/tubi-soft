@@ -18,14 +18,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/app"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/server"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/app"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/rod"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/xiii"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/server"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/title"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
 )
 
 type logBuffer struct {

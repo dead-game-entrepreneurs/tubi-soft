@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/storagetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/storagetest"
 )
 
 // Brothers in Arms ladders against Memory and (with

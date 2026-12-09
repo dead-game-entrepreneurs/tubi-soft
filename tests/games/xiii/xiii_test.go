@@ -17,15 +17,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/srp"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/gsconnect"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/xiii"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/srp"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/gsconnect"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/title"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/titletest"
 )
 
 const (
