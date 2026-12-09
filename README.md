@@ -1,4 +1,4 @@
-![tubi-soft](docs/images/tubi-soft.jpg)
+<p align="center"><img src="docs/images/tubi-soft.jpg" alt="tubi-soft" width="480"></p>
 
 # Tubisoft Game Service
 
