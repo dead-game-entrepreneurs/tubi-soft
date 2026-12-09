@@ -24,9 +24,14 @@ const sessionEndpoint = 4
 type RelayCodec struct{}
 
 var (
-	_ relay.Codec     = RelayCodec{}
-	_ relay.NATViewer = RelayCodec{}
+	_ relay.Codec       = RelayCodec{}
+	_ relay.NATViewer   = RelayCodec{}
+	_ relay.LobbyPinger = RelayCodec{}
 )
+
+// LobbyPings: members PERMIT PING each other in the parent lobby, and the lobby screen waits on it.
+// See docs/games/bia/network.md#lobby-pings-retail-runs-2-3-and-13.
+func (RelayCodec) LobbyPings() bool { return true }
 
 // NATView reports the client's own address with its lease port, since 0x0052b2c0 swaps a member
 // address equal to the player's own. See docs/games/bia/network.md#nat-reply-form-forced-mode.

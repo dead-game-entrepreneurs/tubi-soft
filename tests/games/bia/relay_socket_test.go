@@ -210,6 +210,48 @@ func roomID(t *testing.T, rid string) int {
 
 // Every player shares one public address here, as behind CGNAT. Each holds
 // its own lease; every pair in the room forwards both ways.
+// TestLobbyMembersPingThroughTheRelay: LobbyRcv_MemberJoined sends PERMIT PING to each member's
+// endpoint while both are in the parent lobby; the relay forwards it (retail: it was dropped and
+// the lobby waited for the ping to time out).
+func TestLobbyMembersPingThroughTheRelay(t *testing.T) {
+	r := biatest.New(t, bia.Definition(), "relay", 2)
+	first := r.Relayed("LobbyFirst", "1")
+	second := r.SignIn("LobbySecond")
+	r.EnterLobby(second, "1")
+	_, ok := r.NATLookup(second)
+	require.True(t, ok, "second NAT reply")
+	r.Publish(second)
+	biatest.Event(t, first.Lobby) // second's member event
+	biatest.SendUDP(t, second.Game, []byte("PERMIT PING"), biatest.Loopback(first.RelayPort()))
+	biatest.ExpectNoUDP(t, first.Game) // held until the first answers
+	biatest.SendUDP(t, first.Game, []byte("PERMIT PING"), biatest.Loopback(second.RelayPort()))
+	for _, p := range []*biatest.Player{second, first} {
+		packet, _ := biatest.RecvUDP(t, p.Game)
+		require.Equal(t, "PERMIT PING", string(packet), p.Name)
+	}
+}
+
+// TestLobbyPingBeforePublishingIsHeldUntilConfirmed: a joining member pings the members it was
+// given before its own operation 42 confirms its lease (retail: dropped as unknown-source, and the
+// lobby waited ~30 s); the relay holds it and forwards it once the lease is confirmed.
+func TestLobbyPingBeforePublishingIsHeldUntilConfirmed(t *testing.T) {
+	r := biatest.New(t, bia.Definition(), "relay", 2)
+	first := r.Relayed("EarlyFirst", "1")
+	second := r.SignIn("EarlySecond")
+	r.EnterLobby(second, "1")
+	_, ok := r.NATLookup(second)
+	require.True(t, ok, "second NAT reply")
+	biatest.SendUDP(t, second.Game, []byte("PERMIT PING"), biatest.Loopback(first.RelayPort()))
+	biatest.ExpectNoUDP(t, first.Game)
+	r.Publish(second)
+	biatest.Event(t, first.Lobby) // second's member event
+	biatest.SendUDP(t, first.Game, []byte("PERMIT PING"), biatest.Loopback(second.RelayPort()))
+	for _, p := range []*biatest.Player{second, first} {
+		packet, _ := biatest.RecvUDP(t, p.Game)
+		require.Equal(t, "PERMIT PING", string(packet), p.Name)
+	}
+}
+
 func TestForcedRelayCarriesAFourPlayerRoomFromOneAddress(t *testing.T) {
 	r := biatest.New(t, bia.Definition(), "relay", 4)
 	host := r.Relayed("RelayHost", "1")

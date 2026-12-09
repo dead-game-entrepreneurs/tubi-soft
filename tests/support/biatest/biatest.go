@@ -347,7 +347,8 @@ func (r *Harness) NATLookup(p *Player) (netip.AddrPort, bool) {
 	syn := srp.Window{10, 0x1234, 0, 536}.Append(srp.Header{Size: 8, Flags: srp.IDENT | srp.SYN}.Append(nil))
 	SendUDP(t, p.Control, finish(syn), r.NAT)
 	RecvUDP(t, p.Control)
-	encoded, _ := gs.Encode([]gs.Value{gs.S("1"), gs.L(game.Strs("7", p.Name, info.Product, info.SDKVersion)...)})
+	// The retail lookup ends with the game version ("1.0"), not the SDK version.
+	encoded, _ := gs.Encode([]gs.Value{gs.S("1"), gs.L(game.Strs("7", p.Name, info.Product, info.GameVersion)...)})
 	payload, _ := gs.XOREncrypt(encoded)
 	header, _ := gs.Header{Size: gs.HeaderSize + len(payload), Priority: 1, MessageType: 0xdd, Sender: 8, Receiver: 2}.Encode()
 	frame := append(header, payload...)

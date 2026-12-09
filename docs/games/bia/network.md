@@ -150,6 +150,18 @@ operation 9, and BiA would show each one as a join message. The profile's
 record alone: no members, and since run 9 no rooms either (see Room player
 counts).
 
+### Thirty seconds to enter a lobby (Static)
+
+Entering a lobby always takes about 30 s, with or without the relay. The
+server is not the cause. JoinLobby (`0x0051e300`) sets state 2 and zeroes a
+timer (`+0x50`) and a flag (`+0x4e0`). The join reply (`0x0052a500`) only
+prints a line. `LobbyRcv_MemberJoined` sets the flag when the player's own
+record arrives in state 2 (`0x0052c3bc`). JOINEDLOBBY (event `0x15`) is fired
+from one place only: Tick (`0x0051ce70`, call `0x0051d0cc`), once the flag is
+set and the timer reaches 30.0. Nothing else writes the timer except to
+reset it. Without the flag, the request times out at 60.0. The 30 s is the
+game's own minimum, and no reply can shorten it.
+
 ### NAT address byte order (Retail run 7)
 
 The NAT server reports the observed address as a decimal 32-bit value.
@@ -170,6 +182,20 @@ the record in the title's order. Retail run 8 played a full match with the
 fix.
 
 ### Lobby pings (Retail runs 2, 3 and 13)
+
+**Through the relay.** The member data names the member's relay endpoint, so
+the ping reaches the relay before either player is in a room. The relay
+forwarded only within a room, and a retail run (A123 and a second PC, forced
+relay) dropped both lobby pings as `not-same-room`: the lobby stayed on
+"accessing network" until the ping timed out, then continued, and the match
+itself relayed normally. The codec is now a `LobbyPinger`
+([relay](../../services/relay.md#title-codec)), so the relay forwards between
+members of one parent lobby who are outside any room. In a later run the
+joining member pinged the existing one before its own operation 42 confirmed
+its lease (dropped as `unknown-source`). The relay now holds a datagram from an unconfirmed lease's NAT-proved
+endpoint and forwards it once the lease is confirmed. The same run first
+failed to sign in: the NAT lookup ends with the game version (`1.0`), which
+the relay compared with the SDK version and declined without a log line.
 
 When `LobbyRcv_MemberJoined` receives another member with 12 bytes of player
 data, it sends `PERMIT PING` (`0x0060eef0`) to the address and port in that
