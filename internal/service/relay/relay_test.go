@@ -270,6 +270,28 @@ func TestDestinationMembershipChangeDropsEarlyDatagrams(t *testing.T) {
 	require.True(t, a.nothingSent(), "early datagram to a moved player replayed")
 }
 
+// A sign-in lease held for the player (no lobby presence bound yet) loses its early datagrams on a
+// membership change too.
+func TestMembershipChangeDropsAHeldLeasesEarlyDatagrams(t *testing.T) {
+	a := newAdmission(t)
+	hp := a.admitted(a.host, 41000)
+	guest := a.lobby.Members[1]
+	a.lobby.Members = a.lobby.Members[:1]
+	a.lobby.Sessions = append(a.lobby.Sessions, lobby.Member{IP: guest.Address, User: storage.Fold(guest.Name)})
+	mapped, ok := a.proof(guest, 42000)
+	require.True(t, ok, "no sign-in lease")
+	gp := int(mapped.Port())
+	a.forward(hp, "early", guest, 42000)
+	a.lobby.Members = append(a.lobby.Members, guest)
+	require.NoError(t, a.relay.Room(a.roomFor(a.host, a.host, guest)))
+	a.relay.MembershipChanged(guest)
+	guest.Info = relayPlayerInfo(mapped.Addr().String(), gp)
+	_, err := a.relay.Confirm(relaytest.Peer(guest), guest.Info)
+	require.NoError(t, err)
+	a.forward(gp, "permit", a.host, 41000)
+	require.True(t, a.nothingSent(), "a held lease's early datagram replayed after a membership change")
+}
+
 func TestSpoofedClaimSameNATCannotReplaceConfirmedMapping(t *testing.T) {
 	a := newAdmission(t)
 	hp := a.admitted(a.host, 41000)

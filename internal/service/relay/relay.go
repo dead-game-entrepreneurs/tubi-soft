@@ -545,8 +545,13 @@ func (r *Relay) MembershipChanged(key any) {
 	if key == nil {
 		return
 	}
-	current := r.peers()[key].Room
+	moved, live := r.peers()[key]
+	current := moved.Room
 	for _, port := range r.order {
+		if l := r.leases[port]; held(l) && live && heldFor(l, moved.Name, moved.Address) {
+			l.early = nil // a sign-in lease held for the player: no paths yet
+			continue
+		}
 		if r.leases[port].peer.Key != key {
 			continue
 		}
