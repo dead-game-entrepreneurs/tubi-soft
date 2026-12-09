@@ -129,11 +129,18 @@ the database; passwords, message text and keys are never logged.
 `scripts/go` runs the pinned Go toolchain in Docker; no local Go install is needed.
 
 ```sh
+scripts/go fmt ./...
+scripts/go vet ./...
+scripts/go mod tidy -diff
 scripts/go test ./...
 scripts/test-postgres -race ./...   # adds the PostgreSQL-backed tests
-scripts/go vet ./...
-python tools/publication_audit.py
+python3 tools/publication_audit.py --git
+python3 -m unittest discover -s tools -p 'test_*.py'
 ```
+
+The race detector needs cgo, which the default image lacks: use
+`scripts/test-postgres` as above. The audit's `--git` mode checks tracked and
+staged files, so `git add` new files before running it.
 
 Tests use testify. Suites that test a package through its public API live in
 `tests/`; unit tests of internals sit next to the code. CI runs formatting, vet,

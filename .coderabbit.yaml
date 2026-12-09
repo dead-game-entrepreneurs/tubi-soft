@@ -35,7 +35,8 @@ reviews:
         Tests use testify (require by default, assert only where a test keeps
         going on purpose). Suites that use only a package's public API belong
         in tests/ mirroring the source path; only tests of unexported internals
-        stay next to the code. Flag identifiers exported only for tests.
+        stay next to the code. Flag identifiers exported only for tests, except
+        in a package's export_test.go.
     - path: "{internal/title/**,internal/service/{relay,nat,lobby,hostchannel}/**,internal/games/**,compose.yaml,.env.example,README.md,docs/games/**,docs/services/relay.md,docs/ports.md}"
       instructions: |
         Every peer-hosted title must support Internet play through NAT,
