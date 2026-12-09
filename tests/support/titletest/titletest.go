@@ -5,11 +5,11 @@ package titletest
 import (
 	"testing"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/ladder"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/title"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
 )
 
 // Harness is an assembled title without network listeners.

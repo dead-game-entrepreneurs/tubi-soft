@@ -14,11 +14,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/proxy"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/router"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/proxy"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/router"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
 )
 
 const peer = "192.0.2.2"

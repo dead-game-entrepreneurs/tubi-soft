@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"unicode/utf8"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // Options configure the friends service for one title.

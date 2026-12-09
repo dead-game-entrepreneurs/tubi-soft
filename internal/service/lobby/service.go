@@ -3,9 +3,9 @@ package lobby
 import (
 	"errors"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/router"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/router"
 )
 
 // Service is one runtime's lobby server. Its state and every method are

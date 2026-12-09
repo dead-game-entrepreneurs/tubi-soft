@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // r6LadderSQL is R6Ladder.__init__'s table (the Python service's games/r6_ladder.py).

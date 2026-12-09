@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service"
 )
 
 const (

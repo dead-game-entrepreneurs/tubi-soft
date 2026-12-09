@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/scrypt"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/storagetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/storagetest"
 )
 
 // The Python service's schema (the Python service's accounts.py) after

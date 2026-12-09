@@ -15,11 +15,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/eib"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/chat"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/eib"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/chat"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/titletest"
 )
 
 // loopback is the chat clients' address: wait sessions from it may chat.

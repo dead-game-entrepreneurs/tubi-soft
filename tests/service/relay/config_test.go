@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/relay"
 )
 
 func TestRelayConfigRequiresAReachableAddressAndABoundedPool(t *testing.T) {

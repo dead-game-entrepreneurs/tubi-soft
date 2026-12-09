@@ -5,9 +5,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // Adaptive is a peer-hosted title's direct-attempt failure signal; without one the relay is forced

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/app"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/app"
 )
 
 func TestLoggerWritesJSONAtTheConfiguredLevel(t *testing.T) {

@@ -3,7 +3,7 @@ package friends
 import (
 	"sync"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // Lists caches the stored friends lists of accounts signed in to friends on

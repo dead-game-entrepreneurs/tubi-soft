@@ -39,7 +39,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/ladder"
 )
 
 const (

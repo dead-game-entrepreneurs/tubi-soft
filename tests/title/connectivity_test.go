@@ -8,17 +8,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/eib"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/gr2"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/r6"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/xiii"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/title"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/lobbytest"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/servicetest"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/titletest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/bia"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/eib"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/gr2"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/r6"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/rod"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/xiii"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/title"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/lobbytest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/titletest"
 )
 
 func assemble(t *testing.T, svcs title.Services) error {

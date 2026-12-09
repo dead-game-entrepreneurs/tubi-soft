@@ -29,6 +29,8 @@ DOCUMENTATION_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in
                               "224.0.0.0/4",
                               # Benchmarking (RFC 2544), never a host: 187's relay port markers.
                               "198.18.0.0/15"))
+# README and documentation images: docs/images/*.jpg|*.png whose bytes are that format.
+IMAGE_SIGNATURES = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG\r\n\x1a\n"}
 FORBIDDEN_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".iso", ".ovl", ".umd", ".ps2", ".pcap", ".pcapng", ".log", ".raw", ".pyc", ".bin", ".irx", ".img", ".p2s", ".elf", ".soz", ".unpacked", ".lin", ".data")
 
 
@@ -51,6 +53,12 @@ def inspect(path: Path) -> list[tuple[int, str]]:
         return [(0, "private/runtime artifact filename")]
     if path.is_symlink():
         return [(0, "symlink requires separate review")]
+    signature = IMAGE_SIGNATURES.get(path.suffix.lower())
+    if signature and path.parent.name == "images" and path.parent.parent.name == "docs":
+        with path.open("rb") as image:
+            if image.read(len(signature)) == signature:
+                return []
+        return [(0, "image content does not match its extension")]
     try:
         content = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/relay"
 )
 
 // RelayCodec is XIII's relay endpoint codec: guest four-byte port, registration description and

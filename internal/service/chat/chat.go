@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/protocol/gs"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/friends"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/friends"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // Key is the fixed Blowfish key (0x00670220, created by 0x005e01c0).

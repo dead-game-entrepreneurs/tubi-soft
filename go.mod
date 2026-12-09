@@ -1,4 +1,4 @@
-module github.com/dead-game-entrepreneurs/tubisoft-game-service
+module github.com/dead-game-entrepreneurs/tubi-soft
 
 go 1.27.4
 

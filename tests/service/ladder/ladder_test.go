@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/ladder"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/ladder"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 )
 
 // Ported from tests/test_ladder.py. Every store test runs against Memory, and

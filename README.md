@@ -1,7 +1,12 @@
+![tubi-soft](docs/images/tubi-soft.jpg)
+
 # Tubisoft Game Service
 
-A revival of Ubisoft's online Game Service for PS2 games, so unmodified discs can
-sign in and play online again. The name is a play on Tubi and Ubisoft.
+A revival of Ubisoft's online Game Service, so unmodified games can sign in and
+play online again. The name is a play on Tubi and Ubisoft.
+
+The supported games so far are PlayStation 2 titles, but nothing in the server is
+tied to one platform: any game that spoke the Game Service protocol can be added.
 
 One server runs every supported game. Players create one account and use it in
 all of them. Each game gets the online features it shipped with: accounts and
@@ -25,14 +30,17 @@ layouts, so adding a game means writing those codecs, not a new server.
 
 ## Supported games
 
-| Game | Slug | Product (`dp`) |
-| --- | --- | --- |
-| XIII | `xiii` | `XIIIPS2US` |
-| Tom Clancy's Ghost Recon 2 | `gr2` | `GHOSTRECON2PS2` |
-| Tom Clancy's Rainbow Six 3 | `r6` | `RAINBOWSIX3PS2US` |
-| Brothers in Arms: Road to Hill 30 | `bia` | `BROTHERSINARMSPS2US` |
-| Brothers in Arms: Earned in Blood | `eib` | `BIAEIBPS2US` |
-| 187 Ride or Die | `rod` | `RODPS2US` |
+| Game | Platform | Slug | Product (`dp`) |
+| --- | --- | --- | --- |
+| XIII | PS2 | `xiii` | `XIIIPS2US` |
+| Tom Clancy's Ghost Recon 2 | PS2 | `gr2` | `GHOSTRECON2PS2` |
+| Tom Clancy's Rainbow Six 3 | PS2 | `r6` | `RAINBOWSIX3PS2US` |
+| Brothers in Arms: Road to Hill 30 | PS2 | `bia` | `BROTHERSINARMSPS2US` |
+| Brothers in Arms: Earned in Blood | PS2 | `eib` | `BIAEIBPS2US` |
+| 187 Ride or Die | PS2 | `rod` | `RODPS2US` |
+
+[Adding a game](docs/architecture.md#adding-a-title) covers bringing another
+title, from any platform, onto the server.
 
 Every game is enabled by default; set `TUBISOFT_GAMES` to a comma-separated
 list of slugs to run fewer.
@@ -67,8 +75,9 @@ Point these names at the server for every enabled game:
 | `gsconnect.ubisoft.com` | GSConnect bootstrap (`/gsinit.php`), HTTP on TCP 80 |
 
 Everything else (router, NAT, chat and relay addresses) is handed to the game by
-the bootstrap. The PS2's DNAS check is a separate service that is not part of
-this repository; use your existing DNAS setup.
+the bootstrap. Platform services the games check before reaching the Game
+Service, such as the PS2's DNAS, are not part of this repository; use your
+existing setup for those.
 
 The bootstrap listens on `127.0.0.1:18080` by default so an existing web server
 can own port 80: add [deploy/nginx-bootstrap.conf](deploy/nginx-bootstrap.conf)
@@ -135,8 +144,8 @@ Pull requests are reviewed by CodeRabbit
 (`.coderabbit.yaml`); adding or changing a game's connectivity requires a relay
 assessment, as described in [Architecture](docs/architecture.md#adding-a-title).
 
-Research tools for analysing your own discs are Python scripts under `tools/`
-(for example `python tools/extract_disc.py '/path/to/XIII (USA).iso'`), with
+Research tools for analysing your own copies of the games are Python scripts
+under `tools/` (for example `python tools/extract_disc.py '/path/to/XIII (USA).iso'`), with
 Ghidra scripts under `ghidra/`. No game assets, extracted code, captures,
 credentials or deployment secrets are distributed.
 

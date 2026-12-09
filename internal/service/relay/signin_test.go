@@ -12,13 +12,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/bia"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/games/rod"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/lobby"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/nat"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/service/relay"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/storage"
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/relaytest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/bia"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/rod"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/nat"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/relay"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/relaytest"
 )
 
 const earlyIP = "192.0.2.30"

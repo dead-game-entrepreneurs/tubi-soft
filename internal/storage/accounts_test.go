@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/tests/support/storagetest"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/storagetest"
 )
 
 // Every behavioral test runs against Memory, and against PostgreSQL when

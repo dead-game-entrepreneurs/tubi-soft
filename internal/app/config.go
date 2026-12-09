@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dead-game-entrepreneurs/tubisoft-game-service/internal/game"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
 )
 
 // Binding is an enabled title and its listener ports (GameBinding in the
