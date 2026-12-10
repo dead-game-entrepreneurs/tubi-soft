@@ -342,6 +342,10 @@ Earned in Blood in the public [stats document](../../services/stats.md)
 | `attributes.password_protected` | as in Road to Hill 30 | |
 | `map` | `null` | the mission's map name is not on the wire; MAP_ID need not follow the game mode (run 6) |
 
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+
 ## Connectivity
 
 Earned in Blood keeps Road to Hill 30's connectivity (`bia.Services`): the

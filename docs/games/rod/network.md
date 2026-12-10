@@ -438,6 +438,10 @@ a completed retail race, another round and repeated joins remain separate tests.
 | `game_type`, `map` | `null` | the 36-byte session settings are opaque apart from the player limit and NAT port |
 | `state` | `playing` from the owner's operation 17 until its operation 45 | *Client:* operation 17 is the match start (`0x00371170`) and 45 needs a completion; a complete race is not yet verified |
 
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+
 ## Validation and first retail test
 
 Synthetic checks use temporary accounts, actual RSA/Blowfish and loopback GS

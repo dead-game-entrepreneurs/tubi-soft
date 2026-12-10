@@ -172,6 +172,10 @@ The description is read from the room's registration `Info` in either form,
 other content leaves `game_type`, `map` and `attributes` empty: the binary
 field's encoding is still unconfirmed by a capture.
 
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+
 ## Discovery, joining, and match traffic
 
 The discovery operation `0x0037ea30` clears the prior list. `0x01d8cf80` starts discovery or refreshes cached parent groups. `0x01d8c8b0` is a `NewLobby` callback: it creates the cached parent-group container only when a parent is delivered, then requests group data if discovery is active. This explains why the first empty notification alone did not initialize a usable refresh state. The observed parent notification is a candidate record layout adapted from another GS implementation, not proof that all its flags and fields are correct for XIII.

@@ -196,18 +196,31 @@ role on the external server, from `~/tubisoft-game-service`:
    shell you keep open) and stop the game service: `bin/tubisoft stop game-service`.
 2. Dump the bundled database: `bin/backup` (or the `pg_dump` command below).
    Note the archive's path.
-3. Edit `shared/.env` as above.
-4. Restore the dump into the external database with the external restore
-   command under [Backup and restore](#backup-and-restore).
+3. Keep a copy of `shared/.env` (it holds the bundled `POSTGRES_PASSWORD`, which
+   a rollback needs), then edit it as above.
+4. Restore the dump from step 2 into the external database, from the same
+   directory (the wrapper carries the deployed configuration):
+
+   ```sh
+   set -e
+   dump=backups/<timestamp>/tubisoft.dump   # from step 2
+   bin/tubisoft run --rm --no-deps -T pg-client pg_restore --list < "$dump" > /dev/null
+   bin/tubisoft run --rm --no-deps -T pg-client sh -ec '
+     pg_restore --no-owner -f /tmp/restore.sql
+     psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL" \
+       -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" -f /tmp/restore.sql' < "$dump"
+   ```
 5. `bin/tubisoft up -d --no-build --wait game-service`, check the startup log
    and sign in with an existing account (the router key and accounts came
    across). Release the lock.
 6. Stop the bundled container but keep its volume for a while as the rollback:
    `COMPOSE_PROFILES=postgres bin/tubisoft stop postgres`.
 
-To roll back, stop the game service, restore `COMPOSE_PROFILES=postgres`,
-remove `TUBISOFT_DATABASE_URL` and the external password, and start the stack
-again; anything written to the external database since the move is lost.
+To roll back, stop the game service, put back the copy of `shared/.env` from
+step 3 (`COMPOSE_PROFILES=postgres`, no `TUBISOFT_DATABASE_URL`, and the bundled
+`POSTGRES_PASSWORD`; Compose refuses to start without a password, and the
+bundled server rejects the external one), and run `bin/tubisoft up -d --no-build
+--wait`. Anything written to the external database since the move is lost.
 
 ## Backup and restore
 
@@ -265,13 +278,17 @@ set -e
 dump=../tubisoft-private-backups/tubisoft-YYYYMMDD.dump
 docker compose stop game-service
 docker compose run --rm --no-deps -T pg-client pg_restore --list < "$dump" > /dev/null
-docker compose run --rm --no-deps -T pg-client sh -c '
-  { echo "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"; pg_restore --no-owner -f -; } |
-  psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL"' < "$dump"
+docker compose run --rm --no-deps -T pg-client sh -ec '
+  pg_restore --no-owner -f /tmp/restore.sql
+  psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL" \
+    -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" -f /tmp/restore.sql' < "$dump"
 docker compose up -d game-service
 ```
 
-A failure rolls the whole transaction back, leaving the database as it was.
+`pg_restore` first writes the whole restore as SQL to the container's private
+`/tmp` (a tmpfs that goes with it), so an unreadable or truncated archive stops
+before anything is dropped. `psql` then runs the schema reset and that SQL in
+one transaction: an error rolls it all back, leaving the database as it was.
 
 Restoring replaces every newer write; take an additional backup first if the
 current database accepted accounts or results. Test restoration on an isolated
@@ -472,9 +489,10 @@ postgres` through the last `pg_restore` with the external restore:
 
 ```sh
 bin/tubisoft run --rm --no-deps -T pg-client pg_restore --list < "$dump" > /dev/null
-bin/tubisoft run --rm --no-deps -T pg-client sh -c '
-  { echo "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"; pg_restore --no-owner -f -; } |
-  psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL"' < "$dump"
+bin/tubisoft run --rm --no-deps -T pg-client sh -ec '
+  pg_restore --no-owner -f /tmp/restore.sql
+  psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL" \
+    -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" -f /tmp/restore.sql' < "$dump"
 ``` The
 restore holds the deployment lock for exactly as long as the child shell runs,
 so no deployment can change the image or release meanwhile, and the lock is

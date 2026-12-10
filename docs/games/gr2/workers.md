@@ -183,6 +183,9 @@ worker's room, if any, as one lobby; without a worker directory it has none.
 | `players`, `max_players` | the worker's `players` and `capacity` | the worker contract |
 | `state` | `playing` while the worker reports at least one player, from when the count rose above zero; else `waiting` | Tubisoft's definition: a dedicated server runs its match whether or not anyone is on it |
 
-`players_online` counts accounts signed in to GR2; players on the dedicated
-server are counted in the room's `players` from the worker's report, and in
-`players_in_lobbies` only when their GS session joined the room.
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+Players on the dedicated server are counted in the room's `players` from the
+worker's report, and in `players_in_lobbies` only when their GS session joined
+the room.

@@ -5,7 +5,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/r6"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
+	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/servicetest"
 	"github.com/dead-game-entrepreneurs/tubi-soft/tests/support/statstest"
 )
 
@@ -73,4 +76,33 @@ func TestStatsReportTheRoomAndItsRoundWithoutNames(t *testing.T) {
 	require.Equal(t, "waiting", room.State, "the round ended")
 	require.Nil(t, room.StartedAt)
 	require.Equal(t, "Team Survival", *room.GameType, "the latest round's mode")
+}
+
+// players_online counts connected clients: one client's several connections once, the same
+// account from another address again (docs/services/stats.md#building-the-document).
+func TestStatsCountConnectedClients(t *testing.T) {
+	h := harness(t)
+	h.CreateAccount("SharedFixture", password)
+	signIn := func(ip string) {
+		c := h.Connect(ip, servicetest.WaitPort)
+		c.Handshake()
+		c.SendEncrypted(0x66, gs.S("SharedFixture"), gs.S(password), gs.S(r6.Info.SDKVersion), b(1))
+		c.Expect(0x26, b(0x66))
+	}
+	signIn(clientIP)
+	signIn(clientIP)
+	game, _ := statstest.Title(t, h)
+	require.Equal(t, 1, game.PlayersOnline, "two connections of one client")
+	signIn("198.51.100.11")
+	game, body := statstest.Title(t, h)
+	require.Equal(t, 2, game.PlayersOnline, "the account from a second address")
+	statstest.RequireAbsent(t, body, "SharedFixture", clientIP, "198.51.100.11")
+}
+
+// The mode is read as a number, so "02" is Team Survival.
+func TestStatsReadTheRoundStateAsANumber(t *testing.T) {
+	codec := r6.NewLobbyCodec(r6.Info)
+	for state, want := range map[string]string{"02": "Team Survival", "3": "Sharpshooter", "007": "mode 7", "": "", "x": ""} {
+		require.Equal(t, want, codec.RoomStats(&lobby.Room{RoundState: state}).GameType, "state %q", state)
+	}
 }

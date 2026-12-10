@@ -27,31 +27,32 @@ type RoomSnapshot struct {
 	Stats               RoomStats
 }
 
-// Snapshot is the lobby's public counts: the distinct signed-in accounts, how many of those are in
-// an active room, and the active rooms in creation order.
+// Snapshot is the lobby's public counts: connected clients (an address and account with a live
+// session), how many of those are in an active room, and the active rooms in creation order.
 type Snapshot struct {
 	PlayersOnline, PlayersInRooms int
 	Rooms                         []RoomSnapshot
 }
 
-// Snapshot counts this title's signed-in players and lists its active rooms. Call it with
+// Snapshot counts this title's connected clients and lists its active rooms. Call it with
 // Runtime.Mu held; it reads no storage (docs/services/stats.md).
 func (l *Service) Snapshot() Snapshot {
 	l.syncDedicated()
-	online := map[string]bool{}
+	// A client's router, wait-module and lobby connections share its address and account.
+	online := map[Member]bool{}
 	for _, s := range l.sessions {
 		account := s.Account
 		if account == "" && s.User != "" {
 			account = storage.Fold(s.User)
 		}
 		if account != "" {
-			online[account] = true
+			online[Member{IP: s.Peer, User: account}] = true
 		}
 	}
-	inRooms := map[string]bool{}
-	mark := func(name string) {
-		if account := storage.Fold(name); online[account] {
-			inRooms[account] = true
+	inRooms := map[Member]bool{}
+	mark := func(ip, name string) {
+		if client := (Member{IP: ip, User: storage.Fold(name)}); online[client] {
+			inRooms[client] = true
 		}
 	}
 	out := Snapshot{Rooms: []RoomSnapshot{}}
@@ -60,10 +61,10 @@ func (l *Service) Snapshot() Snapshot {
 			continue
 		}
 		if !room.Dedicated {
-			mark(room.Owner)
+			mark(room.PeerIP, room.Owner)
 		}
 		for m := range room.Members {
-			mark(m.User)
+			mark(m.IP, m.User)
 		}
 		limit, err := strconv.Atoi(room.MaxPlayers)
 		if err != nil || limit < 1 {
@@ -77,7 +78,7 @@ func (l *Service) Snapshot() Snapshot {
 	for _, m := range l.lobbyMembers(nil) {
 		if m.InRoom() {
 			if id, err := strconv.Atoi(m.Group); err == nil && l.activeRoom(id, l.rt.Info.Product) != nil {
-				mark(m.Name)
+				mark(m.Address, m.Name)
 			}
 		}
 	}

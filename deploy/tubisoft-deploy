@@ -48,7 +48,7 @@ compose() {
 }
 # An environment written before the bundled PostgreSQL became optional keeps it
 # (docs/deployment.md#using-an-external-postgresql).
-grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES=' "$base/shared/.env" || export COMPOSE_PROFILES=postgres
+grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*[=:]' "$base/shared/.env" || export COMPOSE_PROFILES=postgres
 
 compose "$release" config --quiet
 docker build -t "tubisoft-game-service:$revision" "$release"

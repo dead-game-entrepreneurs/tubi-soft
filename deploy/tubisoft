@@ -4,7 +4,7 @@
 set -euo pipefail
 base=$(cd -- "$(dirname -- "$0")/.." && pwd)
 # An environment written before the bundled PostgreSQL became optional keeps it.
-grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES=' "$base/shared/.env" ||
+grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*[=:]' "$base/shared/.env" ||
   export COMPOSE_PROFILES=${COMPOSE_PROFILES-postgres}
 exec docker compose --project-name tubisoft --env-file "$base/shared/.env" \
   -f "$base/current/compose.yaml" -f "$base/shared/compose.go-local.yaml" "$@"

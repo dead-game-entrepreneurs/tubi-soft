@@ -529,6 +529,10 @@ Road to Hill 30 in the public [stats document](../../services/stats.md)
 | `game_type`, `map` | `null` | `LobbyRcv_NewRoom` decodes the map name, match type (Friendly or Ladder), friendly fire and player number mode from the 0x50-byte session info, but their offsets are not located yet; only the host endpoint (bytes 4-11) is |
 | `state` | `playing` from the owner's operation 17 until its operation 45 | *Retail runs 8 and 12:* operation 17 starts a match and 45 ends the round |
 
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+
 ## Connectivity
 
 Road to Hill 30 is peer-hosted: the host's console runs the match and each

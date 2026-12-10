@@ -89,7 +89,7 @@ jobs:
           trap '"${compose[@]}" logs --no-color game-service | tail -50; "${compose[@]}" down --volumes; docker rm -f tubisoft-ci-external' EXIT
           docker run -d --name tubisoft-ci-external -e POSTGRES_PASSWORD=superuser-fixture \
             -p 127.0.0.1:55430:5432 postgres:18
-          for _ in $(seq 60); do docker exec tubisoft-ci-external pg_isready -U postgres -q && break; sleep 1; done
+          for _ in $(seq 60); do docker exec tubisoft-ci-external pg_isready -h 127.0.0.1 -U postgres -q && break; sleep 1; done
           docker exec -i tubisoft-ci-external psql -v ON_ERROR_STOP=1 -q -U postgres <<'SQL'
           CREATE ROLE tubisoft LOGIN PASSWORD 'role-fixture';
           CREATE DATABASE tubisoft OWNER tubisoft;

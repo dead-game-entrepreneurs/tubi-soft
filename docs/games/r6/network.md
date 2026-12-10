@@ -1066,6 +1066,10 @@ R6 in the public [stats document](../../services/stats.md)
 | `state` | `playing` from the owner's operation 17 until its operation 45 (round end) | *Client and observed:* operation 45 is the owner's round end (callback `0x004027e0`) |
 | `id` | the room's non-positive group ID | [player counts](#player-counts-and-joining) |
 
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+
 ## Next retail checks
 
 1. Check the ladder `COUNTRY_ID` column and the ladder screen's country

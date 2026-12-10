@@ -459,9 +459,13 @@ var r6Modes = map[string]string{"1": "Survival", "2": "Team Survival", "3": "Sha
 
 // RoomStats names the game mode of the room's latest round; the map is not on the wire.
 func (c *LobbyCodec) RoomStats(room *lobby.Room) lobby.RoomStats {
-	out := lobby.RoomStats{GameType: r6Modes[room.RoundState]}
-	if out.GameType == "" && game.IsDecimal(room.RoundState) {
-		out.GameType = "mode " + room.RoundState
+	n, err := strconv.ParseUint(room.RoundState, 10, 32)
+	if err != nil || !game.IsDecimal(room.RoundState) {
+		return lobby.RoomStats{}
 	}
-	return out
+	state := strconv.FormatUint(n, 10)
+	if name := r6Modes[state]; name != "" {
+		return lobby.RoomStats{GameType: name}
+	}
+	return lobby.RoomStats{GameType: "mode " + state}
 }

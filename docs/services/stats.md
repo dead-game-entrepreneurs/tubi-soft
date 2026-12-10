@@ -29,8 +29,8 @@ was).
 
 | Field | Tubisoft source |
 | --- | --- |
-| `players_online` | distinct accounts with a live TCP session on the title: a verified router or launcher login (`Session.Account`) or a redeemed wait-module or lobby handoff (`Session.User`, case-folded) |
-| `players_in_lobbies` | those accounts that own or are recorded in one of the listed rooms (room members, parent-lobby members whose group is an active room, hosted rooms' owners). Players in a parent lobby (the permanent channel every title joins after sign-in) are not counted: parent lobbies are not listed |
+| `players_online` | connected clients: distinct pairs of source address and account with a live TCP session on the title (a verified router or launcher login, `Session.Account`, or a redeemed wait-module or lobby handoff, `Session.User` case-folded). One client's router, wait-module and lobby connections count once; the same account signed in from two addresses counts twice. Two consoles behind one address on one account count once, as the lobby also cannot tell them apart |
+| `players_in_lobbies` | those clients that own or are recorded in one of the listed rooms (room members, parent-lobby members whose group is an active room, hosted rooms' owners). Players in a parent lobby (the permanent channel every title joins after sign-in) are not counted: parent lobbies are not listed |
 | `lobbies[]` | the title's active rooms, hosted or dedicated, in creation order. Pending registrations (a launcher room whose host has not signed in yet) are left out |
 | `id` | the room's group ID, a server counter (negative for R6, whose game rooms use non-positive IDs) |
 | `players` | `Room.PlayerCount`: hosted rooms count members plus the owner; dedicated rooms report the worker's count |
