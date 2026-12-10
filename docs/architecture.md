@@ -67,6 +67,7 @@ NAT reaches the relay through the mapper function the relay hands it.
 | `service/nat` | NAT traversal | NAT UDP port | address byte order, lookup layout (with or without a username) |
 | `service/relay` | peer relay for NAT and CGNAT (Tubisoft addition) | UDP port pool per title, leases, forwarding | endpoint rewriting codec (forced relay by default), optional adaptive failure signal for the operator's opt-in |
 | `service/ladder`, `service/results` | shared match results | raw-stat ladder; loopback worker ingestion | — |
+| `service/stats` | public online stats (Tubisoft addition) | the `revival-stats/v1` document GSConnect serves at `/api/v1/stats`, from each lobby's snapshot | a lobby codec's `RoomStats` (game type, map, settings) |
 
 Build order (`title.Assemble`), which sets precedence for message types two
 services share and the order of close hooks: **proxy, router, friends, lobby**.
@@ -132,7 +133,8 @@ Rooms, sessions, handoffs and presence are transient and reset on restart.
 ## Adding a title
 
 1. Record its build, product and protocol evidence under `docs/games/<slug>/`.
-2. Create `internal/games/<slug>` with `Info` (taking the next slot in
+2. Create `internal/games/<slug>` with `Info` (its README `Name` and
+   `Platform` for the [stats document](services/stats.md), and taking the next slot in
    [ports](ports.md) for `DefaultPorts`, and for `RelayPool` if it is
    peer-hosted; a dedicated title leaves `RelayPool` zero), `Definition()` and the
    codecs for the services it uses; the [service pages](services/README.md)
@@ -140,7 +142,9 @@ Rooms, sessions, handoffs and presence are transient and reset on restart.
    dedicated, or peer-hosted with a relay codec, which defaults to forced
    relay. An optional `Adaptive` signal lets operators opt in to adaptive
    mode; declare one only with its failure and success signals and their
-   evidence documented under `docs/games/<slug>/`.
+   evidence documented under `docs/games/<slug>/`. Override the lobby codec's
+   `RoomStats` only with game settings the notes establish, and add a "Stats"
+   section to them.
 3. Persistent data: add a storage interface in `internal/storage`, implement it
    in both the PostgreSQL and the memory store (titles type-assert `env.Store`),
    add a migration and (if it existed in the Python service) an importer under
@@ -182,8 +186,8 @@ Tests use [testify](https://github.com/stretchr/testify) (`require` by default,
 - Shared harnesses live in `tests/support`: `servicetest` (one runtime over
   in-memory connections with a real key exchange), `titletest` (a whole title as
   the server assembles it), `lobbytest`, `biatest` (Brothers in Arms sign-in,
-  rooms and NAT proof), and small fixtures for storage, the host
-  channel, the relay and the results API.
+  rooms and NAT proof), `statstest` (the stats schema and privacy checks), and
+  small fixtures for storage, the host channel, the relay and the results API.
 
 `scripts/go test ./...` runs everything; `scripts/test-postgres -race ./...` adds
 the PostgreSQL-backed cases.

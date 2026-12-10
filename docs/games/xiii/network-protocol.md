@@ -154,6 +154,24 @@ For the registration/list bridge, the executable wraps that script string as `ga
 
 Room records need, at minimum, a stable room ID and parent/lobby-server IDs, owner session, display name, game/profile ID, player limits and counts, game description, current additional info, reachable endpoint(s), and state/expiry. Registration, update, list, and delete should all operate on the same authoritative record. The precise wire fields and persistence policy are still open.
 
+## Stats
+
+What XIII reports in the public [stats document](../../services/stats.md)
+(`LobbyCodec.RoomStats`):
+
+| Field | Value | Evidence |
+| --- | --- | --- |
+| `game_type` | `game type N`, field 1 of the room's description, as a raw index | *Client:* the list UI selects the game-type label from it (above); the label table is not located, so no name is given |
+| `map` | `map N`, field 2, as a raw index | *Client:* as above, for the map label |
+| `attributes.frag_limit`, `attributes.time_limit` | fields 3 and 4 as numbers, when decimal | *Client:* the host's description constructor; units are not established |
+| `attributes.private` | `true` when field 5 is `Y` | *Client:* the list UI's private flag; not a proven GS password policy |
+| `state` | `playing` from the host's operation 17 on the host channel until its operation 45 | *Candidate:* subtypes 17 and 45 are labelled match start and finish only by comparison (above) |
+
+The description is read from the room's registration `Info` in either form,
+`gameType?map?frag?time?private` or the `...?maxPlayers:port` wrapper. Any
+other content leaves `game_type`, `map` and `attributes` empty: the binary
+field's encoding is still unconfirmed by a capture.
+
 ## Discovery, joining, and match traffic
 
 The discovery operation `0x0037ea30` clears the prior list. `0x01d8cf80` starts discovery or refreshes cached parent groups. `0x01d8c8b0` is a `NewLobby` callback: it creates the cached parent-group container only when a parent is delivered, then requests group data if discovery is active. This explains why the first empty notification alone did not initialize a usable refresh state. The observed parent notification is a candidate record layout adapted from another GS implementation, not proof that all its flags and fields are correct for XIII.

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/nat"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/relay"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/results"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/stats"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/title"
 )
@@ -139,6 +141,13 @@ type process struct {
 	shared  *ladder.Ladder
 	// friendLists is the friends-list cache every title on the store shares.
 	friendLists *friends.Lists
+	// stats are the enabled titles in registration order, for /api/v1/stats.
+	stats []statsTitle
+}
+
+type statsTitle struct {
+	stats.Title
+	order int
 }
 
 // listenTCP binds a TCP listener for the named service and logs it to log.
@@ -199,6 +208,12 @@ func Run(ctx context.Context, o Options) error {
 		return err
 	}
 	boot := gsconnect.New(products, o.Log)
+	slices.SortStableFunc(p.stats, func(a, b statsTitle) int { return a.order - b.order })
+	titles := make([]stats.Title, len(p.stats))
+	for i, t := range p.stats {
+		titles[i] = t.Title
+	}
+	boot.Stats = func() ([]byte, error) { return stats.Build(titles, time.Now()) }
 	p.tasks = append(p.tasks, task{"gsconnect", func(ctx context.Context) error { return boot.Serve(ctx, httpLn) }})
 	if err := p.results(); err != nil {
 		return err
@@ -262,6 +277,7 @@ func (p *process) title(ctx context.Context, binding app.Binding) ([]byte, error
 		return nil, err
 	}
 
+	p.stats = append(p.stats, statsTitle{stats.Title{Info: info, RT: rt, Lobby: tr.Lobby}, binding.Registered})
 	names := serviceNames(tr)
 	mapper, err := p.relay(ctx, log, binding, svcs.Connectivity, tr)
 	if err != nil {

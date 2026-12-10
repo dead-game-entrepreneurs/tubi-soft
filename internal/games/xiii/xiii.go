@@ -18,7 +18,7 @@ import (
 )
 
 var Info = game.Info{
-	Slug: "xiii", Product: "XIIIPS2US", DisplayName: "XIII", GameVersion: "1.0",
+	Slug: "xiii", Name: "XIII", Platform: "PS2", Product: "XIIIPS2US", DisplayName: "XIII", GameVersion: "1.0",
 	SDKVersion: "XIIIPS21.0", DefaultPorts: [3]int{30000, 30001, 30002},
 	RelayPool: [2]int{32000, 32099},
 }
@@ -260,4 +260,30 @@ func (h HostDescription) Encode() (string, error) {
 		return "", errors.New("XIII host description fields cannot contain ':'")
 	}
 	return description + "?" + strconv.Itoa(h.RequestedMaxPlayers) + ":" + strconv.Itoa(h.Port), nil
+}
+
+// RoomStats reads the room's game description (docs/games/xiii/network-protocol.md#stats). The
+// game-type and map label tables are not established, so their indices stay raw.
+func (c *LobbyCodec) RoomStats(room *lobby.Room) lobby.RoomStats {
+	text := strings.TrimRight(string(room.Info), "\x00")
+	d, err := ParseGameDescription(text)
+	if host, hostErr := ParseHostDescription(text); hostErr == nil {
+		d, err = host.Description, nil
+	}
+	if err != nil {
+		return lobby.RoomStats{}
+	}
+	out := lobby.RoomStats{Attributes: map[string]any{"private": d.Private()}}
+	if game.IsDecimal(d.GameTypeIndex) {
+		out.GameType = "game type " + d.GameTypeIndex
+	}
+	if game.IsDecimal(d.MapIndex) {
+		out.Map = "map " + d.MapIndex
+	}
+	for key, value := range map[string]string{"frag_limit": d.FragLimit, "time_limit": d.TimeLimit} {
+		if n, err := strconv.Atoi(value); err == nil && game.IsDecimal(value) {
+			out.Attributes[key] = n
+		}
+	}
+	return out
 }

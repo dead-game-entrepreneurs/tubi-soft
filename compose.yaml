@@ -21,11 +21,19 @@
 # TUBISOFT_GR2_WORKER_DIR to it (docs/games/gr2/workers.md). Without it GR2
 # signs in but lists no servers.
 # DNS and DNAS for the games are not part of this stack.
+#
+# The bundled PostgreSQL runs under the postgres profile, which .env.example
+# enables with COMPOSE_PROFILES=postgres. To use an external server instead,
+# set COMPOSE_PROFILES= (empty) and TUBISOFT_DATABASE_URL, with the role's
+# password in POSTGRES_PASSWORD
+# (docs/deployment.md#using-an-external-postgresql). The pg-client profile is a
+# throwaway postgres:18 client for backups and restores against either one.
 name: tubisoft
 
 services:
   postgres:
     image: postgres:18
+    profiles: [postgres]
     restart: unless-stopped
     environment:
       POSTGRES_USER: tubisoft
@@ -54,6 +62,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        # Absent when COMPOSE_PROFILES leaves out the bundled database.
+        required: false
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -61,7 +71,7 @@ services:
     mem_limit: 256m
     environment:
       # The password travels separately so URL syntax characters in it work.
-      TUBISOFT_DATABASE_URL: postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      TUBISOFT_DATABASE_URL: ${TUBISOFT_DATABASE_URL:-postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       TUBISOFT_ADVERTISE_IP: ${TUBISOFT_ADVERTISE_IP:?Set the server IPv4 address}
       TUBISOFT_ALLOWED_CIDRS: ${TUBISOFT_ALLOWED_CIDRS:-0.0.0.0/0}
@@ -143,15 +153,34 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     entrypoint: ["/tubisoft-import-sqlite", "-sqlite", "/state/accounts.sqlite3", "-router-key", "/state/router-private.pem"]
     environment:
-      TUBISOFT_DATABASE_URL: postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable
+      TUBISOFT_DATABASE_URL: ${TUBISOFT_DATABASE_URL:-postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable}
       PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - tubisoft-state:/state
+
+  # A throwaway PostgreSQL 18 client with the game service's own database URL
+  # and password, for bin/backup, the deploy script's dump and restores:
+  #   docker compose run --rm --no-deps -T pg-client \
+  #     sh -c 'exec pg_dump -d "$TUBISOFT_DATABASE_URL" -Fc' > tubisoft.dump
+  pg-client:
+    image: postgres:18
+    network_mode: host
+    profiles: [pg-client]
+    user: postgres
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: []
+    command: ["true"]
+    environment:
+      TUBISOFT_DATABASE_URL: ${TUBISOFT_DATABASE_URL:-postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT:-55440}/tubisoft?sslmode=disable}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
 
 volumes:
   tubisoft-postgres:

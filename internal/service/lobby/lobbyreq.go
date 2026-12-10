@@ -480,6 +480,7 @@ func (l *Service) roomUpdate(ctx context.Context, s *service.Session, h gs.Heade
 		return false, err
 	}
 	s.Log.Debug("room updated", "room", room.ID, "subtype", subtype, "game_port", room.GamePort)
+	MarkRound(room, subtype, values, l.rt.Now())
 	if l.opts.Members {
 		event, err := l.opts.Codec.RoomUpdateEvent(room, subtype)
 		if err != nil {
@@ -519,6 +520,9 @@ func (l *Service) roomNotice(ctx context.Context, s *service.Session, h gs.Heade
 		}
 		if subtype == 34 {
 			l.gameConnected(s, room)
+		}
+		if state(s).hostRoom == room {
+			MarkRound(room, subtype, values, l.rt.Now())
 		}
 		if reply := l.opts.Codec.RoomNoticeReply(room, subtype); reply != nil {
 			if err := s.Reply(h, 0xd1, reply...); err != nil {

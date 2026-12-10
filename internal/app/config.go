@@ -30,6 +30,8 @@ type Binding struct {
 	// TUBISOFT_<SLUG>_RELAY_FIRST_PORT and _LAST_PORT (defaults from
 	// game.Info.RelayPool); zero for a title without one.
 	RelayFirst, RelayLast int
+	// Registered is the title's position in registration order (the stats document's order).
+	Registered int
 }
 
 // RelayPorts lists the binding's relay pool ports (none without a pool).
@@ -260,7 +262,7 @@ func bindings(lookup func(name, def string) string, truthy func(string) string, 
 			used[port] = name
 			return port, nil
 		}
-		b := Binding{Info: info}
+		b := Binding{Info: info, Registered: slices.IndexFunc(titles, func(t game.Info) bool { return t.Slug == slug })}
 		var err error
 		if b.RouterPort, err = claim("ROUTER", info.DefaultPorts[0]); err != nil {
 			return nil, err

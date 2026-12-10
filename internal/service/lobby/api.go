@@ -47,6 +47,10 @@ type Room struct {
 	Dedicated        bool
 	WorkerPlayers    int
 	WorkerRunID      string
+	// RoundStarted is when the room's current round started (zero between rounds), and
+	// RoundState the latest round start's state value (MarkRound; docs/services/stats.md).
+	RoundStarted time.Time
+	RoundState   string
 }
 
 // LobbyMember is a signed-in parent-lobby member.
@@ -103,6 +107,9 @@ type Rooms interface {
 	GameTransition(room *Room, fields []gs.Value) error
 	HostEndpoint(room *Room, peerIP string) string
 	PlayerEndpoint(info []byte, peerIP string) string
+	// RoomStats is the room's game settings for the public stats document; only names the
+	// title's notes establish (docs/services/stats.md#game-dependent-fields).
+	RoomStats(room *Room) RoomStats
 }
 
 // Members is the title codec for parent-lobby member announcements.
@@ -323,6 +330,7 @@ func (b *Base) HostEndpoint(*Room, string) string { return "unknown" }
 func (b *Base) PlayerEndpoint(info []byte, peerIP string) string {
 	return EndpointShape(info, peerIP, b.BigEndianAddresses)
 }
+func (b *Base) RoomStats(*Room) RoomStats { return RoomStats{} }
 func (b *Base) LobbyMemberEvent(*LobbyMember) ([]gs.Value, error) {
 	return nil, b.unsupported("lobby member notifications")
 }

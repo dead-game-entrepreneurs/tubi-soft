@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/netip"
@@ -268,4 +269,26 @@ func hexDigit(c byte) (byte, bool) {
 // state file at path against the wall clock.
 func WorkerProvider(path string, info game.Info) func() *lobby.Dedicated {
 	return func() *lobby.Dedicated { return ReadWorker(path, info, time.Now()) }
+}
+
+// gr2Modes are the mode enum's names at description +0x2c (reader 0x3e3010).
+var gr2Modes = map[uint32]string{1: "Assault", 3: "Onslaught", 4: "Team Survival"}
+
+// RoomStats reads the map selector (+0x20) and mode enum (+0x2c) of a worker room's description.
+// See docs/games/gr2/workers.md#stats.
+func (c *LobbyCodec) RoomStats(room *lobby.Room) lobby.RoomStats {
+	if len(room.Info) != descriptionSize {
+		return lobby.RoomStats{}
+	}
+	out := lobby.RoomStats{}
+	if selector := binary.LittleEndian.Uint32(room.Info[0x20:]); selector < uint32(len(MapIDs)) {
+		out.Map = fmt.Sprintf("ST%02d", selector+1)
+	} else {
+		out.Map = "map " + strconv.FormatUint(uint64(selector), 10)
+	}
+	mode := binary.LittleEndian.Uint32(room.Info[0x2c:])
+	if out.GameType = gr2Modes[mode]; out.GameType == "" {
+		out.GameType = "mode " + strconv.FormatUint(uint64(mode), 10)
+	}
+	return out
 }

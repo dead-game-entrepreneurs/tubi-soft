@@ -14,6 +14,7 @@ import (
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/game"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/games/bia"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/protocol/gs"
+	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/lobby"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/service/match"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/storage"
 	"github.com/dead-game-entrepreneurs/tubi-soft/internal/title"
@@ -62,7 +63,7 @@ var lobbies = map[string][2]string{"1": {"Earned in Blood", "0"}, "2": {"Earned 
 var lobbyIDs = []string{"1", "2"}
 
 var Info = game.Info{
-	Slug: "eib", Product: "BIAEIBPS2US", DisplayName: "Earned in Blood",
+	Slug: "eib", Name: "Brothers in Arms: Earned in Blood", Platform: "PS2", Product: "BIAEIBPS2US", DisplayName: "Earned in Blood",
 	// Pointer table 0x0061df50: product (0x006642e8), SDK version
 	// (0x006642f8) and game version (0x00664308).
 	GameVersion: "1.0", SDKVersion: "BIAEIBPS2US1.0", DefaultPorts: [3]int{30050, 30051, 30052},
@@ -226,4 +227,25 @@ func (MatchCodec) MatchResultsEvent(matchID string, entries []gs.Value, mode gs.
 		empty = make([]int64, len(SkirmishValues))
 	}
 	return bia.FinalResults(matchID, players, values, empty), nil
+}
+
+// eibLobbyTypes name the parent lobbies a room belongs to (retail runs 2 and 3).
+var eibLobbyTypes = map[string]string{"1": "Adversarial", "2": "Skirmish"}
+
+// eibMissionTypes are the skirmish mission types by MissionType.
+var eibMissionTypes = [...]string{Objective: "Objective", TimedAssault: "Timed Assault", Defense: "Defense",
+	TourOfDuty: "Tour of Duty"}
+
+// RoomStats names the room's lobby type and, for a skirmish round, its game mode and mission
+// type. See docs/games/eib/network.md#stats.
+func (c *LobbyCodec) RoomStats(room *lobby.Room) lobby.RoomStats {
+	out := c.LobbyCodec.RoomStats(room)
+	out.GameType = eibLobbyTypes[room.ParentID]
+	if room.ParentID == "2" && game.IsDecimal(room.RoundState) {
+		if mode, err := strconv.Atoi(room.RoundState); err == nil && mode >= 1 && mode <= MaxMapID {
+			out.Attributes["game_mode"] = mode
+			out.Attributes["mission_type"] = eibMissionTypes[MissionType(mode)]
+		}
+	}
+	return out
 }

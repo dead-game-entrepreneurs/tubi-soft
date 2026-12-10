@@ -35,6 +35,10 @@ Events logged at `info`:
 - Dedicated servers: appeared, changed, disappeared.
 - Results API: rounds recorded or rejected (conflicting reports are `warn`).
 
+The public stats document (`/api/v1/stats`) logs nothing above `debug`: each
+request is a `stats served` line at `debug`, and a document that cannot be built
+is `stats not built` at `warn`.
+
 ## Fields
 
 Use these keys consistently, so one player's session can be filtered end to end.

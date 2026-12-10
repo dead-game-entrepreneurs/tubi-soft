@@ -21,6 +21,7 @@ the decimal strings the games send.
 | NAT | `service/nat` | NAT discovery on the title's NAT UDP port | [nat.md](nat.md) |
 | Relay | `service/relay` | UDP peer relay for peer-hosted titles (forced by default, adaptive on request), proved through NAT | [relay.md](relay.md) |
 | Ladder and results | `service/ladder`, `service/results` | shared raw-stat match ladder and the private worker results API | [ladder.md](ladder.md) |
+| Stats | `service/stats` | the public, read-only `/api/v1/stats` document: player counts and rooms per title | [stats.md](stats.md) |
 
 ## Composition at a glance
 

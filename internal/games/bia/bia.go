@@ -45,7 +45,7 @@ var RoomNoticeSubtypes = []int{34, 35, 44, 45, 70}
 var ProxyServices = []string{"ladderquery"}
 
 var Info = game.Info{
-	Slug: "bia", Product: "BROTHERSINARMSPS2US", DisplayName: "Brothers in Arms",
+	Slug: "bia", Name: "Brothers in Arms: Road to Hill 30", Platform: "PS2", Product: "BROTHERSINARMSPS2US", DisplayName: "Brothers in Arms",
 	// Pointer table 0x0065fe10: product (0x0065fe20), SDK version (0x0065fe28)
 	// and game version (0x0065fe30).
 	GameVersion: "1.0", SDKVersion: "BIAPS2US1.0", DefaultPorts: [3]int{30030, 30031, 30032},
@@ -557,4 +557,10 @@ func EmptyTable(appID gs.Value) []gs.Value {
 
 func validName(name string) bool {
 	return name != "" && len(name) <= 32 && utf8.ValidString(name)
+}
+
+// RoomStats reports only the Protected setting: the session info's map and match-type fields are
+// not located yet (docs/games/bia/network.md#stats).
+func (c *LobbyCodec) RoomStats(room *lobby.Room) lobby.RoomStats {
+	return lobby.RoomStats{Attributes: map[string]any{"password_protected": room.Password != ""}}
 }
