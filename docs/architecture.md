@@ -83,7 +83,7 @@ when a title composes them.
 ## Titles
 
 `internal/games/<slug>` holds a title's identity (`game.Info`: slug, product,
-versions, default ports, bootstrap dialect, news) and its `title.Definition`,
+versions, default ports, relay pool, chat port, bootstrap dialect, news) and its `title.Definition`,
 whose `Build` returns the services it composes:
 
 ```go
@@ -133,17 +133,26 @@ Rooms, sessions, handoffs and presence are transient and reset on restart.
 
 1. Record its build, product and protocol evidence under `docs/games/<slug>/`.
 2. Create `internal/games/<slug>` with `Info` (taking the next slot in
-   [ports](ports.md) for `DefaultPorts` and `RelayPool`), `Definition()` and the
+   [ports](ports.md) for `DefaultPorts`, and for `RelayPool` if it is
+   peer-hosted; a dedicated title leaves `RelayPool` zero), `Definition()` and the
    codecs for the services it uses; the [service pages](services/README.md)
    list each service's hooks and defaults. Declare its `Connectivity`:
    dedicated, or peer-hosted with a relay codec, which defaults to forced
    relay. An optional `Adaptive` signal lets operators opt in to adaptive
    mode; declare one only with its failure and success signals and their
    evidence documented under `docs/games/<slug>/`.
-3. Persistent data: add a storage interface, a migration and (if it existed in the
-   Python service) an importer under `cmd/tubisoft-import-sqlite`.
-4. Register it in `cmd/tubisoft/main.go`.
-5. Test it over the wire in `tests/games/<slug>` with `tests/support/titletest`,
+3. Persistent data: add a storage interface in `internal/storage`, implement it
+   in both the PostgreSQL and the memory store (titles type-assert `env.Store`),
+   add a migration and (if it existed in the Python service) an importer under
+   `cmd/tubisoft-import-sqlite`.
+4. Register it in `definitions()` in `cmd/tubisoft/main.go`, and add it to the
+   registered-title list in `tests/title/connectivity_test.go`.
+5. Configuration: Compose passes each `TUBISOFT_<SLUG>_*` setting explicitly, so
+   add the title's settings to `compose.yaml` and `.env.example`, and its product
+   to the Compose bootstrap check in `.github/workflows/ci.yml`.
+6. Add its rows to the README games and ports tables, the [ports](ports.md) slot
+   table and the [composition table](services/README.md).
+7. Test it over the wire in `tests/games/<slug>` with `tests/support/titletest`,
    which assembles the title exactly as the server does.
 
 ## Service pages
@@ -165,10 +174,15 @@ Tests use [testify](https://github.com/stretchr/testify) (`require` by default,
   `tests/service/lobby`, `tests/games/r6`), as external `_test` packages.
 - Unit tests that need a package's unexported internals stay next to the code as
   in-package tests (for example the outbox, NAT and host-channel internals, storage
-  rows, and the `package main` importer). Nothing is exported only for tests.
+  rows, and the `package main` importer). Nothing in a package's API is exported
+  only for tests; where an external `_test` package needs an internal, the
+  package's `export_test.go` exposes it, which works only for test files in the
+  package's own directory (as `internal/service/relay` does), not for suites
+  under `tests/`.
 - Shared harnesses live in `tests/support`: `servicetest` (one runtime over
   in-memory connections with a real key exchange), `titletest` (a whole title as
-  the server assembles it), `lobbytest`, and small fixtures for storage, the host
+  the server assembles it), `lobbytest`, `biatest` (Brothers in Arms sign-in,
+  rooms and NAT proof), and small fixtures for storage, the host
   channel, the relay and the results API.
 
 `scripts/go test ./...` runs everything; `scripts/test-postgres -race ./...` adds

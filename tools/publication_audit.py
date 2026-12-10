@@ -13,8 +13,8 @@ import re
 import subprocess
 
 PUBLIC_DIRS = ("cmd", "internal", "tests", "scripts", "tools", "ghidra", "deploy", "docs", ".github")
-PUBLIC_FILES = ("README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "compose.yaml",
-                "Dockerfile", ".dockerignore", ".gitignore", ".env.example", "go.mod", "go.sum")
+PUBLIC_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", ".coderabbit.yaml", "THIRD_PARTY_NOTICES.md", "LICENSE",
+                "compose.yaml", "Dockerfile", ".dockerignore", ".gitignore", ".env.example", "go.mod", "go.sum")
 PATTERNS = {
     "private-key material": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
     "GitHub token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b"),
