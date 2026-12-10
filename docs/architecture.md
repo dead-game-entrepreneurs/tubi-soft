@@ -133,7 +133,8 @@ Rooms, sessions, handoffs and presence are transient and reset on restart.
 
 1. Record its build, product and protocol evidence under `docs/games/<slug>/`.
 2. Create `internal/games/<slug>` with `Info` (taking the next slot in
-   [ports](ports.md) for `DefaultPorts` and `RelayPool`), `Definition()` and the
+   [ports](ports.md) for `DefaultPorts`, and for `RelayPool` if it is
+   peer-hosted; a dedicated title leaves `RelayPool` zero), `Definition()` and the
    codecs for the services it uses; the [service pages](services/README.md)
    list each service's hooks and defaults. Declare its `Connectivity`:
    dedicated, or peer-hosted with a relay codec, which defaults to forced
@@ -174,8 +175,10 @@ Tests use [testify](https://github.com/stretchr/testify) (`require` by default,
 - Unit tests that need a package's unexported internals stay next to the code as
   in-package tests (for example the outbox, NAT and host-channel internals, storage
   rows, and the `package main` importer). Nothing in a package's API is exported
-  only for tests; where an external suite needs an internal, the package's
-  `export_test.go` exposes it to tests alone (as the relay does).
+  only for tests; where an external `_test` package needs an internal, the
+  package's `export_test.go` exposes it, which works only for test files in the
+  package's own directory (as `internal/service/relay` does), not for suites
+  under `tests/`.
 - Shared harnesses live in `tests/support`: `servicetest` (one runtime over
   in-memory connections with a real key exchange), `titletest` (a whole title as
   the server assembles it), `lobbytest`, `biatest` (Brothers in Arms sign-in,
