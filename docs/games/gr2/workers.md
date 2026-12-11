@@ -169,3 +169,23 @@ Survival (4). The original PS2 selector permits all three on ST01–09 and only
 Team Survival on ST10; incompatible descriptions are rejected. Mode changes
 update the same worker room without discarding GS membership. The unproven
 neighboring description field remains unchanged for non-Assault modes.
+
+## Stats
+
+GR2's entry in the public [stats document](../../services/stats.md) lists the
+worker's room, if any, as one lobby; without a worker directory it has none.
+`LobbyCodec.RoomStats` reads the room's 84-byte description:
+
+| Field | Value | Evidence |
+| --- | --- | --- |
+| `map` | `ST01`-`ST10` from the selector at `+0x20` (`map N` outside that range) | *Client:* UI map table `0x58bbf0` and settings producer `0x478170` (above). The in-game map titles are not located, so the stage IDs are used |
+| `game_type` | Assault (1), Onslaught (3) or Team Survival (4) from the mode enum at `+0x2c` (`mode N` otherwise) | *Client:* reader `0x3e3010`; the names are the worker contract's mode slugs |
+| `players`, `max_players` | the worker's `players` and `capacity` | the worker contract |
+| `state` | `playing` while the worker reports at least one player, from when the count rose above zero; else `waiting` | Tubisoft's definition: a dedicated server runs its match whether or not anyone is on it |
+
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+Players on the dedicated server are counted in the room's `players` from the
+worker's report, and in `players_in_lobbies` only when their GS session joined
+the room.

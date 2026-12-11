@@ -107,8 +107,9 @@ func TestIdentityAndNativeSectionlessBootstrap(t *testing.T) {
 func TestDefinitionMatchesPythonProfile(t *testing.T) {
 	i := rod.Info
 	want := game.Info{
-		Slug: "rod", Product: "RODPS2US", DisplayName: "187 Ride or Die", GameVersion: "1.0",
-		SDKVersion: "RODPS21.0", DefaultPorts: [3]int{30040, 30041, 30042}, RelayPool: [2]int{32400, 32499}, News: i.News,
+		Slug: "rod", Name: "187 Ride or Die", Platform: "PS2", Product: "RODPS2US", DisplayName: "187 Ride or Die",
+		GameVersion: "1.0",
+		SDKVersion:  "RODPS21.0", DefaultPorts: [3]int{30040, 30041, 30042}, RelayPool: [2]int{32400, 32499}, News: i.News,
 	}
 	require.Equal(t, want, i, "info")
 	require.Contains(t, i.News[0], "187 Ride or Die")

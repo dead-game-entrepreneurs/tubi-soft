@@ -17,7 +17,7 @@ import (
 )
 
 var Info = game.Info{
-	Slug: "gr2", Product: "GHOSTRECON2PS2", DisplayName: "Ghost Recon 2", GameVersion: "1.0",
+	Slug: "gr2", Name: "Tom Clancy's Ghost Recon 2", Platform: "PS2", Product: "GHOSTRECON2PS2", DisplayName: "Ghost Recon 2", GameVersion: "1.0",
 	SDKVersion: "GR2PS21.0", DefaultPorts: [3]int{30010, 30011, 30012},
 	BootstrapSection: "Servers",
 	BootstrapKeys:    []string{"RouterIP0", "RouterPort0", "RouterLauncherPort0", "NATServerIP0", "NATServerPort0"},

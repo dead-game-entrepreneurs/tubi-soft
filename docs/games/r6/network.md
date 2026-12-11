@@ -1053,6 +1053,23 @@ Notifications to another player's connection are bounded: a recipient whose
 unsent backlog would exceed 256 KiB has stopped reading and is disconnected
 (`lobby.NotificationBacklogLimit`).
 
+## Stats
+
+R6 in the public [stats document](../../services/stats.md)
+(`LobbyCodec.RoomStats`):
+
+| Field | Value | Evidence |
+| --- | --- | --- |
+| `game_type` | Survival (1), Team Survival (2) or Sharpshooter (3) from the room's latest operation-17 state (`mode N` for another number); `null` before the first round | *Observed* in the retail runs above ([match start and results](#match-start-and-results)) |
+| `map` | `null` | not on the lobby wire: the room's game data (`Info`) is opaque |
+| `attributes` | none | |
+| `state` | `playing` from the owner's operation 17 until its operation 45 (round end) | *Client and observed:* operation 45 is the owner's round end (callback `0x004027e0`) |
+| `id` | the room's non-positive group ID | [player counts](#player-counts-and-joining) |
+
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+
 ## Next retail checks
 
 1. Check the ladder `COUNTRY_ID` column and the ladder screen's country

@@ -29,7 +29,7 @@ const (
 
 // Info is the title's identity (rod.py PROFILE).
 var Info = game.Info{
-	Slug: "rod", Product: "RODPS2US", DisplayName: "187 Ride or Die",
+	Slug: "rod", Name: "187 Ride or Die", Platform: "PS2", Product: "RODPS2US", DisplayName: "187 Ride or Die",
 	GameVersion: "1.0", SDKVersion: "RODPS21.0", DefaultPorts: [3]int{30040, 30041, 30042},
 	RelayPool: [2]int{32400, 32499},
 	News: [2]string{"Welcome to Tubisoft's 187 Ride or Die online service.",

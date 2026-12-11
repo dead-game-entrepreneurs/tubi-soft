@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Daily private PostgreSQL backup (cron: /etc/cron.d/tubisoft-backup); installed as
+# ~/tubisoft-game-service/bin/backup beside bin/tubisoft. Dumps the bundled or external database
+# into backups/<timestamp>/tubisoft.dump, checks it and keeps the 14 newest (docs/deployment.md).
+set -euo pipefail
+umask 077
+base=$(cd -- "$(dirname -- "$0")/.." && pwd)
+tubisoft=("$base/bin/tubisoft")
+install -d -m 0700 "$base/backups"
+exec 9>"$base/shared/backup.lock"
+flock -n 9 || exit 0
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+staging=$(mktemp -d "$base/backups/.partial.XXXXXXXX")
+trap 'rm -rf -- "$staging"' EXIT
+services=$("${tubisoft[@]}" config --services)
+if grep -qx postgres <<<"$services"; then
+  "${tubisoft[@]}" exec -T postgres pg_dump -U tubisoft -d tubisoft -Fc > "$staging/tubisoft.dump"
+  "${tubisoft[@]}" exec -T postgres pg_restore --list < "$staging/tubisoft.dump" > /dev/null
+else
+  # External PostgreSQL: a throwaway postgres:18 client with the service's own URL and password.
+  "${tubisoft[@]}" run --rm --no-deps -T pg-client \
+    sh -c 'exec pg_dump -d "$TUBISOFT_DATABASE_URL" -Fc' > "$staging/tubisoft.dump"
+  "${tubisoft[@]}" run --rm --no-deps -T pg-client pg_restore --list < "$staging/tubisoft.dump" > /dev/null
+fi
+mv -- "$staging" "$base/backups/$stamp"
+{ ls -d "$base"/backups/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z 2>/dev/null || true; } |
+  sort | head -n -14 | xargs -r rm -rf --
+printf 'Private PostgreSQL backup verified: %s\n' "$stamp"

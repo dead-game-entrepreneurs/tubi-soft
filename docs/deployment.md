@@ -2,7 +2,7 @@
 
 Tubisoft is a Go service with a PostgreSQL database, run by Docker Compose. The
 game service uses host networking; PostgreSQL runs in its own container with a
-private volume. The open beta accepts account creation and game connections from
+private volume by default, or on an [external server](#using-an-external-postgresql). The open beta accepts account creation and game connections from
 any IPv4 address. Existing protocol limitations are documented in the README;
 connection, resource and authentication-attempt limits remain enabled.
 
@@ -12,9 +12,15 @@ Copy `.env.example` to the ignored `.env`, set its permissions to 0600, and repl
 its example values:
 
 - `TUBISOFT_ADVERTISE_IP` must be the IPv4 address the games reach, not a wildcard.
+- `COMPOSE_PROFILES=postgres` runs the bundled PostgreSQL. Leave it as it is
+  unless you use an [external PostgreSQL](#using-an-external-postgresql). An
+  `.env` written before this setting existed lacks the line: add it, or plain
+  `docker compose up` starts the game service without its database (the deploy
+  script, `bin/tubisoft` and `bin/backup` assume `postgres` when the line is
+  missing).
 - `POSTGRES_PASSWORD` is the database password. Compose passes it as
   `PGPASSWORD` beside a `TUBISOFT_DATABASE_URL` without a password, so any
-  character works in it; the database is reached on
+  character works in it; the bundled database is reached on
   `127.0.0.1:${TUBISOFT_PG_PORT}` (default 55440). Startup gives up after one
   minute if the database or its migration lock is not ready; a URL that does
   not parse exits with `database configuration invalid`.
@@ -42,14 +48,14 @@ the service binds them itself.
 | Listener | Role | Binds |
 | --- | --- | --- |
 | TCP 80 | Retail bootstrap (`gsconnect.ubisoft.com/gsinit.php`) | The existing HTTP server; it forwards only `/gsinit.php` to the bootstrap listener. |
-| TCP 18080 | Bootstrap listener and `/healthz` | `TUBISOFT_HTTP_BIND:TUBISOFT_HTTP_PORT`, default `127.0.0.1:18080`. |
+| TCP 18080 | Bootstrap listener, `/healthz` and the public [stats document](stats-api.md) `/api/v1/stats` | `TUBISOFT_HTTP_BIND:TUBISOFT_HTTP_PORT`, default `127.0.0.1:18080`. The HTTP server forwards only `/gsinit.php`; read the stats over loopback. |
 | TCP/UDP 30000 | XIII router, lobby, host reliable UDP | `TUBISOFT_BIND_IP` |
 | TCP 30001 | XIII launcher/registration | `TUBISOFT_BIND_IP` |
 | UDP 30002 | XIII NAT discovery | `TUBISOFT_BIND_IP` |
 | 30010-30053 | Other titles' router/launcher/NAT (and EiB chat TCP 30053), only when enabled | `TUBISOFT_BIND_IP`; see [the ports table](ports.md) |
 | UDP 32000-32599 | Gameplay relay pools of the enabled peer-hosted titles (100 ports each; xiii 32000, r6 32200, bia 32300, rod 32400, eib 32500), on by default | `TUBISOFT_RELAY_BIND_IP` (default `TUBISOFT_BIND_IP`); see [ports](ports.md) and [the relay](services/relay.md) |
 | TCP 8081 | Optional results API | Always `127.0.0.1`; see [shared ladder](shared-ladder.md) |
-| TCP 55440 | PostgreSQL | Published on `127.0.0.1` only, for the game service and admin commands |
+| TCP 55440 | Bundled PostgreSQL | Published on `127.0.0.1` only, for the game service and admin commands; absent with an external database |
 | UDP 53 and TCP 443 | Existing DNS and DNAS | Reuse the platform setup; Tubisoft binds neither. |
 | Host game UDP, commonly 7777 | Direct peer gameplay | Runs on the player PC/PS2, not the server. Guest ports may be dynamic. |
 
@@ -137,7 +143,8 @@ the saved PS2 profile; see [the tester guide](local-test.md).
 ## Persistence
 
 PostgreSQL holds accounts, friends, ignores, countries, title ladders, shared
-match results and the router key, in the `tubisoft-postgres` volume. Rooms,
+match results and the router key, in the `tubisoft-postgres` volume (or the
+external database). Rooms,
 membership and handoffs are intentionally transient. Passwords use a per-account
 random salt and scrypt with N=16384, r=8, p=1 and 32-byte output, unchanged from
 the Python service. The account table stores case-folded and display names, the
@@ -147,9 +154,78 @@ or client address.
 Never run `docker compose down -v` unless you intend to delete the database and
 the router key.
 
+## Using an external PostgreSQL
+
+Tubisoft can use a database on another PostgreSQL server, for example the shared
+server several revival services run on one host, instead of its bundled
+container. It needs one database and a login role that owns it; no superuser,
+extension or other database. Migrations create every table in that database's
+`public` schema, so the database can hold nothing else of Tubisoft's own.
+
+In `.env`:
+
+```sh
+COMPOSE_PROFILES=
+TUBISOFT_DATABASE_URL=postgres://tubisoft@127.0.0.1:55430/tubisoft?sslmode=disable
+POSTGRES_PASSWORD=<the tubisoft role's password>
+```
+
+- `COMPOSE_PROFILES=` (empty) leaves out the bundled `postgres` service; the
+  game service's dependency on it is optional (Compose 2.20 or newer).
+- `TUBISOFT_DATABASE_URL` names the server, role and database, without a
+  password. Unset, it is the bundled server's
+  `postgres://tubisoft@127.0.0.1:${TUBISOFT_PG_PORT}/tubisoft?sslmode=disable`.
+  The game service uses host networking, so `127.0.0.1` is the host. Use a URL
+  that both the service and `libpq` accept (no pool parameters): backups and
+  restores pass it to `pg_dump`, `pg_restore` and `psql`.
+- `POSTGRES_PASSWORD` carries the role's password in both modes and reaches
+  every client as `PGPASSWORD`, never in the URL, argv or logs.
+
+Backups, the deploy script's pre-deploy dump and restores then run in a
+throwaway `postgres:18` client container, the Compose `pg-client` service, on
+the host network with the game service's own URL and password; nothing is
+installed on the host (see [Backup and restore](#backup-and-restore)).
+
+### Moving an existing installation
+
+Deploy this release with the bundled database first, so the deployed
+`compose.yaml` knows the `pg-client` service. Then, with an empty database and
+role on the external server, from `~/tubisoft-game-service`:
+
+1. Take the deployment lock (`exec 9>shared/deployment.lock && flock 9` in a
+   shell you keep open) and stop the game service: `bin/tubisoft stop game-service`.
+2. Dump the bundled database: `bin/backup` (or the `pg_dump` command below).
+   Note the archive's path.
+3. Keep a copy of `shared/.env` (it holds the bundled `POSTGRES_PASSWORD`, which
+   a rollback needs), then edit it as above.
+4. Restore the dump from step 2 into the external database, from the same
+   directory (the wrapper carries the deployed configuration):
+
+   ```sh
+   set -e
+   dump=backups/<timestamp>/tubisoft.dump   # from step 2
+   bin/tubisoft run --rm --no-deps -T pg-client pg_restore --list < "$dump" > /dev/null
+   bin/tubisoft run --rm --no-deps -T pg-client sh -ec '
+     pg_restore --no-owner -f /tmp/restore.sql
+     psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL" \
+       -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" -f /tmp/restore.sql' < "$dump"
+   ```
+5. `bin/tubisoft up -d --no-build --wait game-service`, check the startup log
+   and sign in with an existing account (the router key and accounts came
+   across). Release the lock.
+6. Stop the bundled container but keep its volume for a while as the rollback:
+   `COMPOSE_PROFILES=postgres bin/tubisoft stop postgres`.
+
+To roll back, stop the game service, put back the copy of `shared/.env` from
+step 3 (`COMPOSE_PROFILES=postgres`, no `TUBISOFT_DATABASE_URL`, and the bundled
+`POSTGRES_PASSWORD`; Compose refuses to start without a password, and the
+bundled server rejects the external one), and run `bin/tubisoft up -d --no-build
+--wait`. Anything written to the external database since the move is lost.
+
 ## Backup and restore
 
-Back up with `pg_dump` in custom format. It is consistent while the service runs:
+Back up with `pg_dump` in custom format. It is consistent while the service runs.
+With the bundled database:
 
 ```sh
 umask 077
@@ -184,6 +260,35 @@ docker compose up -d game-service
 `set -e` stops at the first failure, so the game service stays stopped if the
 archive is unreadable or the restore fails; it would otherwise migrate the empty
 database and create a new router key.
+
+With an [external PostgreSQL](#using-an-external-postgresql), the same steps run
+in the `pg-client` container as the service's own role. The role cannot drop
+and recreate its database, so the restore replaces the `public` schema instead,
+in one transaction with the archive:
+
+```sh
+docker compose run --rm --no-deps -T pg-client \
+  sh -c 'exec pg_dump -d "$TUBISOFT_DATABASE_URL" -Fc' > ../tubisoft-private-backups/tubisoft-YYYYMMDD.dump
+docker compose run --rm --no-deps -T pg-client pg_restore --list \
+  < ../tubisoft-private-backups/tubisoft-YYYYMMDD.dump > /dev/null
+```
+
+```sh
+set -e
+dump=../tubisoft-private-backups/tubisoft-YYYYMMDD.dump
+docker compose stop game-service
+docker compose run --rm --no-deps -T pg-client pg_restore --list < "$dump" > /dev/null
+docker compose run --rm --no-deps -T pg-client sh -ec '
+  pg_restore --no-owner -f /tmp/restore.sql
+  psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL" \
+    -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" -f /tmp/restore.sql' < "$dump"
+docker compose up -d game-service
+```
+
+`pg_restore` first writes the whole restore as SQL to the container's private
+`/tmp` (a tmpfs that goes with it), so an unreadable or truncated archive stops
+before anything is dropped. `psql` then runs the schema reset and that SQL in
+one transaction: an error rolls it all back, leaving the database as it was.
 
 Restoring replaces every newer write; take an additional backup first if the
 current database accepted accounts or results. Test restoration on an isolated
@@ -337,9 +442,10 @@ key that may run only [`deploy/tubisoft-deploy`](../deploy/tubisoft-deploy):
    `backups/pre-deploy-<timestamp>-<revision>/tubisoft.dump`, printing its path
    (migrations cannot be undone by an older image). It starts and dumps
    PostgreSQL with the deployed release's Compose file, before any change the
-   candidate makes to it. Only
-   a host's first deployment, with no `current` release and no PostgreSQL volume,
-   skips it;
+   candidate makes to it. With an external database (the deployed release lists
+   no `postgres` service) it dumps through the `pg-client` container instead.
+   Only a host's first deployment, with no `current` release and no PostgreSQL
+   volume, skips it;
 5. tag the running image `:rollback`, make the new one `:local`, and
    `docker compose up -d --no-build --wait` with the release's `compose.yaml`
    and the host's `shared/compose.go-local.yaml`;
@@ -377,7 +483,17 @@ RESTORE
 ```
 
 with `current` and the `:local` image pointing at the release that matches the
-dump (the previous release's image is `tubisoft-game-service:rollback`). The
+dump (the previous release's image is `tubisoft-game-service:rollback`). With an
+external database, replace the lines from `bin/tubisoft up -d --no-build --wait
+postgres` through the last `pg_restore` with the external restore:
+
+```sh
+bin/tubisoft run --rm --no-deps -T pg-client pg_restore --list < "$dump" > /dev/null
+bin/tubisoft run --rm --no-deps -T pg-client sh -ec '
+  pg_restore --no-owner -f /tmp/restore.sql
+  psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d "$TUBISOFT_DATABASE_URL" \
+    -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" -f /tmp/restore.sql' < "$dump"
+``` The
 restore holds the deployment lock for exactly as long as the child shell runs,
 so no deployment can change the image or release meanwhile, and the lock is
 released when it finishes or fails. A failed deployment whose rollback did not come up healthy
@@ -392,17 +508,19 @@ acceptable.
 
 The host layout is `~/tubisoft-game-service/{releases/<revision>, current, shared/.env,
 shared/compose.go-local.yaml, bin/tubisoft, bin/backup, backups/}`, where
-`bin/tubisoft` runs `docker compose --project-name tubisoft --env-file shared/.env
--f current/compose.yaml -f shared/compose.go-local.yaml` and `bin/backup` keeps
-fourteen daily `pg_dump` archives (cron). To set it up on a new host, as the
+`bin/tubisoft` ([deploy/tubisoft](../deploy/tubisoft)) runs `docker compose --project-name tubisoft --env-file shared/.env
+-f current/compose.yaml -f shared/compose.go-local.yaml` and `bin/backup`
+([deploy/tubisoft-backup](../deploy/tubisoft-backup)) keeps fourteen daily
+`pg_dump` archives in `backups/<timestamp>/` (cron), from the bundled or the
+external database. To set it up on a new host, as the
 deploy user (who must be in the `docker` group):
 
 1. Create the layout: `mkdir -m 700 -p ~/tubisoft-game-service/{releases,shared,bin,backups}`.
 2. Write `shared/.env` (mode 0600, as under [Configuration](#configuration)) and
    `shared/compose.go-local.yaml` (at least `services: {}`; racknerd keeps a
    larger log rotation for debug logging there).
-3. Install `bin/tubisoft` and `bin/backup` as described above, and the daily cron
-   for `bin/backup`.
+3. Install `deploy/tubisoft` as `bin/tubisoft` and `deploy/tubisoft-backup` as
+   `bin/backup` (mode 0700), and the daily cron for `bin/backup`.
 4. Install `deploy/tubisoft-deploy` as root-owned `/usr/local/sbin/tubisoft-deploy`.
 5. Deploy the first revision once by hand with the manual command below, so that
    `current` exists and PostgreSQL is initialized (or imported, as under

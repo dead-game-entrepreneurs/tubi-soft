@@ -387,7 +387,13 @@ func (p *Service) hostOperation(s *session, fields []gs.Value) ([]gs.Value, erro
 	if s.room == nil || s.room.Product != p.rt.Info.Product {
 		return nil, nil
 	}
-	return p.codec.HostOperation(s.room, fields)
+	reply, err := p.codec.HostOperation(s.room, fields)
+	if reply != nil && err == nil && len(fields) == 2 && fields[0].IsString() && fields[1].IsList() {
+		if subtype, err := strconv.Atoi(fields[0].Text); err == nil {
+			lobby.MarkRound(s.room, subtype, fields[1].Items, p.now())
+		}
+	}
+	return reply, err
 }
 
 func isDecimal(text string) bool {

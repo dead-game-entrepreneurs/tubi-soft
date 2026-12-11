@@ -22,7 +22,7 @@ import (
 )
 
 var Info = game.Info{
-	Slug: "r6", Product: "RAINBOWSIX3PS2US", DisplayName: "Rainbow Six 3",
+	Slug: "r6", Name: "Tom Clancy's Rainbow Six 3", Platform: "PS2", Product: "RAINBOWSIX3PS2US", DisplayName: "Rainbow Six 3",
 	// Setup 0x003ff3d0: product, SDK version "RSPS21.0", game version "1.0".
 	GameVersion: "1.0", SDKVersion: "RSPS21.0", DefaultPorts: [3]int{30020, 30021, 30022},
 	RelayPool: [2]int{32200, 32299},
@@ -452,4 +452,20 @@ func columnPairs(columns []string) gs.Value {
 		pairs[i] = gs.L(gs.S(c), gs.S(c))
 	}
 	return gs.L(pairs...)
+}
+
+// r6Modes are the owner's operation-17 states (docs/games/r6/network.md#stats).
+var r6Modes = map[string]string{"1": "Survival", "2": "Team Survival", "3": "Sharpshooter"}
+
+// RoomStats names the game mode of the room's latest round; the map is not on the wire.
+func (c *LobbyCodec) RoomStats(room *lobby.Room) lobby.RoomStats {
+	n, err := strconv.ParseUint(room.RoundState, 10, 32)
+	if err != nil || !game.IsDecimal(room.RoundState) {
+		return lobby.RoomStats{}
+	}
+	state := strconv.FormatUint(n, 10)
+	if name := r6Modes[state]; name != "" {
+		return lobby.RoomStats{GameType: name}
+	}
+	return lobby.RoomStats{GameType: "mode " + state}
 }

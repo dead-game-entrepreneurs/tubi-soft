@@ -11,9 +11,9 @@ services.
 | --- | --- | --- |
 | 30000-30099 | TCP and UDP | per-title control blocks, 10 ports per title |
 | 32000-32599 | UDP | per-title relay pools, 100 ports per title |
-| 18080 | TCP, loopback by default | GSConnect bootstrap (`/gsinit.php`, `/healthz`), behind the HTTP proxy that owns port 80. This is the Compose default; the binary alone defaults to 8080 (`TUBISOFT_HTTP_PORT`) |
+| 18080 | TCP, loopback by default | GSConnect bootstrap (`/gsinit.php`, `/healthz`, and the public [stats document](stats-api.md) `/api/v1/stats`, which the proxy does not forward), behind the HTTP proxy that owns port 80. This is the Compose default; the binary alone defaults to 8080 (`TUBISOFT_HTTP_PORT`) |
 | 8081 | TCP, loopback only | optional private results API |
-| 55440 | TCP, loopback only | PostgreSQL (Compose) |
+| 55440 | TCP, loopback only | Bundled PostgreSQL (Compose `postgres` profile, `TUBISOFT_PG_PORT`); absent with an [external PostgreSQL](deployment.md#using-an-external-postgresql) |
 
 Each title has a slot `n`; its control block starts at `30000 + 10n` and its relay
 pool at `32000 + 100n`:

@@ -46,6 +46,9 @@ compose() {
   docker compose --project-name tubisoft --env-file "$base/shared/.env" \
     -f "$dir/compose.yaml" -f "$base/shared/compose.go-local.yaml" "$@"
 }
+# An environment written before the bundled PostgreSQL became optional keeps it
+# (docs/deployment.md#using-an-external-postgresql).
+grep -Eq '^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*[=:]' "$base/shared/.env" || export COMPOSE_PROFILES=postgres
 
 compose "$release" config --quiet
 docker build -t "tubisoft-game-service:$revision" "$release"
@@ -57,13 +60,23 @@ if [[ -L $base/current ]] || docker volume inspect tubisoft_tubisoft-postgres >/
   # Dump the database the deployed release uses, before any candidate change to PostgreSQL.
   dbrelease=$release
   [[ -L $base/current ]] && dbrelease=$previous
-  compose "$dbrelease" up -d --no-build --wait --wait-timeout 120 postgres
+  services=$(compose "$dbrelease" config --services)
+  bundled=
+  grep -qx postgres <<<"$services" && bundled=1
+  [[ -n $bundled ]] && compose "$dbrelease" up -d --no-build --wait --wait-timeout 120 postgres
   install -d -m 0700 "$base/backups"
   predeploy="$base/backups/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ)-${revision:0:12}"
   partial="$predeploy.partial"
   install -d -m 0700 "$partial"
-  compose "$dbrelease" exec -T postgres pg_dump -U tubisoft -d tubisoft -Fc > "$partial/tubisoft.dump"
-  compose "$dbrelease" exec -T postgres pg_restore --list < "$partial/tubisoft.dump" > /dev/null
+  if [[ -n $bundled ]]; then
+    compose "$dbrelease" exec -T postgres pg_dump -U tubisoft -d tubisoft -Fc > "$partial/tubisoft.dump"
+    compose "$dbrelease" exec -T postgres pg_restore --list < "$partial/tubisoft.dump" > /dev/null
+  else
+    # External PostgreSQL: a throwaway postgres:18 client with the service's own URL and password.
+    compose "$dbrelease" run --rm --no-deps -T pg-client \
+      sh -c 'exec pg_dump -d "$TUBISOFT_DATABASE_URL" -Fc' > "$partial/tubisoft.dump"
+    compose "$dbrelease" run --rm --no-deps -T pg-client pg_restore --list < "$partial/tubisoft.dump" > /dev/null
+  fi
   mv -- "$partial" "$predeploy"
   partial=
   echo "Pre-deploy backup: $predeploy/tubisoft.dump"

@@ -329,6 +329,23 @@ players, 30 lines in 10 seconds, PING after 120 idle seconds and close
 after another 120. Logs carry the account, chat ID, channel and outcome,
 never message text.
 
+## Stats
+
+Earned in Blood in the public [stats document](../../services/stats.md)
+(`LobbyCodec.RoomStats`, on top of Road to Hill 30's):
+
+| Field | Value | Evidence |
+| --- | --- | --- |
+| `game_type` | Adversarial (parent lobby 1) or Skirmish (parent lobby 2) | *Retail runs 2 and 3:* the lobby labels the game shows, and a room's parent is its creator's lobby |
+| `attributes.game_mode` | a skirmish round's operation-17 game mode, 1-40 | *Client:* the skirmish board request and `SubmitMatchResults` use it ([ladder](#ladder)) |
+| `attributes.mission_type` | Objective, Timed Assault, Defense or Tour of Duty, `(game_mode - 1) / 10` | *Client:* `SubmitMatchResults` and `0x004fb3d0` branch on it ([match results](#match-results)) |
+| `attributes.password_protected` | as in Road to Hill 30 | |
+| `map` | `null` | the mission's map name is not on the wire; MAP_ID need not follow the game mode (run 6) |
+
+`players_online` counts connected clients, one per source address and account
+however many connections the client holds, and `players_in_lobbies` those of
+them in a listed room ([rule](../../services/stats.md#building-the-document)).
+
 ## Connectivity
 
 Earned in Blood keeps Road to Hill 30's connectivity (`bia.Services`): the

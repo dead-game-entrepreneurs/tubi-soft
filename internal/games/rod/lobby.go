@@ -430,3 +430,9 @@ func (c *LobbyCodec) RoomNoticeReply(room *lobby.Room, subtype int) []gs.Value {
 	}
 	return nil
 }
+
+// RoomStats reports only whether the room is password-protected: the session settings' other
+// fields are opaque (docs/games/rod/network.md#stats).
+func (c *LobbyCodec) RoomStats(room *lobby.Room) lobby.RoomStats {
+	return lobby.RoomStats{Attributes: map[string]any{"password_protected": room.Password != ""}}
+}

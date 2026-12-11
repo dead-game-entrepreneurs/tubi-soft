@@ -188,6 +188,13 @@ func (l *Service) syncDedicated() {
 		current.LocalIP != server.Spec.LocalIP || current.GamePort != server.Spec.GamePort ||
 		current.MaxPlayers != server.Spec.MaxPlayers)
 	players := current.WorkerPlayers
+	// A dedicated server's round runs while anyone plays on it (docs/services/stats.md).
+	switch {
+	case server.Players > 0 && current.RoundStarted.IsZero():
+		current.RoundStarted = l.rt.Now()
+	case server.Players == 0:
+		current.RoundStarted = time.Time{}
+	}
 	current.Name = server.Spec.Name
 	current.Info = server.Spec.Info
 	current.AdditionalInfo = server.Spec.AdditionalInfo

@@ -21,6 +21,9 @@ func Unsupported(slug, what string) error {
 // know before any service is built.
 type Info struct {
 	Slug, Product, DisplayName, GameVersion, SDKVersion string
+	// Name and Platform are the title as the README lists it, for the public stats document
+	// (docs/stats-api.md); DisplayName is what the game is sent on the wire.
+	Name, Platform string
 	// Router TCP/host UDP, launcher TCP and NAT UDP (docs/ports.md).
 	DefaultPorts [3]int
 	// RelayPool is the default first and last UDP port of a peer-hosted

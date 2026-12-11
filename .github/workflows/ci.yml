@@ -73,4 +73,34 @@ jobs:
           for product in RAINBOWSIX3PS2US BROTHERSINARMSPS2US BIAEIBPS2US; do
             curl -fsS "$base/gsinit.php?dp=$product" | grep -q '192.0.2.10'
           done
+          stats=$(curl -fsS -D - "$base/api/v1/stats")
+          grep -qi '^cache-control: no-store' <<<"$stats"
+          grep -q '"schema":"revival-stats/v1"' <<<"$stats"
           echo 'Compose startup and bootstrap passed for every game.'
+      # The same stack without the bundled database (COMPOSE_PROFILES empty), against a separate
+      # PostgreSQL with a non-superuser role, as on a shared server (docs/deployment.md).
+      - name: Start the Compose stack with an external PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          export COMPOSE_PROFILES= POSTGRES_PASSWORD=role-fixture \
+            TUBISOFT_DATABASE_URL='postgres://tubisoft@127.0.0.1:55430/tubisoft?sslmode=disable'
+          compose=(docker compose -f compose.yaml --project-name tubisoft-ci-external --env-file .env.example)
+          trap '"${compose[@]}" logs --no-color game-service | tail -50; "${compose[@]}" down --volumes; docker rm -f tubisoft-ci-external' EXIT
+          docker run -d --name tubisoft-ci-external -e POSTGRES_PASSWORD=superuser-fixture \
+            -p 127.0.0.1:55430:5432 postgres:18
+          for _ in $(seq 60); do docker exec tubisoft-ci-external pg_isready -h 127.0.0.1 -U postgres -q && break; sleep 1; done
+          docker exec -i tubisoft-ci-external psql -v ON_ERROR_STOP=1 -q -U postgres <<'SQL'
+          CREATE ROLE tubisoft LOGIN PASSWORD 'role-fixture';
+          CREATE DATABASE tubisoft OWNER tubisoft;
+          REVOKE CONNECT ON DATABASE tubisoft FROM PUBLIC;
+          SQL
+          test "$("${compose[@]}" config --services)" = game-service
+          "${compose[@]}" up -d --wait
+          test "$(curl -fsS http://127.0.0.1:18080/healthz)" = ok
+          # bin/backup's external path: a pg-client dump that holds the router key.
+          "${compose[@]}" run --rm --no-deps -T pg-client \
+            sh -c 'exec pg_dump -d "$TUBISOFT_DATABASE_URL" -Fc' > "$RUNNER_TEMP/external.dump"
+          contents=$("${compose[@]}" run --rm --no-deps -T pg-client pg_restore --list < "$RUNNER_TEMP/external.dump")
+          grep -q 'TABLE DATA public router_keys' <<<"$contents"
+          echo 'Compose startup passed with an external PostgreSQL.'

@@ -29,6 +29,8 @@ const (
 type Server struct {
 	products map[string][]byte
 	log      *slog.Logger
+	// Stats, when set, serves GET /api/v1/stats (docs/stats-api.md).
+	Stats func() ([]byte, error)
 }
 
 // New serves products, keyed by product code (the dp query value), with each
@@ -159,6 +161,15 @@ func (s *Server) respond(request []byte, log *slog.Logger) ([]byte, bool) {
 	if path == "/healthz" {
 		return Response([]byte("ok\n"), "200 OK"), true
 	}
+	if path == StatsPath && s.Stats != nil {
+		body, err := s.Stats()
+		if err != nil {
+			log.Warn("stats not built", "err", err.Error())
+			return Response([]byte("Internal error\r\n"), "500 Internal Server Error"), true
+		}
+		log.Debug("stats served", "bytes", len(body))
+		return JSONResponse(body), true
+	}
 	product := queryValues(query, "dp")
 	if path != "/gsinit.php" || len(product) != 1 {
 		return notFound(), true
@@ -172,6 +183,16 @@ func (s *Server) respond(request []byte, log *slog.Logger) ([]byte, bool) {
 }
 
 func notFound() []byte { return Response([]byte("Not found\r\n"), "404 Not Found") }
+
+// StatsPath is the public stats document's path on the bootstrap listener.
+const StatsPath = "/api/v1/stats"
+
+// JSONResponse is a 200 response carrying a JSON document that must not be cached.
+func JSONResponse(body []byte) []byte {
+	head := fmt.Sprintf("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n"+
+		"Content-Length: %d\r\nConnection: close\r\n\r\n", len(body))
+	return append([]byte(head), body...)
+}
 
 // Response is the exact HTTP/1.0 response the Python server wrote.
 func Response(body []byte, status string) []byte {

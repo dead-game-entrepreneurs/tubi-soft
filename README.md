@@ -26,6 +26,7 @@ layouts, so adding a game means writing those codecs, not a new server.
 - [Service reference](docs/services/README.md): what each service does and which messages it owns
 - [Ports and packet identification](docs/ports.md)
 - [Logging](docs/logging.md)
+- [Stats API](docs/stats-api.md): the public, read-only `GET /api/v1/stats` document (counts and game settings, no names)
 - Per-game protocol notes: `docs/games/<slug>/`
 
 ## Supported games
@@ -60,7 +61,9 @@ docker compose up -d --build
 curl --noproxy '*' 'http://127.0.0.1:18080/healthz'
 ```
 
-Compose starts PostgreSQL and the game service. The game service uses host
+Compose starts PostgreSQL and the game service; to use an existing PostgreSQL
+server instead, see [Using an external PostgreSQL](docs/deployment.md#using-an-external-postgresql).
+The game service uses host
 networking so it sees players' real addresses; on a host with several IPv4
 addresses, set `TUBISOFT_BIND_IP` to the one Tubisoft should use.
 [Deployment](docs/deployment.md) covers configuration, backups, upgrades and
